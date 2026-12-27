@@ -14,6 +14,7 @@ on:
 permissions:
   contents: read
 
+# No build cache in here: one saved for a tag cannot be read by the next tag.
 env:
   CARGO_TERM_COLOR: always
 
@@ -53,7 +54,6 @@ jobs:
             libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig1-dev libvulkan-dev \
             desktop-file-utils
       - run: rustup show
-      - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked -p ui
       - name: Third-party licenses
         run: python3 scripts/third-party-licenses.py > THIRD_PARTY_LICENSES.txt
@@ -85,7 +85,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
-      - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked -p ui
       - name: Collect files
         shell: bash
@@ -112,7 +111,7 @@ jobs:
             dist/*-windows-x64.zip
 
   # GitHub is often short of Apple Silicon machines and cancels a job that got none within 15
-  # minutes, which marks the whole release as failed. So an Intel machine builds the universal app,
+  # minutes, which marks the whole release as failed. So Intel machines build the universal app,
   # and the others are only asked when that did not work out.
   macos:
     name: macOS

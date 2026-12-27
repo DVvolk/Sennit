@@ -1,6 +1,8 @@
 name: Release (macOS build)
 
-# One build of the universal app and its dmg on the given kind of machine; called by release.yml.
+# The universal app and its dmg, made on the given kind of machine; called by release.yml. Two machines
+# build at once, one for Apple Silicon and one for Intel, and a third joins the two programs: one
+# machine doing both took 40 minutes.
 on:
   workflow_call:
     inputs:
@@ -13,33 +15,59 @@ on:
     outputs:
       built:
         description: '"yes" when the dmg was made'
-        value: ${{ jobs.build.outputs.built }}
+        value: ${{ jobs.join.outputs.built }}
 
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+  MACOSX_DEPLOYMENT_TARGET: '11.0'
+
 jobs:
   build:
+    name: ${{ matrix.target }} (${{ inputs.runner }})
+    runs-on: ${{ inputs.runner }}
+    # When one fails, `join` finds no program and does not say "built".
+    continue-on-error: true
+    strategy:
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: rustup target add ${{ matrix.target }}
+      # No cache: one saved for a tag cannot be read by the next tag.
+      - run: cargo build --release --locked -p ui --target ${{ matrix.target }}
+      # Not called macos-...: release.yml takes those as finished dmgs.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: thin-${{ inputs.runner }}-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/ui
+          if-no-files-found: error
+          retention-days: 3
+
+  join:
     name: app + dmg (${{ inputs.runner }})
+    needs: build
     runs-on: ${{ inputs.runner }}
     # The caller looks at `built` and tries other machines.
     continue-on-error: true
     outputs:
       built: ${{ steps.done.outputs.built }}
-    env:
-      CARGO_TERM_COLOR: always
-      MACOSX_DEPLOYMENT_TARGET: '11.0'
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
-      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-      # One universal binary (Apple Silicon + Intel).
-      - run: cargo build --release --locked -p ui --target aarch64-apple-darwin --target x86_64-apple-darwin
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: thin-${{ inputs.runner }}-*
+          path: thin
       - run: |
           lipo -create -output ui-universal \
-            target/aarch64-apple-darwin/release/ui target/x86_64-apple-darwin/release/ui
-          lipo -info ui-universal
+            thin/thin-${{ inputs.runner }}-aarch64-apple-darwin/ui \
+            thin/thin-${{ inputs.runner }}-x86_64-apple-darwin/ui
+          lipo ui-universal -verify_arch arm64 x86_64
+          chmod +x ui-universal
       - name: Third-party licenses
         run: python3 scripts/third-party-licenses.py > THIRD_PARTY_LICENSES.txt
       - name: Build Sennit.app and the dmg
