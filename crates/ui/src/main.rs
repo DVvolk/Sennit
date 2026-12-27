@@ -21,6 +21,7 @@ mod layout;
 mod login_path;
 mod lsp_providers;
 mod matcher;
+mod moving_picture;
 mod perf;
 mod proof;
 mod provider;

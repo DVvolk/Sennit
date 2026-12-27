@@ -153,7 +153,8 @@ never sees passwords or keys.
 ### Your own look
 
 Settings > Appearance lets you pick every color yourself (window, side bar, code,
-terminal...), put a picture behind the whole window, and choose the fonts. Changes show at once, each
+terminal...), put a picture behind the whole window (GIF and animated WebP files move, unless you switch
+"Play animation" off), and choose the fonts. Changes show at once, each
 color has a reset arrow, and "Reset all colors and the background" in the command palette brings the default back.
 
 ### Extensions

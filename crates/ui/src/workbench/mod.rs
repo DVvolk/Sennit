@@ -1431,6 +1431,11 @@ impl Workbench {
         }
         this.apply_settings(window, cx);
         this.load_background_picture(cx);
+        this.background_window_active(window.is_window_active(), cx);
+        cx.observe_window_activation(window, |this, window, cx| {
+            this.background_window_active(window.is_window_active(), cx)
+        })
+        .detach();
         this.reload_extensions(window, cx);
         if this.settings.bool("check_updates") {
             this.check_for_updates(false, window, cx);

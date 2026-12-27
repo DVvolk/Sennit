@@ -312,6 +312,8 @@ Whether the look counts as light or dark follows from how bright the window colo
 
 The background picture (`background_picture`, `background_strength`) is read on a worker thread and drawn once, behind everything; with a picture the panels are painted see-through (`PANELS`),
 but not menus, cards and the line numbers, because long lines scroll underneath those. The file is not copied: when it is gone, there is no picture.
+A GIF or animated WebP (`moving_picture.rs`) is decoded up front to at most 20 frames a second and 256 MB in all (scaled down to fit, refused when too long). A timer (`player`) shows each frame when it is due,
+not gpui's own playback, which redraws the window at the full rate of the screen. It runs only while the window is active; with "Play animation" off (`background_moves`) only the first frame is kept.
 
 ### What's new after an update
 

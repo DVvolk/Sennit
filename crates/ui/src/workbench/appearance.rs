@@ -1,11 +1,13 @@
 //! Settings > Appearance: the user's own colors and background picture.
 use super::Workbench;
 use crate::colors::{self, Colors, Entry, ENTRIES, GROUPS};
+use crate::moving_picture::{self, Moving};
 use crate::theme::Look;
 use crate::widgets;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use serde_json::Value;
@@ -19,6 +21,7 @@ actions!(appearance, [ResetAppearance]);
 const COLORS_KEY: &str = "custom_colors";
 const PICTURE_KEY: &str = "background_picture";
 const STRENGTH_KEY: &str = "background_strength";
+const MOVES_KEY: &str = "background_moves";
 /// Limits for a background picture: file size, and pixels per side (what graphics cards take).
 const PICTURE_BYTES: u64 = 40 * 1024 * 1024;
 const PICTURE_SIDE: u32 = 8192;
@@ -28,7 +31,14 @@ const STRENGTH_STEP: i64 = 5;
 pub(crate) struct Appearance {
     colors: Colors,
     picture_path: Option<PathBuf>,
-    picture: Option<Arc<Image>>,
+    picture: Option<Picture>,
+    /// The file being read; a new one takes its place.
+    reading: Option<Task<()>>,
+    /// Whether an animated picture plays.
+    moves: bool,
+    /// Shows the next frame when it is due. Only there while an animation plays.
+    player: Option<Task<()>>,
+    window_active: bool,
     /// How strongly the picture shows, in percent.
     strength: i64,
     /// The look in use, and its theme with the user's colors in it.
@@ -39,6 +49,26 @@ pub(crate) struct Appearance {
     show_all: bool,
     notice: String,
     save: Option<Task<()>>,
+}
+
+enum Picture {
+    Still(Arc<Image>),
+    Moving(Moving),
+}
+
+impl Picture {
+    fn moving(&self) -> Option<&Moving> {
+        match self {
+            Picture::Moving(m) => Some(m),
+            Picture::Still(_) => None,
+        }
+    }
+}
+
+impl Appearance {
+    fn frame_wait(&self) -> Option<Duration> {
+        self.picture.as_ref()?.moving()?.wait()
+    }
 }
 
 struct Picking {
@@ -54,14 +84,15 @@ impl Appearance {
         Self {
             colors: colors::load(&get(COLORS_KEY)),
             picture_path: (!path.is_empty()).then(|| path.into()),
+            moves: get(MOVES_KEY) != "0",
             strength: get(STRENGTH_KEY).parse().unwrap_or(30).clamp(5, 100),
             ..Default::default()
         }
     }
 }
 
-/// Reads a background picture.
-fn read_picture(path: &Path) -> Result<Arc<Image>, String> {
+/// Reads a background picture; without `play` only the first frame of an animation.
+fn read_picture(path: &Path, play: bool) -> Result<Picture, String> {
     let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
     if size > PICTURE_BYTES {
         return Err("The file is larger than 40 MB.".into());
@@ -74,11 +105,11 @@ fn read_picture(path: &Path) -> Result<Arc<Image>, String> {
             file.width, file.height
         ));
     }
-    // An animation would redraw the whole window all the time.
-    if file.image.format == ImageFormat::Gif {
-        return Err("GIF files can't be used. Pick a PNG, JPEG or WebP picture.".into());
+    let (bytes, format) = (&file.image.bytes, file.image.format);
+    if moving_picture::can_move(bytes, format) {
+        return moving_picture::decode(bytes, format, play).map(Picture::Moving);
     }
-    Ok(file.image)
+    Ok(Picture::Still(file.image))
 }
 
 impl Workbench {
@@ -133,9 +164,12 @@ impl Workbench {
 
     /// Shows the picture at `path`; with `keep`, also from the next start on.
     fn read_background_picture(&mut self, path: PathBuf, keep: bool, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
+        let play = self.appearance.moves;
+        self.appearance.reading = Some(cx.spawn(async move |this, cx| {
             let p = path.clone();
-            let read = cx.background_spawn(async move { read_picture(&p) }).await;
+            let read = cx
+                .background_spawn(async move { read_picture(&p, play) })
+                .await;
             this.update(cx, |this, cx| {
                 let a = &mut this.appearance;
                 match read {
@@ -143,6 +177,7 @@ impl Workbench {
                     Ok(_) if !keep && a.picture_path.as_ref() != Some(&path) => return,
                     Ok(image) => {
                         a.picture = Some(image);
+                        a.player = None;
                         a.notice.clear();
                         if keep {
                             let _ = this.db.set_setting(PICTURE_KEY, &path.to_string_lossy());
@@ -153,12 +188,52 @@ impl Workbench {
                         a.notice = format!("Could not use {}: {e}", super::files::file_name(&path))
                     }
                 }
+                this.play_background(cx);
                 this.refresh_look(cx);
                 cx.notify();
             })
             .ok();
-        })
-        .detach();
+        }));
+    }
+
+    /// An animation rests while the user is in another window.
+    pub(crate) fn background_window_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        self.appearance.window_active = active;
+        self.play_background(cx);
+    }
+
+    /// Starts or stops the animation, whichever is right now.
+    fn play_background(&mut self, cx: &mut Context<Self>) {
+        let a = &mut self.appearance;
+        if !a.window_active || cx.reduce_motion() || a.frame_wait().is_none() {
+            a.player = None;
+            return;
+        }
+        if a.player.is_some() {
+            return;
+        }
+        a.player = Some(cx.spawn(async move |this, cx| {
+            while let Ok(Some(wait)) = this.update(cx, |this, _| this.appearance.frame_wait()) {
+                cx.background_executor().timer(wait).await;
+                let shown = this.update(cx, |this, cx| {
+                    if let Some(Picture::Moving(m)) = &mut this.appearance.picture {
+                        m.advance();
+                        cx.notify();
+                    }
+                });
+                if shown.is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn set_background_moves(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.appearance.moves = on;
+        let _ = self.db.set_setting(MOVES_KEY, if on { "1" } else { "0" });
+        // Read again: without playing, only the first frame is kept in memory.
+        self.load_background_picture(cx);
+        cx.notify();
     }
 
     fn pick_background_picture(&mut self, cx: &mut Context<Self>) {
@@ -181,6 +256,8 @@ impl Workbench {
     fn remove_background_picture(&mut self, cx: &mut Context<Self>) {
         let _ = self.db.set_setting(PICTURE_KEY, "");
         self.appearance.picture = None;
+        self.appearance.reading = None;
+        self.appearance.player = None;
         self.appearance.picture_path = None;
         self.appearance.notice.clear();
         self.refresh_look(cx);
@@ -195,7 +272,10 @@ impl Workbench {
     }
 
     pub(crate) fn view_background_picture(&self) -> Option<AnyElement> {
-        let image = self.appearance.picture.clone()?;
+        let image: ImageSource = match self.appearance.picture.as_ref()? {
+            Picture::Still(image) => image.clone().into(),
+            Picture::Moving(m) => m.image().into(),
+        };
         Some(
             img(image)
                 .absolute()
@@ -380,10 +460,36 @@ impl Workbench {
             .gap_2()
             .child(heading("Background picture"))
             .child(quiet(
-                "Shown behind the whole window. The file stays where it is.",
+                "Shown behind the whole window. GIF and animated WebP files move. The file stays where it is.",
                 &theme,
             ))
             .child(row);
+        let animated = |p: &Picture| p.moving().is_some_and(|m| m.animated);
+        if a.picture.as_ref().is_some_and(animated) {
+            card = card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().text_sm().child("Play animation"))
+                            .child(quiet(
+                                "Uses more power than a still picture. Rests while you are in another window.",
+                                &theme,
+                            )),
+                    )
+                    .child(
+                        Switch::new("picture-moves")
+                            .checked(a.moves)
+                            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                this.set_background_moves(*on, cx)
+                            })),
+                    ),
+            );
+        }
         if !a.notice.is_empty() {
             card = card.child(
                 div()
@@ -408,7 +514,7 @@ impl Workbench {
         let hit = |text: &str| text.to_lowercase().contains(&f);
         let everything = f.is_empty() || hit("color theme appearance") || hit("colour");
         let mut out = Vec::new();
-        if everything || hit("background picture image wallpaper") {
+        if everything || hit("background picture image wallpaper gif animation") {
             out.push(self.picture_card(cx));
         }
         for group in GROUPS {
