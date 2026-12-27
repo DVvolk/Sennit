@@ -14,6 +14,37 @@ pub struct Notes {
 /// Newest first. Every release has an entry (a test compares the first one with `Cargo.toml`).
 pub const RELEASES: &[Notes] = &[
 Notes {
+    version: "0.1.26",
+    items: &[
+        (
+            "A faster assistant on your screen",
+            "It works ahead while a page or program is still opening, and waits only as long as \
+             needed. On Linux it also presses buttons by name in Chrome, VS Code and the like, if \
+             they were started while it was at work.",
+        ),
+        (
+            "Untitled files and Save As",
+            "Ctrl+N starts a new file without a name, and Ctrl+Shift+S saves any file under \
+             another one.",
+        ),
+        (
+            "Side by side",
+            "Up to six terminals fit next to each other: use the split button, or drag a tab onto \
+             the terminal. A split editor can show the same file in both halves.",
+        ),
+        (
+            "Who changed this line?",
+            "Git blame in the status bar tells who last changed the line you are on. Switch it on \
+             in Settings > Editor.",
+        ),
+        (
+            "Replies are no longer read aloud",
+            "The voices did not sound good enough, so this and its setting are gone. You can \
+             still talk to Sennit; it answers in text.",
+        ),
+    ],
+},
+Notes {
     version: "0.1.25",
     items: &[
         (
