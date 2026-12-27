@@ -1,6 +1,7 @@
 //! A running language server: JSON-RPC over its stdin/stdout, document sync, and typed
 //! requests for the features the editor uses.
 use crate::servers::ServerSpec;
+use crate::symbols::{self, Symbol};
 use crate::transport::{read_message, write_message};
 use crate::twins;
 use crate::uri::{path_to_uri_string, uri_to_path};
@@ -430,6 +431,23 @@ impl Server {
         Ok(r.map(twins::edit))
     }
 
+    /// The functions, types and other names of a file, in its order.
+    pub async fn outline(&self, path: &Path) -> Result<Vec<Symbol>, Error> {
+        let params = json!({ "textDocument": { "uri": path_to_uri_string(path) } });
+        let r: Value = self.request("textDocument/documentSymbol", params).await?;
+        Ok(symbols::outline(&r))
+    }
+
+    /// Names in the whole project that match `query`; how loosely is up to the server.
+    pub async fn find_symbols(&self, query: &str) -> Result<Vec<(PathBuf, Symbol)>, Error> {
+        let params = json!({ "query": query });
+        let r: Value = self.request("workspace/symbol", params).await?;
+        // Looks up real paths, which can be slow on a network disk.
+        Ok(tokio::task::spawn_blocking(move || symbols::found(&r))
+            .await
+            .unwrap_or_default())
+    }
+
     /// Quick fixes and refactorings for a range, best first. Left out are the ones that
     /// cannot be done here: disabled, or a command only another editor knows.
     pub async fn code_actions(
@@ -565,6 +583,8 @@ fn usable_actions(
 }
 
 fn client_capabilities() -> Value {
+    // Every kind the protocol has.
+    let symbol_kinds: Vec<u32> = (1..=26).collect();
     json!({
         "general": { "positionEncodings": ["utf-16"] },
         "window": { "workDoneProgress": true, "showMessage": {} },
@@ -573,6 +593,7 @@ fn client_capabilities() -> Value {
             "configuration": true,
             "applyEdit": true,
             "executeCommand": {},
+            "symbol": { "symbolKind": { "valueSet": symbol_kinds } },
             "workspaceEdit": { "documentChanges": true },
         },
         "textDocument": {
@@ -587,6 +608,10 @@ fn client_capabilities() -> Value {
             "hover": { "contentFormat": ["markdown", "plaintext"] },
             "definition": { "linkSupport": true },
             "references": {},
+            "documentSymbol": {
+                "hierarchicalDocumentSymbolSupport": true,
+                "symbolKind": { "valueSet": symbol_kinds },
+            },
             "rename": { "prepareSupport": false },
             "codeAction": {
                 "codeActionLiteralSupport": { "codeActionKind": { "valueSet": [

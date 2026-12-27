@@ -453,7 +453,16 @@ impl Workbench {
         })
     }
 
-    fn relative(&self, p: &Path) -> String {
+    /// The running servers that can search the project for a name.
+    pub(crate) fn symbol_servers(&self) -> Vec<Arc<lsp::Server>> {
+        let ready = self.lsp.servers.values().filter_map(|s| match s {
+            Slot::Ready(s) if s.supports("workspaceSymbolProvider") => Some(s.clone()),
+            _ => None,
+        });
+        ready.collect()
+    }
+
+    pub(crate) fn relative(&self, p: &Path) -> String {
         self.workspace
             .as_deref()
             .and_then(|w| p.strip_prefix(w).ok())

@@ -40,6 +40,7 @@ impl Workbench {
     pub(crate) fn close_palette(&mut self, cx: &mut Context<Self>) {
         self.palette_files = None;
         self.palette_locations = None;
+        self.palette_symbols = None;
         if self.palette.take().is_some() {
             cx.notify();
         }
@@ -90,6 +91,16 @@ impl Workbench {
             ),
             item("Find in files", &["search", "grep"], FindInFiles),
             item("Go to line…", &["jump", "line number"], GoToLine),
+            item(
+                "Outline of this file…",
+                &["go to symbol", "function", "class", "structure"],
+                FileOutline,
+            ),
+            item(
+                "Find a name in the project…",
+                &["go to symbol", "workspace", "function", "class", "type"],
+                FindSymbol,
+            ),
             item("Split editor", &["side by side", "two files"], SplitEditor),
             item("Markdown preview", &["md", "render"], ToggleMarkdownPreview),
             item(
@@ -257,17 +268,20 @@ impl Workbench {
                         .overflow_hidden()
                         .on_mouse_down(MouseButton::Left, |_, _w, cx| cx.stop_propagation())
                         .child(
-                            Command::new(&state)
-                                .items(commands)
-                                .placeholder(match (&locations, &files) {
-                                    (Some((title, list)), _) => {
-                                        format!("{title} ({}). Type to filter…", list.len())
-                                    }
-                                    (None, Some(_)) => "Type a file name…".to_string(),
-                                    (None, None) => "Type a command…".to_string(),
+                            self.symbol_command(&state, cx)
+                                .unwrap_or_else(|| {
+                                    Command::new(&state)
+                                        .items(commands)
+                                        .placeholder(match (&locations, &files) {
+                                            (Some((title, list)), _) => {
+                                                format!("{title} ({}). Type to filter…", list.len())
+                                            }
+                                            (None, Some(_)) => "Type a file name…".to_string(),
+                                            (None, None) => "Type a command…".to_string(),
+                                        })
+                                        .on_confirm(close_confirm)
                                 })
                                 .max_h(px(360.))
-                                .on_confirm(close_confirm)
                                 .on_cancel(close),
                         ),
                 )

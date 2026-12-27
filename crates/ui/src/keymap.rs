@@ -242,6 +242,22 @@ pub static COMMANDS: &[Command] = &[
         gpui_kit::component::input::GoToDefinition
     ),
     cmd!(
+        "file_outline",
+        "Outline of this file",
+        "Search",
+        "secondary-shift-o",
+        false,
+        wb::FileOutline
+    ),
+    cmd!(
+        "find_symbol",
+        "Find a name in the project",
+        "Search",
+        "secondary-t",
+        true,
+        wb::FindSymbol
+    ),
+    cmd!(
         "find_references",
         "Find references",
         "Editor",

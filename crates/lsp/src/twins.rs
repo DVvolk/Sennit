@@ -62,6 +62,14 @@ fn add_new<T: PartialEq>(to: &mut Vec<T>, from: Vec<T>) {
     }
 }
 
+/// Gives every place the name of its file to use, without leaving any out.
+pub(crate) fn rename_places(places: &mut [Location]) {
+    let names = names(places.iter().map(|p| &p.uri));
+    for place in places {
+        rename_to(&names, &mut place.uri);
+    }
+}
+
 /// Places without the ones listed under a second name.
 pub(crate) fn places(places: Vec<Location>) -> Vec<Location> {
     let names = names(places.iter().map(|p| &p.uri));

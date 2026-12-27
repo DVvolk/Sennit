@@ -193,7 +193,13 @@ impl Workbench {
         cx.notify();
     }
 
-    fn jump_active_to(&mut self, line: u32, col: u32, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn jump_active_to(
+        &mut self,
+        line: u32,
+        col: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(t) = self.tabs.get(self.active) else {
             return;
         };

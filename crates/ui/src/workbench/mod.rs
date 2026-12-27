@@ -42,6 +42,7 @@ mod signature;
 pub(crate) use appearance::ResetAppearance;
 pub(crate) use side_pane::SidePane;
 pub(crate) use signature::ParameterHints;
+pub(crate) use symbols::{FileOutline, FindSymbol};
 mod editor_view;
 mod ext_page;
 mod files;
@@ -75,6 +76,7 @@ mod settings_view;
 mod sidebar_view;
 mod skills;
 mod subagents;
+mod symbols;
 mod tab_drag;
 mod terminal_view;
 mod toast;
@@ -544,6 +546,8 @@ pub struct Workbench {
     /// A list of places (references, problems) shown in the palette: title and
     /// (file, 0-based line, label).
     pub(crate) palette_locations: Option<(String, Vec<Place>)>,
+    /// The palette lists names (outline or project search) instead of commands.
+    pub(crate) palette_symbols: Option<symbols::SymbolList>,
     /// The Go to line box, while open.
     pub(crate) go_to_line: Option<(Entity<InputState>, Subscription)>,
     /// What shows to the right of the editor (split file or Markdown preview).
@@ -1113,6 +1117,7 @@ impl Workbench {
             tick_count: 0,
             palette_files: None,
             palette_locations: None,
+            palette_symbols: None,
             go_to_line: None,
             side_pane: None,
             lsp: Default::default(),
@@ -1561,171 +1566,162 @@ impl Render for Workbench {
         let main_pane = div().flex_1().min_w_0().h_full().child(main);
         let root = div().id("workbench").key_context("Workbench");
         let root = editor_cmds::register(root, cx);
-        appearance::register(signature::register(lsp_glue::register(root, cx), cx), cx)
-            .on_action(cx.listener(|this, _: &Save, window, cx| this.save_active(window, cx)))
-            .on_action(cx.listener(|this, _: &OpenFolder, window, cx| this.pick_folder(window, cx)))
-            .on_action(cx.listener(|this, _: &OpenFile, window, cx| this.pick_files(window, cx)))
-            .on_action(cx.listener(|this, _: &NewWindow, _w, cx| this.new_window(None, cx)))
-            .on_action(cx.listener(|this, _: &OpenFolderInNewWindow, window, cx| {
-                this.pick_folder_for_new_window(window, cx)
-            }))
-            .on_action(
-                cx.listener(|this, _: &CloseFolder, window, cx| this.close_folder(window, cx)),
-            )
-            .on_action(cx.listener(|this, _: &ToggleAgentView, window, cx| {
-                this.toggle_agent_view(window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
-                // The files are out of sight there; the chat is what is open.
-                if this.agent_view.active && this.screen == Screen::Workbench {
-                    this.close_chat_tab(this.current, window, cx);
-                    return;
-                }
-                if let Some(i) = this.focused_tab(window, cx) {
-                    this.close_tab(i, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &ReopenClosedTab, window, cx| {
-                this.reopen_closed_tab(window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &CloseOtherTabs, window, cx| {
-                if let Some(i) = this.focused_tab(window, cx) {
-                    this.close_tabs(files::CloseWhich::Others(i), cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &CloseSavedTabs, _w, cx| {
-                this.close_tabs(files::CloseWhich::Saved, cx)
-            }))
-            .on_action(cx.listener(|this, _: &CloseAllTabs, _w, cx| {
+        symbols::register(
+            appearance::register(signature::register(lsp_glue::register(root, cx), cx), cx),
+            cx,
+        )
+        .on_action(cx.listener(|this, _: &Save, window, cx| this.save_active(window, cx)))
+        .on_action(cx.listener(|this, _: &OpenFolder, window, cx| this.pick_folder(window, cx)))
+        .on_action(cx.listener(|this, _: &OpenFile, window, cx| this.pick_files(window, cx)))
+        .on_action(cx.listener(|this, _: &NewWindow, _w, cx| this.new_window(None, cx)))
+        .on_action(cx.listener(|this, _: &OpenFolderInNewWindow, window, cx| {
+            this.pick_folder_for_new_window(window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &CloseFolder, window, cx| this.close_folder(window, cx)))
+        .on_action(
+            cx.listener(|this, _: &ToggleAgentView, window, cx| this.toggle_agent_view(window, cx)),
+        )
+        .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+            // The files are out of sight there; the chat is what is open.
+            if this.agent_view.active && this.screen == Screen::Workbench {
+                this.close_chat_tab(this.current, window, cx);
+                return;
+            }
+            if let Some(i) = this.focused_tab(window, cx) {
+                this.close_tab(i, window, cx);
+            }
+        }))
+        .on_action(
+            cx.listener(|this, _: &ReopenClosedTab, window, cx| this.reopen_closed_tab(window, cx)),
+        )
+        .on_action(cx.listener(|this, _: &CloseOtherTabs, window, cx| {
+            if let Some(i) = this.focused_tab(window, cx) {
+                this.close_tabs(files::CloseWhich::Others(i), cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &CloseSavedTabs, _w, cx| {
+            this.close_tabs(files::CloseWhich::Saved, cx)
+        }))
+        .on_action(
+            cx.listener(|this, _: &CloseAllTabs, _w, cx| {
                 this.close_tabs(files::CloseWhich::All, cx)
-            }))
-            .on_action(
-                cx.listener(|this, _: &TogglePalette, window, cx| this.toggle_palette(window, cx)),
-            )
-            .on_action(cx.listener(|this, _: &NewChatAction, window, cx| this.new_chat(window, cx)))
-            .on_action(cx.listener(|this, _: &ToggleMicrophone, window, cx| {
+            }),
+        )
+        .on_action(
+            cx.listener(|this, _: &TogglePalette, window, cx| this.toggle_palette(window, cx)),
+        )
+        .on_action(cx.listener(|this, _: &NewChatAction, window, cx| this.new_chat(window, cx)))
+        .on_action(
+            cx.listener(|this, _: &ToggleMicrophone, window, cx| {
                 this.microphone_clicked(window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ToggleAssistant, window, cx| {
-                this.toggle_assistant(window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &TalkToAssistant, window, cx| {
-                this.talk_to_assistant(window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &NextChat, window, cx| this.cycle_chat(1, window, cx)))
-            .on_action(
-                cx.listener(|this, _: &PreviousChat, window, cx| this.cycle_chat(-1, window, cx)),
-            )
-            .on_action(cx.listener(|this, _: &CloseChatTab, window, cx| {
-                this.close_chat_tab(this.current, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ToggleChatPane, _w, cx| this.toggle_chat_pane(cx)))
-            .on_action(cx.listener(|this, _: &ToggleEdits, _w, cx| this.toggle_edits(cx)))
-            .on_action(cx.listener(|this, _: &ShowAccounts, _w, cx| {
-                this.screen = Screen::Accounts;
-                cx.notify();
-            }))
-            .on_action(
-                cx.listener(|this, _: &ToggleTerminal, window, cx| {
-                    this.toggle_terminal(window, cx)
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &NewTerminal, window, cx| this.restart_terminal(window, cx)),
-            )
-            .on_action(cx.listener(|this, _: &ZoomIn, _w, cx| this.zoom_editor(1, cx)))
-            .on_action(cx.listener(|this, _: &ZoomOut, _w, cx| this.zoom_editor(-1, cx)))
-            .on_action(cx.listener(|this, _: &ZoomReset, _w, cx| this.zoom_editor(0, cx)))
-            .on_action(cx.listener(|this, _: &DisconnectRemote, window, cx| {
+            }),
+        )
+        .on_action(
+            cx.listener(|this, _: &ToggleAssistant, window, cx| this.toggle_assistant(window, cx)),
+        )
+        .on_action(
+            cx.listener(|this, _: &TalkToAssistant, window, cx| this.talk_to_assistant(window, cx)),
+        )
+        .on_action(cx.listener(|this, _: &NextChat, window, cx| this.cycle_chat(1, window, cx)))
+        .on_action(
+            cx.listener(|this, _: &PreviousChat, window, cx| this.cycle_chat(-1, window, cx)),
+        )
+        .on_action(cx.listener(|this, _: &CloseChatTab, window, cx| {
+            this.close_chat_tab(this.current, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &ToggleChatPane, _w, cx| this.toggle_chat_pane(cx)))
+        .on_action(cx.listener(|this, _: &ToggleEdits, _w, cx| this.toggle_edits(cx)))
+        .on_action(cx.listener(|this, _: &ShowAccounts, _w, cx| {
+            this.screen = Screen::Accounts;
+            cx.notify();
+        }))
+        .on_action(
+            cx.listener(|this, _: &ToggleTerminal, window, cx| this.toggle_terminal(window, cx)),
+        )
+        .on_action(
+            cx.listener(|this, _: &NewTerminal, window, cx| this.restart_terminal(window, cx)),
+        )
+        .on_action(cx.listener(|this, _: &ZoomIn, _w, cx| this.zoom_editor(1, cx)))
+        .on_action(cx.listener(|this, _: &ZoomOut, _w, cx| this.zoom_editor(-1, cx)))
+        .on_action(cx.listener(|this, _: &ZoomReset, _w, cx| this.zoom_editor(0, cx)))
+        .on_action(
+            cx.listener(|this, _: &DisconnectRemote, window, cx| {
                 this.disconnect_remote(window, cx)
-            }))
-            .on_action(
-                cx.listener(|this, _: &ShowAttempts, window, cx| this.open_attempts(window, cx)),
-            )
-            .on_action(cx.listener(|this, _: &ShowExtensions, _w, cx| {
-                this.screen = Screen::Extensions;
-                cx.notify();
-            }))
-            .on_action(
-                cx.listener(|this, _: &PickExtCommand, window, cx| {
-                    this.open_ext_picker(window, cx)
-                }),
-            )
-            .on_action(cx.listener(|this, _: &ShowSettings, _w, cx| {
-                this.screen = Screen::Settings;
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &ShowHosts, _w, cx| {
-                this.screen = Screen::Hosts;
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &ShowSkills, window, cx| this.open_skills(window, cx)))
-            .on_action(
-                cx.listener(|this, _: &ShowFiles, _w, cx| {
-                    this.show_sidebar(SidebarMode::Files, cx)
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &ShowChats, _w, cx| {
-                    this.show_sidebar(SidebarMode::Chats, cx)
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &FindInFiles, window, cx| this.focus_search(window, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &QuickOpen, window, cx| this.open_quick_open(window, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &CloneRepository, window, cx| {
-                    this.scm_open_clone(window, cx)
-                }),
-            )
-            .on_action(cx.listener(|this, _: &NewFile, window, cx| {
-                this.begin_fs(FsKind::NewFile, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &NewFolder, window, cx| {
-                this.begin_fs(FsKind::NewFolder, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &RenameEntry, window, cx| {
-                // F2 in a code editor that has a language server renames the symbol.
-                let in_editor = this
-                    .editor_with_focus(window, cx)
-                    .is_some_and(|i| this.server_for(&this.tabs[i].path).is_some());
-                if in_editor && this.begin_rename_symbol(window, cx) {
-                    return;
-                }
-                this.begin_fs(FsKind::Rename, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &DeleteEntry, window, cx| {
-                this.begin_fs(FsKind::Delete, window, cx)
-            }))
-            .relative()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .children(self.view_background_picture())
-            .child(self.fallback.element())
-            .child(self.view_titlebar(window, cx))
-            .child(div().flex_1().min_h_0().flex().child(rail).child(main_pane))
-            .children(
-                self.settings
-                    .bool("show_status_bar")
-                    .then(|| self.view_statusbar(window, cx)),
-            )
-            .children(self.view_toasts(cx))
-            .children(self.view_scm_diff_popup(window, cx))
-            .children(self.view_palette(window, cx))
-            .children(self.view_go_to_line(cx))
-            .children(self.view_rename_box(cx))
-            .children(self.view_hints(window, cx))
-            .children(self.dev_search_preview(cx))
-            .children(self.view_model_picker(window, cx))
-            .children(self.view_remote_dialog(window, cx))
-            .children(self.view_ext_picker(cx))
-            .children(self.view_whats_new(window, cx))
+            }),
+        )
+        .on_action(cx.listener(|this, _: &ShowAttempts, window, cx| this.open_attempts(window, cx)))
+        .on_action(cx.listener(|this, _: &ShowExtensions, _w, cx| {
+            this.screen = Screen::Extensions;
+            cx.notify();
+        }))
+        .on_action(
+            cx.listener(|this, _: &PickExtCommand, window, cx| this.open_ext_picker(window, cx)),
+        )
+        .on_action(cx.listener(|this, _: &ShowSettings, _w, cx| {
+            this.screen = Screen::Settings;
+            cx.notify();
+        }))
+        .on_action(cx.listener(|this, _: &ShowHosts, _w, cx| {
+            this.screen = Screen::Hosts;
+            cx.notify();
+        }))
+        .on_action(cx.listener(|this, _: &ShowSkills, window, cx| this.open_skills(window, cx)))
+        .on_action(
+            cx.listener(|this, _: &ShowFiles, _w, cx| this.show_sidebar(SidebarMode::Files, cx)),
+        )
+        .on_action(
+            cx.listener(|this, _: &ShowChats, _w, cx| this.show_sidebar(SidebarMode::Chats, cx)),
+        )
+        .on_action(cx.listener(|this, _: &FindInFiles, window, cx| this.focus_search(window, cx)))
+        .on_action(cx.listener(|this, _: &QuickOpen, window, cx| this.open_quick_open(window, cx)))
+        .on_action(
+            cx.listener(|this, _: &CloneRepository, window, cx| this.scm_open_clone(window, cx)),
+        )
+        .on_action(
+            cx.listener(|this, _: &NewFile, window, cx| this.begin_fs(FsKind::NewFile, window, cx)),
+        )
+        .on_action(cx.listener(|this, _: &NewFolder, window, cx| {
+            this.begin_fs(FsKind::NewFolder, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &RenameEntry, window, cx| {
+            // F2 in a code editor that has a language server renames the symbol.
+            let in_editor = this
+                .editor_with_focus(window, cx)
+                .is_some_and(|i| this.server_for(&this.tabs[i].path).is_some());
+            if in_editor && this.begin_rename_symbol(window, cx) {
+                return;
+            }
+            this.begin_fs(FsKind::Rename, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &DeleteEntry, window, cx| {
+            this.begin_fs(FsKind::Delete, window, cx)
+        }))
+        .relative()
+        .size_full()
+        .flex()
+        .flex_col()
+        .bg(theme.background)
+        .text_color(theme.foreground)
+        .children(self.view_background_picture())
+        .child(self.fallback.element())
+        .child(self.view_titlebar(window, cx))
+        .child(div().flex_1().min_h_0().flex().child(rail).child(main_pane))
+        .children(
+            self.settings
+                .bool("show_status_bar")
+                .then(|| self.view_statusbar(window, cx)),
+        )
+        .children(self.view_toasts(cx))
+        .children(self.view_scm_diff_popup(window, cx))
+        .children(self.view_palette(window, cx))
+        .children(self.view_go_to_line(cx))
+        .children(self.view_rename_box(cx))
+        .children(self.view_hints(window, cx))
+        .children(self.dev_search_preview(cx))
+        .children(self.view_model_picker(window, cx))
+        .children(self.view_remote_dialog(window, cx))
+        .children(self.view_ext_picker(cx))
+        .children(self.view_whats_new(window, cx))
     }
 }
 

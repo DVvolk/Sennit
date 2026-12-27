@@ -175,6 +175,11 @@ Every edit goes through `apply_workspace_edit`, which makes nothing at all when 
 since the server was asked, or (for quick fixes) when it could only be made in part, for example
 because it also creates a file.
 
+Names (`workbench/symbols.rs`, `lsp::Symbol`): the outline of the open file (Ctrl+Shift+O) and a search through the whole project (Ctrl+T),
+both shown in the palette. The outline is asked once and filtered here; the search asks every running server again as the query changes, drops
+the answer to an older query, and puts exact names and names that start with the query first. No server is started for it, so a file of the
+project has to have been open.
+
 Parameter hints (`workbench/signature.rs`) open on the characters the server names, usually `(`
 and `,`, and are asked for again on every cursor move; an empty answer closes them. The box is
 placed while drawing, from the editor's caret of that same frame.
