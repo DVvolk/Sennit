@@ -21,6 +21,8 @@ pub struct Placed {
     pub normal: bool,
     /// Left, top, width and height of what the program draws, on the desktop.
     pub place: [i32; 4],
+    /// The same with the shadow, where the program draws that itself.
+    pub drawn: [i32; 4],
 }
 
 const KWIN: &str = "org.kde.KWin";
@@ -51,9 +53,10 @@ if (keyboard && !(workspace.activeWindow && isNormal(workspace.activeWindow))) {
     const it = all.find(w => isNormal(w) && here(w));
     if (it) { workspace.activeWindow = it; }
 }
+const four = r => [r.x, r.y, r.width, r.height];
 const list = all.filter(here).slice(0, 60).map(w => ({
     title: w.caption, program: String(w.resourceClass), pid: w.pid, active: w.active, normal: isNormal(w),
-    place: [w.clientGeometry.x, w.clientGeometry.y, w.clientGeometry.width, w.clientGeometry.height],
+    place: four(w.clientGeometry), drawn: four(w.bufferGeometry || w.clientGeometry),
 }));
 callDBus(ASKER, "/windows", "dev.sennit.Windows", "Tell", JSON.stringify({ raised, list }));
 "#;
@@ -76,14 +79,19 @@ pub fn take_keyboard(session: &Bus, script: &Path) -> Result<()> {
 }
 
 fn read(w: &Value) -> Option<Placed> {
-    let n = |i: usize| w["place"][i].as_f64().map(|v| v.round() as i32);
+    let four = |v: &Value| {
+        let n = |i: usize| v[i].as_f64().map(|v| v.round() as i32);
+        Some([n(0)?, n(1)?, n(2)?, n(3)?])
+    };
+    let place = four(&w["place"])?;
     Some(Placed {
         title: w["title"].as_str()?.to_string(),
         program: w["program"].as_str().unwrap_or_default().to_string(),
         pid: w["pid"].as_u64()? as u32,
         active: w["active"] == true,
         normal: w["normal"] == true,
-        place: [n(0)?, n(1)?, n(2)?, n(3)?],
+        place,
+        drawn: four(&w["drawn"]).unwrap_or(place),
     })
 }
 
@@ -145,9 +153,11 @@ mod tests {
     #[test]
     fn reads_what_the_desktop_tells() {
         let w = serde_json::json!({ "title": "A", "program": "a", "pid": 4, "active": true,
-            "normal": true, "place": [1.5, 2, 30, 40] });
+            "normal": true, "place": [1.5, 2, 30, 40],
+            "drawn": [0, 0, 40, 50] });
         let got = read(&w).unwrap();
         assert_eq!((got.pid, got.place), (4, [2, 2, 30, 40]));
+        assert_eq!(got.drawn, [0, 0, 40, 50]);
         assert!(got.active && got.normal);
         assert!(read(&serde_json::json!({ "title": "A" })).is_none());
     }

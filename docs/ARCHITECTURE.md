@@ -503,7 +503,8 @@ screen, so display scaling stays in one place.
   to the screen; the file it leaves in Pictures is deleted at once), which takes up to half a second. The system asks twice on first
   use: remote control (remembered with a token in `<data>/computer/`) and screenshots (remembered by the system).
 - After an action the server waits until the screen is still (`still.rs`, tool `settle`, not listed for Claude):
-  at least 0.3 s, then until nothing larger than a blinking cursor changed for 0.2 s, at most 2.5 s. A video that
+  at least 0.3 s, then until nothing larger than a blinking cursor changed for 0.2 s, at most 2.5 s. After a press on which
+  nothing happened yet it waits up to 1.1 s for something to start (`expect`): pages take that long to answer. A video that
   played already before the action is not waited for. Without live video it is a fixed time.
 - X11 (`linux/x11.rs`), macOS and Windows (`native.rs`): `enigo` for input, the X server or `xcap` for
   pictures. macOS needs Accessibility and Screen Recording for Sennit.
@@ -547,8 +548,11 @@ can move one; the bubble measures itself and resizes its window, so nothing next
   accessibility bus (AT-SPI), and a KWin script tells where windows are and which is in front. Pressing works in
   covered windows and leaves the mouse alone. The name decides what is pressed, not the number. The bus is
   switched on only while the server runs; a program's first list grows bit by bit, so the first look waits until
-  it is settled. Chromium, Electron and games may tell nothing: then it goes by the picture and uses the mouse. Windows and macOS have
-  no such list yet.
+  it is settled. Chromium and everything built on it (Chrome, Discord, VS Code) joins that bus only when somebody
+  listens at the moment it starts, and then tells no more than its window until the attributes of that window are asked for
+  (`Atspi::wake`). So `open` connects first; one that was already running stays blind until it is restarted. It also counts
+  places from the edge of its shadow without saying so, which KWin's `bufferGeometry` makes up for. Games tell nothing:
+  then it goes by the picture and uses the mouse. Windows and macOS have no such list yet.
 - Before pressing something called "Send", "Delete", "Buy" and the like (`lines::is_risky`), or Ctrl+Enter, the
   app itself asks, with Yes and No in the bubble. A yes counts once, for that button only. It goes by names, so it
   is a safety net and not a guarantee; the prompt tells the model to ask as well.

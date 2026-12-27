@@ -288,11 +288,12 @@ impl Driver {
     }
 
     /// Waits until the screen has reacted to the last action, or until the window of what was
-    /// `opened` is there; an error when none came.
-    pub async fn settle(&mut self, opened: Option<&str>) -> Result<(), String> {
+    /// `opened` is there; an error when none came. `expect`: something should come of the action,
+    /// so a screen that does not change yet is given longer.
+    pub async fn settle(&mut self, opened: Option<&str>, expect: bool) -> Result<(), String> {
         let most = if opened.is_some() { START } else { MOST };
         let (least, most) = (LEAST.as_millis() as u64, most.as_millis() as u64);
-        let args = json!({ "least": least, "most": most, "opened": opened });
+        let args = json!({ "least": least, "most": most, "opened": opened, "expect": expect });
         self.call("settle", args).await.map(drop)
     }
 

@@ -19,6 +19,8 @@ const SETTLE: Duration = Duration::from_millis(500);
 /// The same where the screen can be followed: at least this long, then until it is still.
 const LEAST: Duration = Duration::from_millis(300);
 const MOST: Duration = Duration::from_millis(2500);
+/// How long after a press the screen may take to start changing, like a page that is being loaded.
+const REACT: Duration = Duration::from_millis(1100);
 /// A screen without movement for this long is still.
 const QUIET: Duration = Duration::from_millis(200);
 /// Programs draw their first window bit by bit.
@@ -190,10 +192,12 @@ impl Server {
     fn call(&mut self, tool: &str, args: &Value) -> Result<Value> {
         if tool == "open" {
             let what = args["name"].as_str().unwrap_or_default();
-            self.front = match &mut self.apps {
-                Some(Some(apps)) => apps.front(),
-                _ => None,
-            };
+            // Connected now at the latest: some programs only tell about their buttons when
+            // someone listens at the moment they start.
+            let apps = self
+                .apps
+                .get_or_insert_with(|| crate::apps::open(&self.state_dir));
+            self.front = apps.as_mut().and_then(|apps| apps.front());
             self.acted = Some((Instant::now(), false));
             return match launch::open(what)? {
                 Some(name) => Ok(said(&format!("Opening {name}."))),
@@ -272,7 +276,8 @@ impl Server {
         if args["quick"] == true {
             return Ok(said("Done."));
         }
-        self.settle(&json!({}))?;
+        let expect = matches!(tool, "click" | "press_key" | "press_element");
+        self.settle(&json!({ "expect": expect }))?;
         let desktop = self.desktop.as_mut().ok_or("no desktop")?;
         show(desktop.as_mut(), &mut self.shown, screen, count, None)
     }
@@ -280,7 +285,8 @@ impl Server {
     /// Waits until the screen has reacted to the last action and is still again. With `opened`,
     /// the name of what was opened, that is once its window is there: an error when none came.
     /// `least` and `most` are in milliseconds; `least` is also what the wait is where the screen
-    /// cannot be followed.
+    /// cannot be followed. `expect`: the action mostly changes something, so a screen on which
+    /// nothing happened yet is given longer.
     fn settle(&mut self, args: &Value) -> Result<()> {
         let time = |name: &str| args[name].as_u64().map(Duration::from_millis);
         let most = time("most").unwrap_or(MOST);
@@ -324,6 +330,15 @@ impl Server {
             }));
         }
         pause(left(time("least").unwrap_or(LEAST)))?;
+        if args["expect"] == true && !restless && quiet == QUIET {
+            let moved = |d: &mut dyn Desktop| {
+                let last = d.motion(screen).flatten().map(|m| m.last);
+                last.is_some_and(|last| last >= began)
+            };
+            while !left(REACT.min(most)).is_zero() && !moved(desktop.as_mut()) {
+                pause(STEP)?;
+            }
+        }
         // A program that opened its window gets some time to fill it, however long that took.
         let end = if quiet == QUIET { began } else { shown } + MOST.min(most);
         while !restless && Instant::now() < end {
@@ -1042,6 +1057,9 @@ mod tests {
             None
         }
         fn motion(&mut self, _: usize) -> Option<Option<Motion>> {
+            if Instant::now() < self.0 {
+                return Some(None);
+            }
             let end = self.0 + Duration::from_millis(600);
             let last = if self.1 {
                 Instant::now()
@@ -1073,6 +1091,28 @@ mod tests {
         assert!((100..500).contains(&took), "{took}");
         let took = settle(true, false, 400);
         assert!((400..900).contains(&took), "{took}");
+    }
+
+    #[test]
+    fn gives_a_press_time_to_have_an_effect() {
+        let settle = |starts: u64, expect| {
+            let mut s = server();
+            let start = Instant::now();
+            // Moves from then on, for 600 ms.
+            let begin = start + Duration::from_millis(starts);
+            s.desktop = Some(Box::new(Moving(begin, false)));
+            s.acted = Some((start, false));
+            let args = json!({ "least": 100, "most": 5000, "expect": expect });
+            s.call("settle", &args).unwrap();
+            start.elapsed().as_millis()
+        };
+        let took = settle(500, true);
+        assert!((1280..2000).contains(&took), "{took}");
+        let took = settle(500, false);
+        assert!((100..450).contains(&took), "{took}");
+        // Nothing comes.
+        let took = settle(60_000, true);
+        assert!((1100..1700).contains(&took), "{took}");
     }
 
     #[test]

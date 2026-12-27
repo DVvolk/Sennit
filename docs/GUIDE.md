@@ -92,7 +92,9 @@ pays. It only listens when you ask it to; a setting lets it listen again after e
 Settings also has its place on the screen (top middle, left or right) and its Claude model. Stop, Escape in the bubble, or the same shortcut ends it at
 once; on macOS, Windows and X11 moving your mouse does too. You can also type. It asks for permission each time you start Sennit.
 `sennit --talk` does the same as the shortcut. On Linux it presses buttons by name in
-programs that support that, which leaves your mouse free; elsewhere it goes by pictures and uses your mouse. On GNOME (Wayland) it is an ordinary window, as GNOME lets no
+programs that support that, which leaves your mouse free; elsewhere it goes by pictures and uses your mouse. Chrome,
+Discord, VS Code and the like only join in when they were started while the assistant was at work: let it open them, or
+restart them once. On GNOME (Wayland) it is an ordinary window, as GNOME lets no
 program float above others.
 
 ### Claude can use your computer

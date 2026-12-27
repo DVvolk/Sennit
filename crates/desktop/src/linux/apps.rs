@@ -6,7 +6,7 @@ use crate::apps::{is_called, one_line, Apps, Look, Thing, Window};
 use crate::Result;
 use ashpd::zbus;
 use futures_lite::future::block_on;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use zbus::{connection::Builder, OwnedObjectPath, OwnedVariant, Variant};
@@ -18,6 +18,7 @@ const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const COMPONENT: &str = "org.a11y.atspi.Component";
 const ACTION: &str = "org.a11y.atspi.Action";
+const APPLICATION: &str = "org.a11y.atspi.Application";
 const TEXT: &str = "org.a11y.atspi.Text";
 const EDITABLE: &str = "org.a11y.atspi.EditableText";
 
@@ -71,7 +72,11 @@ pub struct Atspi {
     turned_on: bool,
     /// Programs may still have to start telling.
     fresh: bool,
+    /// Programs built on Chromium that were asked to tell what is in their windows.
+    woken: HashSet<Part>,
     script: PathBuf,
+    /// A program was woken in the last look, so it is not telling everything yet.
+    waking: bool,
     /// Something in the last look was still being made: an empty page, or a button without a place.
     unfinished: bool,
     /// The parts of the last look, and whether each is a password field.
@@ -131,7 +136,9 @@ impl Atspi {
             session,
             turned_on: on == Some(false),
             fresh: on != Some(true),
+            woken: HashSet::new(),
             script: state_dir.join("windows.js"),
+            waking: false,
             unfinished: false,
             parts: Vec::new(),
         };
@@ -231,6 +238,25 @@ impl Atspi {
             }
         }
         frames
+    }
+
+    /// Chromium, and with it Chrome, Discord, VS Code and many more, only tells that it has a
+    /// window until someone asks for the attributes of one. True: this one starts telling now.
+    fn wake(&mut self, frame: &Part) -> bool {
+        if self.woken.contains(frame) {
+            return false;
+        }
+        let app = Part {
+            bus: frame.bus.clone(),
+            path: ROOT.into(),
+        };
+        let toolkit: Option<String> = self.property(&app, APPLICATION, "ToolkitName");
+        self.woken.insert(frame.clone());
+        if toolkit.as_deref() != Some("Chromium") {
+            return false;
+        }
+        let _ = self.call::<_, HashMap<String, String>>(frame, ACCESSIBLE, "GetAttributes", &());
+        true
     }
 
     /// The parts of a window that can be used, the outer ones first.
@@ -338,6 +364,19 @@ fn placed<'a>(frame: &Frame, size: Option<[i32; 4]>, windows: &'a [Placed]) -> O
         })
 }
 
+/// Where a window counts its parts from. Programs that draw their own shadow count from its edge:
+/// some say how wide it is, others (Chromium) only give a size that includes it.
+fn origin(window: &Placed, size: Option<[i32; 4]>) -> (i32, i32) {
+    let [x, y, w, h] = size.unwrap_or_default();
+    let [left, top, wide, high] = window.drawn;
+    let with_shadow = (w - wide).abs() <= 2 && (h - high).abs() <= 2;
+    if (x, y) == (0, 0) && with_shadow {
+        (left, top)
+    } else {
+        (window.place[0] - x, window.place[1] - y)
+    }
+}
+
 /// The window that is worked in: the one with the keyboard, or the topmost when that is with the
 /// assistant's bubble.
 fn front(windows: &[Placed], wanted: impl Fn(&str, &str) -> bool) -> Option<&Placed> {
@@ -362,6 +401,7 @@ impl Atspi {
     fn look_once(&mut self, window: Option<&str>) -> Result<Look> {
         self.parts.clear();
         self.unfinished = false;
+        self.waking = false;
         // The topmost first; empty on desktops that do not tell.
         let mut placed_windows = windows::list(&self.session, &self.script).unwrap_or_default();
         placed_windows.retain(|w| !is_ours(w.pid) || w.normal);
@@ -429,11 +469,9 @@ impl Atspi {
                 .collect();
             order.push(target);
             for frame in order {
+                self.waking |= self.wake(&frame.part);
                 let size = self.extents(&frame.part, false);
-                // Programs that draw their own shadow count from its edge, and say how wide it is.
-                let shadow = size.map_or((0, 0), |s| (s[0], s[1]));
-                let origin = placed(frame, size, &placed_windows)
-                    .map(|w| (w.place[0] - shadow.0, w.place[1] - shadow.1));
+                let origin = placed(frame, size, &placed_windows).map(|w| origin(w, size));
                 let part = frame.part.clone();
                 self.things(&part, origin, &mut look, end);
             }
@@ -446,6 +484,7 @@ impl Apps for Atspi {
     fn look(&mut self, window: Option<&str>) -> Result<Look> {
         let fresh = self.fresh;
         let mut look = self.look_once(window)?;
+        let fresh = fresh || self.waking;
         // Programs that just started telling do so bit by bit, web pages last. Settled is the same
         // thing three times, with nothing unfinished in it.
         let mut same = 0;
@@ -545,6 +584,7 @@ mod tests {
             active,
             normal,
             place: [0, 0, 9, 9],
+            drawn: [0, 0, 9, 9],
         };
         let title = |all: &[Placed]| front(all, |_, _| true).map(|w| w.title.clone());
         let bubble = window("", true, false);
@@ -560,6 +600,25 @@ mod tests {
     }
 
     #[test]
+    fn a_shadow_does_not_move_the_buttons() {
+        let mut window = Placed {
+            title: "A".into(),
+            program: "p".into(),
+            pid: 1,
+            active: true,
+            normal: true,
+            place: [116, 110, 1018, 938],
+            drawn: [100, 100, 1050, 980],
+        };
+        // Chromium, GTK, and a program without its own shadow.
+        assert_eq!(origin(&window, Some([0, 0, 1050, 980])), (100, 100));
+        assert_eq!(origin(&window, Some([16, 10, 1018, 938])), (100, 100));
+        window.drawn = window.place;
+        assert_eq!(origin(&window, Some([0, 0, 1018, 938])), (116, 110));
+        assert_eq!(origin(&window, None), (116, 110));
+    }
+
+    #[test]
     fn a_frame_is_matched_to_its_window() {
         let window = |title: &str, pid, w| Placed {
             title: title.into(),
@@ -568,6 +627,7 @@ mod tests {
             active: false,
             normal: true,
             place: [5, 5, w, 100],
+            drawn: [5, 5, w, 100],
         };
         let frame = |title: &str| Frame {
             title: title.into(),

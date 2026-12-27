@@ -367,6 +367,8 @@ impl Pilot {
             let mut acted = false;
             // What was opened, as long as its window was not waited for.
             let mut opened: Option<String> = None;
+            // The last thing it did was a press, which mostly leads to something.
+            let mut expect = false;
             let mut skip = false;
             let mut prose = Vec::new();
             loop {
@@ -444,6 +446,10 @@ impl Pilot {
                         }
                         acted = true;
                         done_something = true;
+                        expect = matches!(
+                            command,
+                            Command::Press(_) | Command::Click { .. } | Command::Key(_)
+                        );
                         match turn.act(&mut driver, &command, Some(&view)).await {
                             Ok(_) => {
                                 if let Command::Open(name) = command {
@@ -494,7 +500,7 @@ impl Pilot {
             if notes.is_empty() {
                 notes.push("Done as written.".into());
             }
-            if let Err(e) = driver.settle(opened.as_deref()).await {
+            if let Err(e) = driver.settle(opened.as_deref(), expect).await {
                 notes.push(e);
             }
             view = match driver.look(window.as_deref()).await {
@@ -662,11 +668,11 @@ impl Turn<'_> {
         }
         if let Some(name) = opened.take() {
             // Until then keys and names would end up in the window that was in front.
-            driver.settle(Some(&name)).await?;
+            driver.settle(Some(&name), false).await?;
             *view = driver.list(None).await?;
         } else if acted && is_ahead(command) {
             // What has this name now may be of the page or dialog that is just going away.
-            driver.settle(None).await?;
+            driver.settle(None, false).await?;
             *view = driver.list(window).await?;
         }
         if command.uses_picture() || matches!(command, Zoom(_)) {
