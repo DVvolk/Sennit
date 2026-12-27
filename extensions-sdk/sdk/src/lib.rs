@@ -12,6 +12,7 @@
 //! | [`insert_text`]              | `editor.edit`     |
 //! | [`read_file`]                | `workspace.read`  |
 //! | [`write_file`]               | `workspace.write` |
+//! | [`setting`] and its variants | none, but the setting must be declared (`api = 2`) |
 //!
 //! There is no network, no process spawning and no other file access: the sandbox simply
 //! does not offer them. Use [`export_extension!`] to wire up your handlers.
@@ -35,6 +36,8 @@ mod ffi {
         pub fn read_file(path: *const u8, path_len: i32, dst: *mut u8, cap: i32) -> i32;
         #[link_name = "write_file"]
         pub fn write_file(path: *const u8, path_len: i32, data: *const u8, data_len: i32) -> i32;
+        #[link_name = "setting"]
+        pub fn setting(key: *const u8, key_len: i32, dst: *mut u8, cap: i32) -> i32;
     }
 }
 
@@ -57,6 +60,9 @@ mod ffi {
         -1
     }
     pub unsafe fn write_file(_: *const u8, _: i32, _: *const u8, _: i32) -> i32 {
+        -1
+    }
+    pub unsafe fn setting(_: *const u8, _: i32, _: *mut u8, _: i32) -> i32 {
         -1
     }
 }
@@ -178,6 +184,23 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<(), i32> {
         0 => Ok(()),
         e => Err(e),
     }
+}
+
+/// The value in effect for one of your own settings (`contributes.settings` in the manifest):
+/// what the user chose, or the default. For a choice it is the option's `value`. `None` if the
+/// manifest does not declare `key`.
+pub fn setting(key: &str) -> Option<String> {
+    read_string(|p, c| unsafe { ffi::setting(key.as_ptr(), key.len() as i32, p, c) })
+}
+
+/// A `boolean` setting (false if it is not declared).
+pub fn setting_bool(key: &str) -> bool {
+    setting(key).as_deref() == Some("true")
+}
+
+/// A `number` setting (0 if it is not declared).
+pub fn setting_number(key: &str) -> i64 {
+    setting(key).and_then(|v| v.parse().ok()).unwrap_or(0)
 }
 
 #[doc(hidden)]

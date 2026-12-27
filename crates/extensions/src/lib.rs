@@ -4,21 +4,28 @@
 //! An extension is a folder with `extension.toml`, optional theme and snippet JSON files and
 //! an optional `.wasm` module. See `docs/EXTENSIONS.md` for the author's guide.
 mod install;
+mod keys;
 mod manifest;
 mod package;
 mod runtime;
+mod settings;
 mod snippets;
 mod theme;
 mod wasm;
 
 pub use install::{install, list, set_enabled, uninstall, Installed, Integrity};
 pub use manifest::{
-    valid_id, CommandContribution, Contributes, Manifest, Permission, Risk, SUPPORTED_API,
+    valid_id, CommandContribution, Contributes, KeybindingContribution, Manifest, Permission, Risk,
+    MIN_API, SUPPORTED_API,
 };
 pub use package::{hash_dir, inspect_dir, FileEntry, Package, Report};
 pub use runtime::{
     apply_writes, CallContext, CallError, CompletionItem, CompletionRequest, Effects, FileWrite,
     Runtime,
+};
+pub use settings::{
+    resolve_settings, SettingContribution, SettingDefault, SettingOption, SettingType,
+    MAX_SETTING_TEXT,
 };
 pub use snippets::{expand as expand_snippet, parse as parse_snippets, Snippet};
 pub use theme::validate as validate_theme;

@@ -28,9 +28,14 @@ pub struct HostFn {
     pub params: &'static [Ty],
     pub results: &'static [Ty],
     pub perm: Option<Permission>,
+    /// The first API version that has it.
+    pub api: u32,
 }
 
 use Ty::I32;
+
+/// The function that reads the extension's own settings: gated by declaring them.
+pub const SETTING_FN: &str = "setting";
 
 /// Every function an extension can import. Strings are UTF-8 in the module's memory,
 /// passed as pointer and length.
@@ -41,6 +46,7 @@ pub const HOST_FUNCS: &[HostFn] = &[
         params: &[I32, I32],
         results: &[],
         perm: None,
+        api: 1,
     },
     // notify(ptr, len): show a short message.
     HostFn {
@@ -48,6 +54,7 @@ pub const HOST_FUNCS: &[HostFn] = &[
         params: &[I32, I32],
         results: &[],
         perm: Some(Permission::UiNotify),
+        api: 1,
     },
     // doc_text(dst, cap) -> total length, or -1: copy the document text.
     HostFn {
@@ -55,6 +62,7 @@ pub const HOST_FUNCS: &[HostFn] = &[
         params: &[I32, I32],
         results: &[I32],
         perm: Some(Permission::EditorRead),
+        api: 1,
     },
     // doc_path(dst, cap) -> total length, or -1: copy the document's path.
     HostFn {
@@ -62,6 +70,7 @@ pub const HOST_FUNCS: &[HostFn] = &[
         params: &[I32, I32],
         results: &[I32],
         perm: Some(Permission::EditorRead),
+        api: 1,
     },
     // insert_text(ptr, len) -> 0 or -1: insert at the cursor after the call returns.
     HostFn {
@@ -69,6 +78,7 @@ pub const HOST_FUNCS: &[HostFn] = &[
         params: &[I32, I32],
         results: &[I32],
         perm: Some(Permission::EditorEdit),
+        api: 1,
     },
     // read_file(path_ptr, path_len, dst, cap) -> length or a negative error.
     HostFn {
@@ -76,6 +86,7 @@ pub const HOST_FUNCS: &[HostFn] = &[
         params: &[I32, I32, I32, I32],
         results: &[I32],
         perm: Some(Permission::WorkspaceRead),
+        api: 1,
     },
     // write_file(path_ptr, path_len, data_ptr, data_len) -> 0 or a negative error.
     HostFn {
@@ -83,8 +94,26 @@ pub const HOST_FUNCS: &[HostFn] = &[
         params: &[I32, I32, I32, I32],
         results: &[I32],
         perm: Some(Permission::WorkspaceWrite),
+        api: 1,
+    },
+    // setting(key_ptr, key_len, dst, cap) -> total length, or -1: the value of one of the
+    // extension's own settings. No permission: the manifest must declare the setting.
+    HostFn {
+        name: SETTING_FN,
+        params: &[I32, I32, I32, I32],
+        results: &[I32],
+        perm: None,
+        api: 2,
     },
 ];
+
+/// What the manifest lets the module use.
+pub struct Declared<'a> {
+    pub api: u32,
+    pub permissions: &'a [Permission],
+    /// The manifest declares settings, so the module may read them.
+    pub settings: bool,
+}
 
 /// What a module turned out to contain.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,7 +141,7 @@ fn same(sig: &[ValType], want: &[Ty]) -> bool {
 pub fn inspect(
     engine: &Engine,
     bytes: &[u8],
-    declared: &[Permission],
+    manifest: &Declared,
 ) -> Result<ModuleInfo, Vec<String>> {
     if bytes.len() > MAX_MODULE_BYTES {
         return Err(vec![format!(
@@ -120,6 +149,7 @@ pub fn inspect(
             MAX_MODULE_BYTES / 1024 / 1024
         )]);
     }
+    let declared = manifest.permissions;
     let module = Module::new(engine, bytes)
         .map_err(|e| vec![format!("not a valid WebAssembly module: {e}")])?;
     let mut errors = Vec::new();
@@ -150,6 +180,17 @@ pub fn inspect(
                 }
             }
             _ => errors.push(format!("`{}` must be imported as a function", host.name)),
+        }
+        if host.api > manifest.api {
+            errors.push(format!(
+                "uses `{}`, which needs api = {} in the manifest",
+                host.name, host.api
+            ));
+        }
+        if host.name == SETTING_FN && !manifest.settings {
+            errors.push(format!(
+                "uses `{SETTING_FN}` but the manifest declares no settings"
+            ));
         }
         if let Some(p) = host.perm {
             if !declared.contains(&p) {
@@ -231,6 +272,44 @@ pub(crate) fn test_engine() -> Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Checks a module against an API 1 manifest with these permissions.
+    fn inspect(engine: &Engine, bytes: &[u8], p: &[Permission]) -> Result<ModuleInfo, Vec<String>> {
+        let d = Declared {
+            api: 1,
+            permissions: p,
+            settings: false,
+        };
+        super::inspect(engine, bytes, &d)
+    }
+
+    #[test]
+    fn reading_settings_needs_api_2_and_declared_settings() {
+        let m = wasm(
+            r#"(module (import "ide" "setting" (func (param i32 i32 i32 i32) (result i32))) (memory (export "memory") 1))"#,
+        );
+        let check = |api, settings| {
+            let d = Declared {
+                api,
+                permissions: &[],
+                settings,
+            };
+            super::inspect(&test_engine(), &m, &d)
+        };
+        assert_eq!(check(2, true).unwrap().imports, ["setting"]);
+        assert!(check(2, false).unwrap_err()[0].contains("declares no settings"));
+        assert!(check(1, true).unwrap_err()[0].contains("api = 2"));
+        let wrong = wasm(
+            r#"(module (import "ide" "setting" (func (param i32) (result i32))) (memory (export "memory") 1))"#,
+        );
+        let d = Declared {
+            api: 2,
+            permissions: &[],
+            settings: true,
+        };
+        let errs = super::inspect(&test_engine(), &wrong, &d).unwrap_err();
+        assert!(errs[0].contains("wrong signature"));
+    }
 
     fn wasm(wat: &str) -> Vec<u8> {
         wat::parse_str(wat).unwrap()

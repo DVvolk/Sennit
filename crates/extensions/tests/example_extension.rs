@@ -1,8 +1,8 @@
 //! The example extension from `extensions-sdk/` (a real Rust program compiled to WebAssembly),
 //! checked, installed and run through the same code the app uses.
 use extensions::{
-    apply_writes, inspect_dir, install, list, CallContext, CallError, CompletionRequest,
-    Permission, Runtime,
+    apply_writes, inspect_dir, install, list, resolve_settings, CallContext, CallError,
+    CompletionRequest, Permission, Runtime,
 };
 use std::path::PathBuf;
 
@@ -22,7 +22,18 @@ fn runtime(perms: &[Permission]) -> Runtime {
         .expect("build it with extensions-sdk/build-example.sh");
     let mut rt = Runtime::new();
     rt.load("example.hello", &wasm, perms).unwrap();
+    rt.set_settings("example.hello", settings(&[]));
     rt
+}
+
+/// The example's settings with these stored values.
+fn settings(stored: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
+    let m = inspect_dir(&example_dir()).package.unwrap().manifest;
+    let stored = stored
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    resolve_settings(&m.contributes.settings, &stored)
 }
 
 const ALL: [Permission; 5] = [
@@ -52,10 +63,13 @@ fn the_example_passes_every_install_check_and_installs() {
     let pkg = report.package.unwrap();
     let module = pkg.module.clone().unwrap();
     assert!(module.has_completions && module.has_command);
-    // notify, insert_text, write_file, and `log` (which needs no permission).
+    // notify, insert_text, write_file, and the two that need no permission.
     let mut imports = module.imports.clone();
     imports.sort_unstable();
-    assert_eq!(imports, ["insert_text", "log", "notify", "write_file"]);
+    assert_eq!(
+        imports,
+        ["insert_text", "log", "notify", "setting", "write_file"]
+    );
     assert_eq!(pkg.theme_names, ["Hello Dark"]);
     assert_eq!(pkg.snippet_count, 4);
     assert!(pkg.total_size < 200 * 1024, "{} bytes", pkg.total_size);
@@ -106,7 +120,7 @@ fn commands_do_only_what_was_granted() {
     let fx = rt
         .command("example.hello", "example.hello.say", "", ctx.clone())
         .unwrap();
-    assert_eq!(fx.notifications, ["Hello from the example extension!"]);
+    assert_eq!(fx.notifications, ["Hello, world!"]);
     let fx = rt
         .command("example.hello", "example.hello.stamp", "", ctx.clone())
         .unwrap();
@@ -143,6 +157,39 @@ fn commands_do_only_what_was_granted() {
         Err(CallError::Failed(1))
     ));
     let _ = std::fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn commands_follow_the_settings() {
+    let rt = runtime(&ALL);
+    let run = |cmd: &str| {
+        rt.command("example.hello", cmd, "", CallContext::default())
+            .unwrap()
+    };
+    rt.set_settings(
+        "example.hello",
+        settings(&[
+            ("name", "Zoë"),
+            ("loud", "true"),
+            ("lines", "2"),
+            ("comment", "hash"),
+        ]),
+    );
+    assert_eq!(run("example.hello.say").notifications, ["HELLO, ZOË!"]);
+    assert_eq!(
+        run("example.hello.stamp").inserts,
+        ["# reviewed with example.hello\n# reviewed with example.hello\n"]
+    );
+    // Values that do not fit (any more) count as not set.
+    rt.set_settings(
+        "example.hello",
+        settings(&[("lines", "999"), ("comment", "semicolon"), ("loud", "")]),
+    );
+    assert_eq!(run("example.hello.say").notifications, ["Hello, world!"]);
+    assert_eq!(
+        run("example.hello.stamp").inserts,
+        ["// reviewed with example.hello\n"]
+    );
 }
 
 #[test]

@@ -3,12 +3,12 @@
 //! Every call gets a fuel budget (so it cannot loop forever), a memory cap and a cap on
 //! how much it may return. Host functions re-check the granted permissions on every use.
 use crate::manifest::Permission;
-use crate::wasm::HOST_MODULE;
+use crate::wasm::{HOST_MODULE, SETTING_FN};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 use wasmi::{
     Caller, Config, Engine, Extern, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder,
 };
@@ -107,6 +107,8 @@ pub struct CompletionItem {
 struct Host {
     limits: StoreLimits,
     perms: Vec<Permission>,
+    /// This extension's own settings, as they were when the call began.
+    settings: Arc<BTreeMap<String, String>>,
     ctx: CallContext,
     effects: Effects,
     log_bytes: usize,
@@ -121,6 +123,8 @@ impl Host {
 struct Loaded {
     module: Module,
     perms: Vec<Permission>,
+    /// The values in effect for the settings it declares, and nothing else.
+    settings: RwLock<Arc<BTreeMap<String, String>>>,
     failures: AtomicU32,
 }
 
@@ -152,10 +156,19 @@ impl Runtime {
             Arc::new(Loaded {
                 module,
                 perms: granted.to_vec(),
+                settings: RwLock::default(),
                 failures: AtomicU32::new(0),
             }),
         );
         Ok(())
+    }
+
+    /// Sets what the extension reads as its settings from the next call on. `values` come from
+    /// [`crate::resolve_settings`]. Each extension only ever sees its own.
+    pub fn set_settings(&self, id: &str, values: BTreeMap<String, String>) {
+        if let Some(l) = self.loaded.get(id) {
+            *l.settings.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(values);
+        }
     }
 
     pub fn unload(&mut self, id: &str) {
@@ -279,6 +292,11 @@ impl Runtime {
                 .trap_on_grow_failure(true)
                 .build(),
             perms: l.perms.clone(),
+            settings: l
+                .settings
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
             ctx,
             effects: Effects::default(),
             log_bytes: 0,
@@ -496,6 +514,20 @@ fn define_host(linker: &mut Linker<Host>) -> Result<(), wasmi::errors::LinkerErr
             }
             h.effects.writes.push(FileWrite { path: rel, data });
             0
+        },
+    )?;
+    linker.func_wrap(
+        HOST_MODULE,
+        SETTING_FN,
+        |mut c: Caller<'_, Host>, kp: i32, kl: i32, dst: i32, cap: i32| -> i32 {
+            let Some(key) = read_guest_str(&mut c, kp, kl, 40) else {
+                return -1;
+            };
+            let settings = c.data().settings.clone();
+            match settings.get(&key) {
+                Some(v) => write_guest(&mut c, dst, cap, v.as_bytes()),
+                None => -1,
+            }
         },
     )?;
     Ok(())
@@ -728,6 +760,50 @@ mod tests {
             rt.command("t.ext", "t.ext.go", "", ctx),
             Err(CallError::Failed(-1))
         ));
+    }
+
+    #[test]
+    fn a_module_reads_its_own_settings_only() {
+        // Shows the value of the setting named by the command's argument; the code is the
+        // length the host reports (or -1).
+        let wat = r#"(module
+            (import "ide" "setting" (func $setting (param i32 i32 i32 i32) (result i32)))
+            (import "ide" "log" (func $log (param i32 i32)))
+            (memory (export "memory") 1)
+            (func (export "ide_alloc") (param i32) (result i32) i32.const 4096)
+            (func (export "ide_command") (param i32 i32 i32 i32) (result i32)
+                (local $n i32)
+                (local.set $n (call $setting (local.get 2) (local.get 3) (i32.const 8192) (i32.const 100)))
+                (if (i32.gt_s (local.get $n) (i32.const 0))
+                    (then (call $log (i32.const 8192) (local.get $n)) (return (i32.const 0))))
+                local.get $n))"#;
+        let mut rt = runtime_with(wat, &[Permission::Commands]);
+        rt.load(
+            "other.ext",
+            &wat::parse_str(wat).unwrap(),
+            &[Permission::Commands],
+        )
+        .unwrap();
+        let map = |k: &str, v: &str| BTreeMap::from([(k.to_string(), v.to_string())]);
+        rt.set_settings("t.ext", map("name", "Zoë"));
+        rt.set_settings("other.ext", map("secret", "42"));
+        rt.set_settings("not.loaded", map("x", "y"));
+        let read = |id: &str, key: &str| {
+            rt.command(id, "go", key, CallContext::default())
+                .map(|fx| fx.logs.concat())
+        };
+        assert_eq!(read("t.ext", "name").unwrap(), "Zoë");
+        assert_eq!(read("other.ext", "secret").unwrap(), "42");
+        // Another extension's key, an unknown one and a too long one all look the same.
+        for key in ["secret", "nope", "", &"k".repeat(41)] {
+            assert!(
+                matches!(read("t.ext", key), Err(CallError::Failed(-1))),
+                "{key}"
+            );
+        }
+        // A changed value counts from the next call on.
+        rt.set_settings("t.ext", map("name", "Ada"));
+        assert_eq!(read("t.ext", "name").unwrap(), "Ada");
     }
 
     #[test]

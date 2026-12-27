@@ -46,6 +46,7 @@ pub(crate) use signature::ParameterHints;
 pub(crate) use symbols::{FileOutline, FindSymbol};
 mod editor_view;
 mod ext_page;
+mod ext_settings;
 mod files;
 mod focus;
 mod fs_ops;
@@ -637,7 +638,7 @@ pub struct Workbench {
     /// Recently opened local folders, newest first (welcome screen).
     pub(crate) recent: Vec<String>,
     /// The command whose new shortcut is being recorded (the next key press is taken).
-    pub(crate) recording: Option<&'static str>,
+    pub(crate) recording: Option<String>,
     pub(crate) keys_notice: String,
     pub(crate) keys_filter: Entity<InputState>,
     pub(crate) _key_capture: Subscription,
@@ -650,6 +651,7 @@ pub struct Workbench {
     pub(crate) ext_git_input: Entity<InputState>,
     pub(crate) ext_busy: bool,
     pub(crate) ext_logs: HashMap<String, Vec<String>>,
+    pub(crate) ext_settings: ext_settings::ExtSettings,
     pub(crate) ext_picker: bool,
     pub(crate) ext_picker_filter: Entity<InputState>,
     /// The chosen color theme: `<extension id>::<theme name>`, empty for the default.
@@ -1163,6 +1165,7 @@ impl Workbench {
             ext_git_input,
             ext_busy: false,
             ext_logs: HashMap::new(),
+            ext_settings: Default::default(),
             ext_picker: false,
             ext_picker_filter,
             theme_choice,
@@ -1414,6 +1417,12 @@ impl Workbench {
                 None => eprintln!("extension rejected: {:?}", report.errors),
             }
         }
+        // Shows the install review of a folder, as "From folder…" does after picking it.
+        #[cfg(debug_assertions)] // developer aid: compiled out of release builds
+        if let Ok(dir) = std::env::var("SENNIT_EXT_REVIEW") {
+            let report = ::extensions::inspect_dir(std::path::Path::new(&dir));
+            this.set_review(report, None, None);
+        }
         #[cfg(debug_assertions)] // developer aid: compiled out of release builds
         if let Ok(t) = std::env::var("SENNIT_SETTINGS_TAB") {
             this.settings_tab = t.parse().unwrap_or(0);
@@ -1659,6 +1668,11 @@ impl Render for Workbench {
         }))
         .on_action(
             cx.listener(|this, _: &PickExtCommand, window, cx| this.open_ext_picker(window, cx)),
+        )
+        .on_action(
+            cx.listener(|this, a: &crate::keymap::RunExtCommand, window, cx| {
+                this.run_ext_shortcut(&a.id, window, cx)
+            }),
         )
         .on_action(cx.listener(|this, _: &ShowSettings, _w, cx| {
             this.screen = Screen::Settings;

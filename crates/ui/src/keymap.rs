@@ -4,12 +4,15 @@
 //! Shortcuts are written the way gpui parses them: `ctrl-shift-p`, `f2`, `alt-enter`, and
 //! `secondary-s` for "Ctrl on Linux/Windows, Cmd on macOS". A chord is two of them separated
 //! by a space (`ctrl-k ctrl-s`). An empty string means "no shortcut".
+//!
+//! Commands of extensions can have shortcuts too, and may suggest one. A suggestion is only
+//! used while nothing else has those keys; what the user sets counts like any other change.
 use crate::workbench as wb;
 use gpui_kit::{
     Action, App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, NoAction,
     OperatingSystem,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 /// The settings key the user's changes are saved under.
@@ -552,10 +555,43 @@ pub fn command(id: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|c| c.id == id)
 }
 
+/// Runs an extension's command (`<extension id>.<name>`).
+#[derive(Debug, Clone, PartialEq, Action)]
+#[action(namespace = workbench, no_json)]
+pub struct RunExtCommand {
+    pub id: String,
+}
+
+/// A command of a loaded extension.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExtKey {
+    pub id: String,
+    pub title: String,
+    pub ext_name: String,
+    /// The shortcut its manifest suggests ("" = none).
+    pub default: String,
+}
+
+/// The shortcut of an extension's command, and who has those keys instead if it is not live.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ExtShortcut {
+    pub keys: String,
+    pub taken_by: Option<String>,
+}
+
+/// Extension command ids are `publisher.name.command`; the app's own have no dot.
+fn is_ext_command(id: &str) -> bool {
+    id.matches('.').count() >= 2
+}
+
 /// The user's changes on top of the defaults: command id -> shortcut ("" = removed).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Keymap {
     overrides: BTreeMap<String, String>,
+    /// Commands of the loaded extensions; the first ones win when two suggest the same keys.
+    ext: Vec<ExtKey>,
+    /// Keys the editor, text boxes and lists use themselves, as canonical steps.
+    reserved: Vec<Vec<String>>,
 }
 
 impl Keymap {
@@ -564,7 +600,9 @@ impl Keymap {
         let mut map = Keymap::default();
         if let Ok(serde_json::Value::Object(o)) = serde_json::from_str(text) {
             for (id, v) in o {
-                if let (Some(_), Some(keys)) = (command(&id), v.as_str()) {
+                // Changes for an extension that is switched off are kept for later.
+                let known = command(&id).is_some() || is_ext_command(&id);
+                if let (true, Some(keys)) = (known, v.as_str()) {
                     if keys.is_empty() || validate(keys).is_ok() {
                         map.overrides.insert(id, normalize(keys));
                     }
@@ -588,10 +626,87 @@ impl Keymap {
     pub fn get(&self, id: &str) -> String {
         match self.overrides.get(id) {
             Some(k) => k.clone(),
-            None => command(id)
-                .map(|c| c.default.to_string())
-                .unwrap_or_default(),
+            None => self.default_of(id).unwrap_or_default().to_string(),
         }
+    }
+
+    fn default_of(&self, id: &str) -> Option<&str> {
+        match command(id) {
+            Some(c) => Some(c.default),
+            None => self
+                .ext
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| c.default.as_str()),
+        }
+    }
+
+    /// The commands of the loaded extensions.
+    pub fn ext_commands(&self) -> &[ExtKey] {
+        &self.ext
+    }
+
+    /// Replaces the extensions' commands. `reserved` comes from [`reserved`].
+    pub fn set_ext(&mut self, ext: Vec<ExtKey>, reserved: Vec<Vec<String>>) {
+        self.ext = ext;
+        self.reserved = reserved;
+    }
+
+    /// The same with other extension commands, to see what an install would change.
+    pub fn preview_ext(&mut self, ext: Vec<ExtKey>) {
+        self.ext = ext;
+    }
+
+    /// Drops the user's changes for a removed extension.
+    pub fn forget_ext(&mut self, ext_id: &str) {
+        let prefix = format!("{ext_id}.");
+        self.overrides.retain(|id, _| !id.starts_with(&prefix));
+    }
+
+    /// What the shortcut of every extension command comes to. The app's own commands always
+    /// win, then what the user set for an extension, then what extensions suggest. A
+    /// suggestion also yields when it is the start of a longer shortcut or the other way
+    /// around, because the shorter one would then stop working or wait for a second key.
+    pub fn ext_shortcuts(&self) -> HashMap<String, ExtShortcut> {
+        let mut used: Vec<(Vec<String>, String)> = COMMANDS
+            .iter()
+            .map(|c| (steps(&self.get(c.id)), c.title.to_string()))
+            .filter(|(s, _)| !s.is_empty())
+            .collect();
+        let mut out = HashMap::new();
+        for suggested in [false, true] {
+            for c in &self.ext {
+                if self.is_default(&c.id) != suggested {
+                    continue;
+                }
+                let keys = self.get(&c.id);
+                if keys.is_empty() || validate(&keys).is_err() {
+                    out.insert(c.id.clone(), ExtShortcut::default());
+                    continue;
+                }
+                let mine = steps(&keys);
+                let clash = |s: &[String]| {
+                    if suggested {
+                        s.iter().zip(&mine).all(|(a, b)| a == b)
+                    } else {
+                        s == mine
+                    }
+                };
+                let taken_by = used
+                    .iter()
+                    .find(|(s, _)| clash(s))
+                    .map(|(_, title)| title.clone())
+                    .or_else(|| {
+                        (suggested && self.reserved.iter().any(|s| clash(s)))
+                            .then(|| "text boxes and lists".to_string())
+                    });
+                if taken_by.is_none() {
+                    used.push((mine, c.title.clone()));
+                }
+                out.insert(c.id.clone(), ExtShortcut { keys, taken_by });
+            }
+        }
+        out
     }
 
     pub fn is_default(&self, id: &str) -> bool {
@@ -608,8 +723,8 @@ impl Keymap {
 
     /// Gives `id` the shortcut `keys` ("" removes it). Any other command that had the same
     /// shortcut loses it, so one key never means two things; their titles are returned.
-    pub fn set(&mut self, id: &str, keys: &str) -> Result<Vec<&'static str>, String> {
-        if command(id).is_none() {
+    pub fn set(&mut self, id: &str, keys: &str) -> Result<Vec<String>, String> {
+        if self.default_of(id).is_none() {
             return Err("Unknown command.".into());
         }
         let keys = normalize(keys);
@@ -617,11 +732,23 @@ impl Keymap {
             validate(&keys)?;
         }
         let mut taken_from = Vec::new();
+        let live = self.ext_shortcuts();
         if !keys.is_empty() {
             for c in COMMANDS.iter().filter(|c| c.id != id) {
                 if same_keys(&self.get(c.id), &keys) {
                     self.store(c.id, String::new());
-                    taken_from.push(c.title);
+                    taken_from.push(c.title.to_string());
+                }
+            }
+            // A suggestion loses the keys by itself; only a shortcut the user set is cleared.
+            for c in self.ext.clone().iter().filter(|c| c.id != id) {
+                if same_keys(&self.get(&c.id), &keys) {
+                    if !self.is_default(&c.id) {
+                        self.store(&c.id, String::new());
+                    }
+                    if live.get(&c.id).is_some_and(|s| s.taken_by.is_none()) {
+                        taken_from.push(c.title.clone());
+                    }
                 }
             }
         }
@@ -631,7 +758,7 @@ impl Keymap {
 
     /// Saves a value, dropping the override when it equals the default.
     fn store(&mut self, id: &str, keys: String) {
-        let default = command(id).map(|c| c.default).unwrap_or("");
+        let default = self.default_of(id).unwrap_or_default();
         if same_keys(default, &keys) || (default.is_empty() && keys.is_empty()) {
             self.overrides.remove(id);
         } else {
@@ -673,6 +800,16 @@ impl Keymap {
                 out.extend(load(&keys, Box::new(NoAction), &terminal));
             }
         }
+        // In a terminal every key an extension wants goes to the shell.
+        let outside_terminal = KeyBindingContextPredicate::parse("Workbench && !Terminal")
+            .ok()
+            .map(Rc::new);
+        for (id, s) in self.ext_shortcuts() {
+            if !s.keys.is_empty() && s.taken_by.is_none() {
+                let run = Box::new(RunExtCommand { id });
+                out.extend(load(&s.keys, run, &outside_terminal));
+            }
+        }
         for keys in ["tab", "shift-tab"] {
             out.extend(load(keys, Box::new(NoAction), &terminal));
         }
@@ -699,6 +836,23 @@ pub fn install(keymap: &Keymap, cx: &mut App) {
     cx.bind_keys(ours);
 }
 
+/// The keys of the library's own bindings (copy, undo, moving the cursor...).
+pub fn reserved(cx: &App) -> Vec<Vec<String>> {
+    cx.try_global::<BaseBindings>()
+        .map(|b| {
+            b.0.iter()
+                .map(|b| {
+                    b.keystrokes()
+                        .iter()
+                        .filter_map(|k| from_keystroke(k.inner()))
+                        .collect()
+                })
+                .filter(|s: &Vec<String>| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Lower case, single spaces between the steps of a chord.
 fn normalize(keys: &str) -> String {
     keys.split_whitespace()
@@ -718,7 +872,33 @@ fn resolve(keys: &str) -> String {
 }
 
 fn same_keys(a: &str, b: &str) -> bool {
-    !a.is_empty() && resolve(&normalize(a)) == resolve(&normalize(b))
+    let a = steps(a);
+    !a.is_empty() && a == steps(b)
+}
+
+/// The steps of a shortcut with the modifiers in one order and `secondary` written out, so
+/// that the same keys always compare equal. Empty if it does not parse.
+fn steps(keys: &str) -> Vec<String> {
+    normalize(keys)
+        .split(' ')
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            Keystroke::parse_with_os(s, this_os())
+                .ok()
+                .and_then(|k| from_keystroke(&k))
+        })
+        .collect::<Option<_>>()
+        .unwrap_or_default()
+}
+
+fn this_os() -> OperatingSystem {
+    if cfg!(target_os = "macos") {
+        OperatingSystem::Mac
+    } else if cfg!(windows) {
+        OperatingSystem::Windows
+    } else {
+        OperatingSystem::Linux
+    }
 }
 
 /// Checks a shortcut: it must parse, and every step needs Ctrl, Alt or Cmd unless it is a
@@ -731,14 +911,7 @@ pub fn validate(keys: &str) -> Result<(), String> {
     }
     for step in steps {
         let resolved = resolve(step);
-        let os = if cfg!(target_os = "macos") {
-            OperatingSystem::Mac
-        } else if cfg!(windows) {
-            OperatingSystem::Windows
-        } else {
-            OperatingSystem::Linux
-        };
-        let k = Keystroke::parse_with_os(&resolved, os)
+        let k = Keystroke::parse_with_os(&resolved, this_os())
             .map_err(|_| format!("“{step}” is not a key."))?;
         let m = k.modifiers;
         let fkey = k.key.len() > 1
@@ -841,6 +1014,7 @@ mod tests {
         let mut ids = std::collections::HashSet::new();
         for c in COMMANDS {
             assert!(ids.insert(c.id), "duplicate id {}", c.id);
+            assert!(!c.id.contains('.'), "{}: dots are for extensions", c.id);
             assert!(CATEGORIES.contains(&c.category), "{} category", c.id);
             if !c.default.is_empty() {
                 validate(c.default).unwrap_or_else(|e| panic!("{}: {e}", c.id));
@@ -885,6 +1059,106 @@ mod tests {
         };
         let moved = k.set("toggle_chat", &format!("{main}-s")).unwrap();
         assert_eq!(moved, ["New chat"]);
+    }
+
+    /// A keymap with extension commands `t.ext.<name>` suggesting these keys.
+    fn with_ext(list: &[(&str, &str)]) -> Keymap {
+        let mut k = Keymap::default();
+        let ext = list
+            .iter()
+            .map(|(name, keys)| ExtKey {
+                id: format!("t.ext.{name}"),
+                title: format!("Ext {name}"),
+                ext_name: "Ext".into(),
+                default: keys.to_string(),
+            })
+            .collect();
+        k.set_ext(ext, vec![steps("ctrl-c"), steps("ctrl-alt-up")]);
+        k
+    }
+
+    fn taken(k: &Keymap, name: &str) -> Option<String> {
+        k.ext_shortcuts()[&format!("t.ext.{name}")].taken_by.clone()
+    }
+
+    #[core::prelude::v1::test]
+    fn an_extension_never_takes_a_used_shortcut() {
+        let k = with_ext(&[
+            ("free", "ctrl-alt-j"),
+            ("save", "secondary-s"),
+            // The same keys as Format document (shift-alt-f), written differently.
+            ("format", "alt-shift-f"),
+            ("copy", "ctrl-c"),
+            // Would make "Save file" wait for a second key.
+            ("chord", "secondary-s ctrl-j"),
+            // Would swallow the first step of "Show hover information".
+            ("start", "secondary-k"),
+            ("second", "alt-ctrl-j"),
+            ("none", ""),
+        ]);
+        assert_eq!(taken(&k, "free"), None);
+        assert_eq!(taken(&k, "save").as_deref(), Some("Save file"));
+        assert_eq!(taken(&k, "format").as_deref(), Some("Format document"));
+        assert_eq!(taken(&k, "copy").as_deref(), Some("text boxes and lists"));
+        assert_eq!(taken(&k, "chord").as_deref(), Some("Save file"));
+        assert_eq!(
+            taken(&k, "start").as_deref(),
+            Some("Show hover information")
+        );
+        assert_eq!(taken(&k, "second").as_deref(), Some("Ext free"));
+        assert_eq!(k.ext_shortcuts()["t.ext.none"], ExtShortcut::default());
+        assert_eq!(k.get("save"), "secondary-s", "the app's own is untouched");
+    }
+
+    #[core::prelude::v1::test]
+    fn the_users_choice_beats_what_extensions_suggest() {
+        // The user gives an app command the keys an extension suggests, and takes them back.
+        let mut k = with_ext(&[("a", "ctrl-alt-j"), ("b", "ctrl-alt-l")]);
+        assert_eq!(k.set("new_chat", "ctrl-alt-j").unwrap(), ["Ext a"]);
+        assert_eq!(taken(&k, "a").as_deref(), Some("New chat"));
+        assert!(k.is_default("t.ext.a"));
+        k.reset("new_chat");
+        assert_eq!(taken(&k, "a"), None);
+        // One extension's command gets another one's suggestion.
+        assert_eq!(k.set("t.ext.b", "ctrl-alt-j").unwrap(), ["Ext a"]);
+        assert_eq!(taken(&k, "b"), None);
+        assert_eq!(taken(&k, "a").as_deref(), Some("Ext b"));
+        // Giving it to the app clears what the user set before.
+        assert_eq!(k.set("new_chat", "ctrl-alt-j").unwrap(), ["Ext b"]);
+        assert_eq!(k.get("t.ext.b"), "");
+        // Taking an app shortcut on purpose moves it, as between the app's own commands.
+        assert_eq!(k.set("t.ext.a", "secondary-s").unwrap(), ["Save file"]);
+        assert_eq!((taken(&k, "a"), k.get("save")), (None, String::new()));
+        // Only what really had the keys is named.
+        let mut other = with_ext(&[("save", "secondary-s")]);
+        assert_eq!(other.set("new_chat", "secondary-s").unwrap(), ["Save file"]);
+        // Back to its default, the app's command wins again.
+        k.reset("save");
+        assert_eq!(taken(&k, "a").as_deref(), Some("Save file"));
+    }
+
+    #[core::prelude::v1::test]
+    fn changes_for_extensions_are_saved_and_forgotten() {
+        let mut k = with_ext(&[("a", "ctrl-alt-j")]);
+        k.set("t.ext.a", "").unwrap();
+        assert!(k.set("t.ext.unknown", "ctrl-alt-j").is_err());
+        // Kept while the extension is not loaded.
+        let mut back = Keymap::from_json(&k.to_json());
+        assert_eq!(back.get("t.ext.a"), "");
+        assert!(!back.is_default("t.ext.a"));
+        back.forget_ext("t.ex");
+        assert!(!back.is_default("t.ext.a"));
+        back.forget_ext("t.ext");
+        assert_eq!(back, Keymap::default());
+    }
+
+    #[core::prelude::v1::test]
+    fn extension_shortcuts_leave_the_terminal_alone() {
+        let p = KeyBindingContextPredicate::parse("Workbench && !Terminal").unwrap();
+        let ctx = |s: &str| gpui_kit::KeyContext::parse(s).unwrap();
+        let editor = [ctx("Workbench"), ctx("Input mode=editor")];
+        assert!(p.depth_of(&editor).is_some());
+        assert!(p.depth_of(&[ctx("Workbench"), ctx("Terminal")]).is_none());
     }
 
     #[core::prelude::v1::test]

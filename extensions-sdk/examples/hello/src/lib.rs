@@ -1,5 +1,5 @@
 //! A small extension that shows what the SDK can do: completions, and commands that
-//! show a message, insert text and write a file.
+//! show a message, insert text and write a file. Two of them follow the user's settings.
 use sennit_ext_sdk::{self as ide, CompletionItem, CompletionRequest};
 
 ide::export_extension!(completions = complete, command = run);
@@ -25,11 +25,21 @@ fn complete(req: &CompletionRequest) -> Vec<CompletionItem> {
 fn run(command: &str, arg: &str) -> Result<(), String> {
     match command {
         "example.hello.say" => {
-            ide::notify("Hello from the example extension!");
+            let mut text = format!("Hello, {}!", ide::setting("name").unwrap_or_default());
+            if ide::setting_bool("loud") {
+                text = text.to_uppercase();
+            }
+            ide::notify(&text);
             Ok(())
         }
         "example.hello.stamp" => {
-            ide::insert_text("// reviewed with example.hello\n").map_err(|e| format!("insert failed ({e})"))
+            let mark = match ide::setting("comment").as_deref() {
+                Some("hash") => "#",
+                _ => "//",
+            };
+            let line = format!("{mark} reviewed with example.hello\n");
+            let text = line.repeat(ide::setting_number("lines") as usize);
+            ide::insert_text(&text).map_err(|e| format!("insert failed ({e})"))
         }
         "example.hello.note" => {
             // `arg` is the clicked folder, relative to the open folder ("" for the folder itself).

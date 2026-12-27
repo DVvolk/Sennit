@@ -191,7 +191,8 @@ impl Workbench {
             self.install_completions(&editor, &path, cx);
         }
         self.refresh_look(cx);
-        let _ = window;
+        self.load_ext_settings(window, cx);
+        self.sync_ext_keys(cx);
         cx.notify();
     }
 
@@ -245,7 +246,12 @@ impl Workbench {
 
     // ---- install flow ----
 
-    fn set_review(&mut self, report: Report, source: Option<String>, cleanup: Option<PathBuf>) {
+    pub(super) fn set_review(
+        &mut self,
+        report: Report,
+        source: Option<String>,
+        cleanup: Option<PathBuf>,
+    ) {
         let (mut replaces, mut new_permissions) = (None, Vec::new());
         if let Some(p) = &report.package {
             if let Some(old) = self
@@ -422,8 +428,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Err(e) = extensions::uninstall(&self.ext_root, id) {
-            self.ext_notice = e;
+        match extensions::uninstall(&self.ext_root, id) {
+            Ok(()) => self.forget_ext(id),
+            Err(e) => self.ext_notice = e,
         }
         self.ext_logs.remove(id);
         // A removed extension's theme must not stay selected.
@@ -755,6 +762,21 @@ impl Workbench {
                             ),
                         );
                 }
+                card = card.children(self.review_shortcuts(m, &theme));
+                if !m.contributes.settings.is_empty() {
+                    let titles: Vec<_> = m
+                        .contributes
+                        .settings
+                        .iter()
+                        .map(|s| s.title.as_str())
+                        .collect();
+                    card = card.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("Settings: {}", titles.join(", "))),
+                    );
+                }
                 if let Some(s) = &review.source {
                     card = card.child(
                         div()
@@ -888,6 +910,13 @@ impl Workbench {
                     .child(format!("log: {}", logs.last().cloned().unwrap_or_default())),
             );
         }
+        let has_settings = !modified && !m.contributes.settings.is_empty();
+        let has_commands = self.ext.commands.iter().any(|c| c.ext_id == m.id);
+        let settings_open = has_settings && self.ext_settings.is_open(&m.id);
+        card = card.children(self.ext_shortcut_lines(m, &theme));
+        if settings_open {
+            card = card.child(self.ext_settings_rows(m, cx));
+        }
         card.child(
             div()
                 .flex()
@@ -901,6 +930,30 @@ impl Workbench {
                             this.toggle_extension(&a, window, cx)
                         })),
                 )
+                .children(has_settings.then(|| {
+                    let id = id.clone();
+                    Button::new(("ext-settings", i))
+                        .xsmall()
+                        .icon(Icon::new(IconName::Settings))
+                        .label(if settings_open {
+                            "Hide settings"
+                        } else {
+                            "Settings"
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.toggle_ext_settings(&id, window, cx)
+                        }))
+                }))
+                .children(has_commands.then(|| {
+                    let name = m.name.clone();
+                    Button::new(("ext-keys", i))
+                        .xsmall()
+                        .icon(Icon::new(IconName::Keyboard))
+                        .label("Shortcuts")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.show_ext_keys(name.clone(), window, cx)
+                        }))
+                }))
                 .children(inst.source.is_some().then(|| {
                     Button::new(("ext-update", i))
                         .xsmall()

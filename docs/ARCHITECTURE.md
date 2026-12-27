@@ -498,7 +498,21 @@ A package is a folder with `extension.toml` (themes, snippets, commands, complet
 optional `.wasm`). `extensions::inspect_dir` runs all install checks; `install` copies only the
 checked files and records a hash that is re-verified on every load. The runtime instantiates the
 module fresh per call with fuel and memory limits; host functions are gated by permissions and
-only *collect* effects (notify, insert, file writes) that the app applies itself. See
+only *collect* effects (notify, insert, file writes) that the app applies itself.
+
+Settings (`extensions::settings`, API 2) are declared in the manifest and edited on the
+extension's card (`workbench/ext_settings.rs`). Only values that differ from the default are
+stored, as JSON under `ext_settings:<id>` in the settings table; every load checks them against
+the manifest and falls back to the default. The runtime holds the resulting values per
+extension, so the host function `setting` cannot reach those of another one. It has no
+permission: the module may import it only if the manifest declares settings.
+
+Shortcuts live in the app's keymap (`keymap.rs`), next to the app's own and in the same saved
+setting. `Keymap::ext_shortcuts` decides which are live: the app's commands first, then what the
+user set for an extension, then the manifests' suggestions in order of installation
+(`installed_at` in the install state). A suggestion also yields to the library's own bindings
+and to a longer or shorter shortcut that starts the same way. What loses is not bound and shown
+as a conflict. All of them run the action `RunExtCommand` and are off in the terminal. See
 [EXTENSIONS.md](EXTENSIONS.md) and [SECURITY.md](../SECURITY.md).
 
 ## Platform notes

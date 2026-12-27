@@ -1,8 +1,12 @@
 //! `extension.toml`: what an extension is, what it adds and what it is allowed to do.
+use crate::settings::{self, SettingContribution};
 use serde::{Deserialize, Serialize};
 
-/// The extension API version this app implements.
-pub const SUPPORTED_API: u32 = 1;
+/// The newest extension API version this app implements. Version 2 added settings and
+/// keybindings; everything a version 1 extension can do is unchanged.
+pub const SUPPORTED_API: u32 = 2;
+/// The oldest version that still installs and runs.
+pub const MIN_API: u32 = 1;
 
 /// A capability an extension's WASM code must ask for. The user approves the list at
 /// install time and the host enforces it on every call.
@@ -115,6 +119,16 @@ pub struct CompletionContribution {
     pub languages: Vec<String>,
 }
 
+/// A shortcut the extension suggests for one of its own commands. The app only uses it while
+/// nothing else has that shortcut, and the user can change or remove it.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeybindingContribution {
+    pub command: String,
+    /// `secondary-shift-h`, or two steps: `ctrl-k ctrl-h`.
+    pub key: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Contributes {
@@ -126,6 +140,12 @@ pub struct Contributes {
     pub commands: Vec<CommandContribution>,
     #[serde(default)]
     pub completions: Option<CompletionContribution>,
+    /// Since API 2.
+    #[serde(default)]
+    pub settings: Vec<SettingContribution>,
+    /// Since API 2.
+    #[serde(default)]
+    pub keybindings: Vec<KeybindingContribution>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -161,7 +181,17 @@ pub struct Manifest {
 impl Manifest {
     /// Parses and checks `extension.toml` text. All problems are returned together.
     pub fn parse(text: &str) -> Result<Manifest, Vec<String>> {
-        let m: Manifest = toml::from_str(text).map_err(|e| vec![format!("extension.toml: {e}")])?;
+        let m: Manifest = toml::from_str(text).map_err(|e| {
+            // Written for a newer app: say that, not which field is unknown here.
+            #[derive(Deserialize)]
+            struct Api {
+                api: u32,
+            }
+            vec![match toml::from_str::<Api>(text) {
+                Ok(a) if a.api > SUPPORTED_API => api_problem(a.api),
+                _ => format!("extension.toml: {e}"),
+            }]
+        })?;
         let problems = m.validate();
         if problems.is_empty() {
             Ok(m)
@@ -203,13 +233,15 @@ impl Manifest {
         if self.license.chars().count() > 60 {
             e.push("license is too long".into());
         }
-        if self.api != SUPPORTED_API {
-            e.push(format!(
-                "this extension targets API {}, but this app supports API {SUPPORTED_API}",
-                self.api
-            ));
+        if !(MIN_API..=SUPPORTED_API).contains(&self.api) {
+            e.push(api_problem(self.api));
         }
         let c = &self.contributes;
+        if self.api < 2 && !(c.settings.is_empty() && c.keybindings.is_empty()) {
+            e.push("settings and keybindings need api = 2".into());
+        }
+        e.extend(settings::validate(&c.settings));
+        self.check_keybindings(&mut e);
         if c.themes.len() > 20 || c.snippets.len() > 50 || c.commands.len() > 50 {
             e.push("too many contributions (max 20 themes, 50 snippet files, 50 commands)".into());
         }
@@ -270,6 +302,9 @@ impl Manifest {
                 if !c.commands.is_empty() || c.completions.is_some() {
                     e.push("commands and completions need a [wasm] module".into());
                 }
+                if !c.settings.is_empty() {
+                    e.push("settings need a [wasm] module that reads them".into());
+                }
             }
             Some(w) => {
                 if !relative_name_ok(&w.module) || !w.module.ends_with(".wasm") {
@@ -294,11 +329,60 @@ impl Manifest {
         }
         e
     }
+
+    fn check_keybindings(&self, e: &mut Vec<String>) {
+        let c = &self.contributes;
+        if c.keybindings.len() > 50 {
+            e.push("too many keybindings (max 50)".into());
+            return;
+        }
+        let (mut commands, mut keys) = (
+            std::collections::HashSet::new(),
+            std::collections::HashSet::new(),
+        );
+        for k in &c.keybindings {
+            if !c.commands.iter().any(|x| x.id == k.command) {
+                e.push(format!(
+                    "keybinding for “{}”: this extension has no such command",
+                    k.command
+                ));
+            }
+            if !commands.insert(&k.command) {
+                e.push(format!(
+                    "command “{}” has more than one keybinding",
+                    k.command
+                ));
+            }
+            match crate::keys::check(&k.key) {
+                Ok(canonical) => {
+                    if !keys.insert(canonical) {
+                        e.push(format!("the shortcut “{}” is used twice", k.key));
+                    }
+                }
+                Err(why) => e.push(format!("the shortcut for “{}” {why}", k.command)),
+            }
+        }
+    }
 }
 
-fn text_ok(s: &str, min: usize, max: usize) -> bool {
+fn api_problem(api: u32) -> String {
+    format!(
+        "this extension targets API {api}, but this app supports API {MIN_API} to {SUPPORTED_API}"
+    )
+}
+
+pub(crate) fn text_ok(s: &str, min: usize, max: usize) -> bool {
     let n = s.chars().count();
     n >= min && n <= max && !s.chars().any(char::is_control) && s.trim() == s
+}
+
+/// No control characters and no invisible or direction-changing ones, which could make text
+/// look like something else.
+pub(crate) fn plain_text(s: &str) -> bool {
+    !s.chars().any(|c| {
+        c.is_control()
+            || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{061C}')
+    })
 }
 
 fn segment_ok(s: &str) -> bool {
@@ -407,8 +491,82 @@ permissions = ["ui.notify", "completions", "commands"]
             errs.iter().any(|e| e.contains("id")) && errs.iter().any(|e| e.contains("version")),
             "{errs:?}"
         );
-        let future = GOOD.replace("api = 1", "api = 2");
-        assert!(Manifest::parse(&future).unwrap_err()[0].contains("API 2"));
+        // A newer API is named as the reason, also when the manifest has fields unknown here.
+        for extra in ["", "\nhover = true"] {
+            let future = GOOD.replace("api = 1", &format!("api = 3{extra}"));
+            assert!(Manifest::parse(&future).unwrap_err()[0].contains("API 3"));
+        }
+        assert!(Manifest::parse(&GOOD.replace("api = 1", "api = 0")).is_err());
+    }
+
+    /// `GOOD` for API 2, with a setting and a shortcut.
+    fn v2() -> String {
+        GOOD.replace("api = 1", "api = 2").replace(
+            "[wasm]",
+            r#"settings = [{ key = "loud", type = "boolean", title = "Loud", description = "Shout.", default = false }]
+keybindings = [{ command = "acme.ocean.hello", key = "secondary-shift-h" }]
+
+[wasm]"#,
+        )
+    }
+
+    #[test]
+    fn version_2_adds_settings_and_keybindings() {
+        let m = Manifest::parse(&v2()).unwrap();
+        assert_eq!(m.contributes.settings[0].key, "loud");
+        assert_eq!(m.contributes.keybindings[0].key, "secondary-shift-h");
+        // Version 1 stays what it was: the new parts are refused there.
+        let old = v2().replace("api = 2", "api = 1");
+        let errs = Manifest::parse(&old).unwrap_err();
+        assert_eq!(errs, ["settings and keybindings need api = 2"]);
+        // A manifest that uses nothing new is fine in either version.
+        assert!(Manifest::parse(&GOOD.replace("api = 1", "api = 2")).is_ok());
+    }
+
+    #[test]
+    fn keybindings_are_only_for_own_commands_and_well_formed() {
+        let with = |list: &str| {
+            Manifest::parse(&v2().replace(
+                r#"{ command = "acme.ocean.hello", key = "secondary-shift-h" }"#,
+                list,
+            ))
+        };
+        for (list, why) in [
+            (r#"{ command = "save", key = "ctrl-j" }"#, "no such command"),
+            (
+                r#"{ command = "other.ext.run", key = "ctrl-j" }"#,
+                "no such command",
+            ),
+            (
+                r#"{ command = "acme.ocean.hello", key = "j" }"#,
+                "needs ctrl",
+            ),
+            (
+                r#"{ command = "acme.ocean.hello", key = "ctrl-j", when = "x" }"#,
+                "unknown field",
+            ),
+            (
+                r#"{ command = "acme.ocean.hello", key = "ctrl-j" }, { command = "acme.ocean.hello", key = "ctrl-l" }"#,
+                "more than one",
+            ),
+            (
+                r#"{ command = "acme.ocean.hello", key = "ctrl-shift-j" }, { command = "acme.ocean.hello", key = "shift-ctrl-j" }"#,
+                "used twice",
+            ),
+        ] {
+            let errs = with(list).unwrap_err();
+            assert!(errs.iter().any(|e| e.contains(why)), "{list}: {errs:?}");
+        }
+        let many = vec![r#"{ command = "acme.ocean.hello", key = "ctrl-j" }"#; 51].join(",");
+        assert!(with(&many).unwrap_err()[0].contains("too many"));
+    }
+
+    #[test]
+    fn settings_need_a_module() {
+        let text = v2();
+        let no_wasm = text.split("[wasm]").next().unwrap();
+        let errs = Manifest::parse(no_wasm).unwrap_err();
+        assert!(errs.iter().any(|e| e.contains("settings need a [wasm]")));
     }
 
     #[test]

@@ -1,6 +1,7 @@
 # Hello example extension
 
-Shows every contribution type: a theme, snippets, completions and commands, written with the SDK.
+Shows every contribution type: a theme, snippets, completions, commands,
+settings and a keyboard shortcut, written with the SDK.
 
 Build and try it:
 

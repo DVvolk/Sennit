@@ -324,7 +324,12 @@ pub fn inspect_dir(dir: &Path) -> Report {
         } else {
             match std::fs::read(dir.join(&w.module)) {
                 Ok(bytes) => {
-                    match wasm::inspect(&crate::runtime::new_engine(), &bytes, &w.permissions) {
+                    let declared = wasm::Declared {
+                        api: manifest.api,
+                        permissions: &w.permissions,
+                        settings: !manifest.contributes.settings.is_empty(),
+                    };
+                    match wasm::inspect(&crate::runtime::new_engine(), &bytes, &declared) {
                         Ok(info) => {
                             for p in &w.permissions {
                                 let used = match p {
@@ -342,6 +347,10 @@ pub fn inspect_dir(dir: &Path) -> Report {
                                         p.name()
                                     ));
                                 }
+                            }
+                            if declared.settings && !info.imports.contains(&wasm::SETTING_FN) {
+                                r.warnings
+                                    .push("has settings but the module never reads them".into());
                             }
                             module = Some(info);
                         }
@@ -570,6 +579,42 @@ permissions = ["completions"]
             .errors
             .iter()
             .any(|e| e.contains("nested deeper")));
+        let _ = fs::remove_dir_all(&d);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn settings_are_checked_against_the_module() {
+        let d = good_extension("settings");
+        let v2 = MANIFEST.replace("api = 1", "api = 2").replace(
+            "[wasm]",
+            "settings = [{ key = \"loud\", type = \"boolean\", title = \"Loud\", default = true }]\n[wasm]",
+        );
+        fs::write(d.join("extension.toml"), &v2).unwrap();
+        let r = inspect_dir(&d);
+        assert!(r.package.is_some(), "{:?}", r.errors);
+        assert!(r.warnings[0].contains("never reads them"));
+        // A module that reads settings is refused with a version 1 manifest.
+        let reads = WAT.replace(
+            "(memory",
+            "(import \"ide\" \"setting\" (func (param i32 i32 i32 i32) (result i32))) (memory",
+        );
+        fs::write(d.join("ext.wasm"), wat::parse_str(reads).unwrap()).unwrap();
+        assert!(inspect_dir(&d).warnings.is_empty());
+        fs::write(d.join("extension.toml"), MANIFEST).unwrap();
+        let r = inspect_dir(&d);
+        assert!(r.package.is_none() && r.errors[0].contains("api = 2"));
+        // Changing the declared settings after install counts as tampering.
+        fs::write(d.join("extension.toml"), &v2).unwrap();
+        let root = tmp("settings-root");
+        let p = inspect_dir(&d).package.unwrap();
+        crate::install::install(&p, &root, None).unwrap();
+        fs::write(
+            root.join("acme.demo/extension.toml"),
+            v2.replace("default = true", "default = false"),
+        )
+        .unwrap();
+        assert!(!crate::install::list(&root)[0].runnable());
         let _ = fs::remove_dir_all(&d);
         let _ = fs::remove_dir_all(&root);
     }

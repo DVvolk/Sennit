@@ -14,12 +14,12 @@ use std::path::PathBuf;
 
 /// The tabs after the setting categories.
 pub(crate) const USAGE_TAB: usize = CATEGORIES.len();
-const KEYBOARD_TAB: usize = USAGE_TAB + 1;
+pub(crate) const KEYBOARD_TAB: usize = USAGE_TAB + 1;
 const ABOUT_TAB: usize = USAGE_TAB + 2;
 
 /// A choice with more options than this is a dropdown: a longer row of chips leaves no room for
 /// the setting's own text.
-const MAX_CHIPS: usize = 5;
+pub(crate) const MAX_CHIPS: usize = 5;
 
 /// The text box behind a text setting.
 pub(crate) enum SettingInput {

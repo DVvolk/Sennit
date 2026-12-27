@@ -1,10 +1,10 @@
 id = "example.hello"
 name = "Hello Example"
-version = "0.1.0"
+version = "0.2.0"
 author = "sennit"
 license = "MIT"
-api = 1
-description = "A tiny extension: a warm theme, Rust snippets, completions and three commands."
+api = 2
+description = "A tiny extension: a warm theme, Rust snippets, completions, and three commands with settings and a shortcut."
 
 [contributes]
 themes = [{ name = "Hello Dark", file = "themes/hello-dark.json" }]
@@ -15,6 +15,40 @@ commands = [
   { id = "example.hello.stamp", title = "Hello: insert a review stamp", menus = ["palette"] },
   { id = "example.hello.note", title = "Hello: write HELLO.txt here", menus = ["explorer"], when = "dir" },
 ]
+keybindings = [
+  { command = "example.hello.say", key = "secondary-shift-h" },
+]
+
+[[contributes.settings]]
+key = "name"
+type = "text"
+title = "Name"
+description = "Who “say hello” greets."
+default = "world"
+
+[[contributes.settings]]
+key = "loud"
+type = "boolean"
+title = "Loud"
+description = "Greet in capitals."
+default = false
+
+[[contributes.settings]]
+key = "lines"
+type = "number"
+title = "Stamp lines"
+description = "How often the review stamp is repeated."
+default = 1
+min = 1
+max = 5
+
+[[contributes.settings]]
+key = "comment"
+type = "choice"
+title = "Stamp comment"
+description = "How the stamp's line starts."
+default = "slashes"
+options = [{ value = "slashes", label = "// Rust, C, JavaScript" }, { value = "hash", label = "# Python, shell" }]
 
 [wasm]
 module = "ext.wasm"

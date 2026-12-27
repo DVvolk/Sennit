@@ -14,6 +14,9 @@ struct State {
     hash: String,
     #[serde(default)]
     source: Option<String>,
+    /// When it was first installed (unix seconds); updates keep it.
+    #[serde(default)]
+    installed_at: u64,
 }
 
 /// Whether the files on disk still match what was checked at install time.
@@ -33,6 +36,9 @@ pub struct Installed {
     pub granted: Vec<Permission>,
     pub source: Option<String>,
     pub integrity: Integrity,
+    /// When it was first installed (unix seconds, 0 if not known): an extension added later
+    /// does not take a shortcut from one that was there before.
+    pub installed_at: u64,
 }
 
 impl Installed {
@@ -67,6 +73,10 @@ fn state_path(dir: &Path) -> PathBuf {
     dir.join(STATE_FILE)
 }
 
+fn read_state(dir: &Path) -> Option<State> {
+    serde_json::from_slice(&std::fs::read(state_path(dir)).ok()?).ok()
+}
+
 fn write_state(dir: &Path, s: &State) -> std::io::Result<()> {
     let tmp = dir.join(".install.json.tmp");
     std::fs::write(
@@ -88,6 +98,12 @@ pub fn install(package: &Package, root: &Path, source: Option<&str>) -> Result<I
     let staging = root.join(format!(".installing-{id}"));
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+    let installed_at = match read_state(&root.join(id)) {
+        Some(old) => old.installed_at,
+        None => std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
+    };
     let copy = || -> Result<(), String> {
         for f in &package.files {
             let to = staging.join(&f.rel);
@@ -107,6 +123,7 @@ pub fn install(package: &Package, root: &Path, source: Option<&str>) -> Result<I
                 granted: package.manifest.permissions(),
                 hash: package.hash.clone(),
                 source: source.map(str::to_owned),
+                installed_at,
             },
         )
         .map_err(|e| e.to_string())
@@ -130,7 +147,7 @@ pub fn install(package: &Package, root: &Path, source: Option<&str>) -> Result<I
 }
 
 fn load_one(dir: &Path) -> Option<Installed> {
-    let state: State = serde_json::from_slice(&std::fs::read(state_path(dir)).ok()?).ok()?;
+    let state = read_state(dir)?;
     let manifest = Manifest::parse(&std::fs::read_to_string(dir.join(MANIFEST_FILE)).ok()?).ok()?;
     // The folder name is the id: anything else is not something we installed.
     if dir.file_name()?.to_str()? != manifest.id {
@@ -148,6 +165,7 @@ fn load_one(dir: &Path) -> Option<Installed> {
         granted: state.granted,
         source: state.source,
         integrity,
+        installed_at: state.installed_at,
     })
 }
 
@@ -213,8 +231,16 @@ mod tests {
         assert!(inst.module_bytes().unwrap().is_some());
         set_enabled(&r, "acme.demo", false).unwrap();
         assert!(!list(&r)[0].runnable());
+        // An install from before `installed_at` still loads, and stays the oldest when updated.
+        assert!(inst.installed_at > 0);
+        let state = r.join("acme.demo").join(STATE_FILE);
+        let mut old: serde_json::Value =
+            serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+        old.as_object_mut().unwrap().remove("installed_at");
+        fs::write(&state, old.to_string()).unwrap();
+        assert_eq!(list(&r)[0].installed_at, 0);
         // Reinstalling replaces the old version and leaves no staging folders behind.
-        install(&p, &r, None).unwrap();
+        assert_eq!(install(&p, &r, None).unwrap().installed_at, 0);
         let names: Vec<_> = fs::read_dir(&r)
             .unwrap()
             .flatten()

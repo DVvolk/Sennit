@@ -11,7 +11,8 @@ acknowledgement within a few days. Until a fix is released please keep details p
 - **Extensions** run WebAssembly in a `wasmi` sandbox. The design: only the `ide` host
   functions can be imported (no WASI, no network, no processes); each function needs a
   permission declared in the manifest and approved by the user, and is re-checked on every
-  call; every call has a fuel budget and memory/output caps; file access is confined to the
+  call (except the extension's own log and its own declared settings); every call has a fuel
+  budget and memory/output caps; file access is confined to the
   open local folder (symlinks that escape are refused); installed files are hashed and
   re-verified on every load. A bypass of any of these (sandbox escape, permission bypass,
   path escape, install-check bypass, tamper-check bypass) is in scope.

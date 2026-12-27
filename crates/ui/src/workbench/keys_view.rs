@@ -9,15 +9,26 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+/// A line on the page: a command of the app or of an extension.
+struct Row {
+    id: String,
+    title: String,
+    /// The app's category, or the extension's name.
+    group: String,
+    keys: String,
+    /// What has the keys instead (extensions only).
+    taken_by: Option<String>,
+}
+
 impl Workbench {
     /// Saves the shortcuts and makes them live at once.
-    fn apply_keymap(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn apply_keymap(&mut self, cx: &mut Context<Self>) {
         let _ = self.db.set_setting(keymap::SETTING, &self.keymap.to_json());
         keymap::install(&self.keymap, cx);
         cx.notify();
     }
 
-    fn start_recording(&mut self, id: &'static str, cx: &mut Context<Self>) {
+    fn start_recording(&mut self, id: String, cx: &mut Context<Self>) {
         self.recording = Some(id);
         self.keys_notice.clear();
         cx.notify();
@@ -25,7 +36,7 @@ impl Workbench {
 
     /// A key was pressed while recording (taken before any binding could run it).
     pub(crate) fn record_key(&mut self, k: &Keystroke, cx: &mut Context<Self>) {
-        let Some(id) = self.recording else {
+        let Some(id) = self.recording.clone() else {
             return;
         };
         let plain = !(k.modifiers.control || k.modifiers.alt || k.modifiers.platform);
@@ -38,10 +49,17 @@ impl Workbench {
         let Some(keys) = keymap::from_keystroke(k) else {
             return; // a modifier on its own: wait for the real key
         };
-        match self.keymap.set(id, &keys) {
+        match self.keymap.set(&id, &keys) {
             Ok(moved) => {
                 self.recording = None;
-                let title = keymap::command(id).map_or("", |c| c.title);
+                let title = match keymap::command(&id) {
+                    Some(c) => c.title.to_string(),
+                    None => {
+                        let mut ext = self.keymap.ext_commands().iter();
+                        ext.find(|c| c.id == id)
+                            .map_or(String::new(), |c| c.title.clone())
+                    }
+                };
                 self.keys_notice = if moved.is_empty() {
                     format!("{} is now {}.", title, keymap::display(&keys))
                 } else {
@@ -62,23 +80,40 @@ impl Workbench {
         }
     }
 
-    fn keys_matching(&self, filter: &str) -> Vec<&'static keymap::Command> {
+    fn keys_matching(&self, filter: &str) -> Vec<Row> {
         let f = filter.trim().to_lowercase();
+        let mut live = self.keymap.ext_shortcuts();
+        let ext = self.keymap.ext_commands().iter().map(|c| {
+            let s = live.remove(&c.id).unwrap_or_default();
+            Row {
+                id: c.id.clone(),
+                title: c.title.clone(),
+                group: c.ext_name.clone(),
+                keys: s.keys,
+                taken_by: s.taken_by,
+            }
+        });
         COMMANDS
             .iter()
-            .filter(|c| {
+            .map(|c| Row {
+                id: c.id.to_string(),
+                title: c.title.to_string(),
+                group: c.category.to_string(),
+                keys: self.keymap.get(c.id),
+                taken_by: None,
+            })
+            .chain(ext)
+            .filter(|r| {
                 f.is_empty()
-                    || c.title.to_lowercase().contains(&f)
-                    || c.category.to_lowercase().contains(&f)
-                    || keymap::display(&self.keymap.get(c.id))
-                        .to_lowercase()
-                        .contains(&f)
+                    || r.title.to_lowercase().contains(&f)
+                    || r.group.to_lowercase().contains(&f)
+                    || keymap::display(&r.keys).to_lowercase().contains(&f)
             })
             .collect()
     }
 
     /// One shortcut drawn as key caps: `Ctrl` `Shift` `P`.
-    fn key_caps(keys: &str, theme: &Theme) -> Div {
+    pub(crate) fn key_caps(keys: &str, theme: &Theme) -> Div {
         let mut row = div().flex().items_center().gap_1();
         for (si, step) in keymap::display(keys).split(' ').enumerate() {
             if si > 0 {
@@ -121,7 +156,9 @@ impl Workbench {
         let shown = self.keys_matching(&filter);
         let changed = COMMANDS
             .iter()
-            .filter(|c| !self.keymap.is_default(c.id))
+            .map(|c| c.id)
+            .chain(self.keymap.ext_commands().iter().map(|c| c.id.as_str()))
+            .filter(|id| !self.keymap.is_default(id))
             .count();
 
         let mut page = div().flex().flex_col().gap_3().child(
@@ -151,7 +188,8 @@ impl Workbench {
         page = page.child(div().text_xs().text_color(theme.muted_foreground).child(
             "Click Change, then press the new keys (Esc cancels). A shortcut needs Ctrl, Alt or Cmd, \
              or is an F-key. Taking a shortcut another command uses moves it here. Inside the \
-             terminal, Ctrl shortcuts for saving, closing, opening and searching go to the shell.",
+             terminal, Ctrl shortcuts for saving, closing, opening and searching go to the shell, and \
+             so do those of extensions.",
         ));
         if !self.keys_notice.is_empty() {
             page = page.child(
@@ -164,17 +202,33 @@ impl Workbench {
                     .child(self.keys_notice.clone()),
             );
         }
-        for category in CATEGORIES {
-            let rows: Vec<_> = shown.iter().filter(|c| c.category == *category).collect();
+        // The app's categories, then one group per extension.
+        let app = |r: &&Row| keymap::command(&r.id).is_some();
+        let mut groups: Vec<(String, Vec<&Row>)> = CATEGORIES
+            .iter()
+            .map(|g| {
+                let rows = shown.iter().filter(app).filter(|r| r.group == *g);
+                (g.to_string(), rows.collect())
+            })
+            .collect();
+        for r in shown.iter().filter(|r| !app(r)) {
+            let name = format!("Extension: {}", r.group);
+            match groups.iter_mut().find(|(g, _)| *g == name) {
+                Some((_, rows)) => rows.push(r),
+                None => groups.push((name, vec![r])),
+            }
+        }
+        for (group, rows) in groups {
             if rows.is_empty() {
                 continue;
             }
             let mut card = widgets::card(&theme).gap_0p5().p_2();
             for c in rows {
-                let id = c.id;
-                let keys = self.keymap.get(id);
-                let recording = self.recording == Some(id);
-                let is_default = self.keymap.is_default(id);
+                let id = c.id.clone();
+                let (edit_id, rm_id, reset_id) = (id.clone(), id.clone(), id.clone());
+                let keys = c.keys.clone();
+                let recording = self.recording.as_ref() == Some(&id);
+                let is_default = self.keymap.is_default(&id);
                 let shortcut: AnyElement = if recording {
                     div()
                         .px_2()
@@ -188,6 +242,12 @@ impl Workbench {
                         .text_xs()
                         .text_color(theme.primary)
                         .child("Press the new keys…")
+                        .into_any_element()
+                } else if let Some(other) = &c.taken_by {
+                    div()
+                        .text_xs()
+                        .text_color(theme.warning)
+                        .child(format!("{} is used by {other}", keymap::display(&keys)))
                         .into_any_element()
                 } else if keys.is_empty() {
                     div()
@@ -218,7 +278,7 @@ impl Workbench {
                                 .items_center()
                                 .gap_1p5()
                                 .text_sm()
-                                .child(c.title)
+                                .child(c.title.clone())
                                 .when(!is_default, |d| {
                                     d.child(
                                         div().text_xs().text_color(theme.primary).child("changed"),
@@ -251,7 +311,7 @@ impl Workbench {
                                             .xsmall()
                                             .label("Change")
                                             .on_click(cx.listener(move |this, _, _w, cx| {
-                                                this.start_recording(id, cx)
+                                                this.start_recording(edit_id.clone(), cx)
                                             })),
                                     )
                                     .when(!keys.is_empty(), |d| {
@@ -264,7 +324,7 @@ impl Workbench {
                                             .xsmall()
                                             .on_click(
                                                 cx.listener(move |this, _, _w, cx| {
-                                                    let _ = this.keymap.set(id, "");
+                                                    let _ = this.keymap.set(&rm_id, "");
                                                     this.keys_notice.clear();
                                                     this.apply_keymap(cx);
                                                 }),
@@ -281,7 +341,7 @@ impl Workbench {
                                             .xsmall()
                                             .on_click(
                                                 cx.listener(move |this, _, _w, cx| {
-                                                    this.keymap.reset(id);
+                                                    this.keymap.reset(&reset_id);
                                                     this.keys_notice.clear();
                                                     this.apply_keymap(cx);
                                                 }),
@@ -293,11 +353,7 @@ impl Workbench {
                 );
             }
             page = page
-                .child(
-                    div()
-                        .pt_1()
-                        .child(widgets::section_label(*category, &theme)),
-                )
+                .child(div().pt_1().child(widgets::section_label(group, &theme)))
                 .child(card);
         }
         if shown.is_empty() {
