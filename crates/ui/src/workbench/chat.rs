@@ -1341,6 +1341,14 @@ impl Workbench {
         let mut change = change;
         change.path = self.agent_to_workspace(&change.path);
         let path = change.path.clone();
+        // So that each function can be undone, and is judged by Proof view, on its own.
+        if !crate::proof::is_prose(&path) {
+            change.hunks = change
+                .hunks
+                .into_iter()
+                .flat_map(agents::Hunk::split)
+                .collect();
+        }
         let rows = self.changes.entry(chat_id).or_default();
         match rows.iter_mut().find(|c| c.path == path) {
             Some(row) => {

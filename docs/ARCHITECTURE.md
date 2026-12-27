@@ -103,10 +103,13 @@ pin and the group's folder; the chats stay in the history. Local folders only.
 Proof view (`ui/proof.rs`, UI-free; `ui/workbench/proof_view.rs` for the bottom of the "Agent
 changed N files" panel) tells which parts of a change the project's check notices. It snapshots the
 folder like Attempts, makes one worktree in `<data>/proof/<name>`, and runs the check once as it is;
-if that fails there are no marks. Then each part (a hunk the agent's CLI reported, or a whole new
+if that fails there are no marks. Then each part (a piece of an edit, or a whole new
 file) is taken out alone, the check runs, and the part is put back. One copy is used for all, so
 builds stay incremental.
 
+- Agents write several functions in one edit, so a tested one would vouch for its neighbours. `Hunk::split` cuts each reported
+  hunk at blank lines followed by an outermost line, when it arrives (`apply_change`; not for prose). The "Change 1 of 2" list and undoing one
+  change use the same pieces.
 - **Proven**: the check fails without it, twice in a row (some tests fail now and then). It only says that a test notices, not that
   the test is right. **Build only**: it fails because something no longer compiles or loads, with no sign of a failed test
   (`only_build_failed` goes by what the usual tools print; output it does not know counts as a test). **Loose**: it passes. **Not checked**: tests themselves,

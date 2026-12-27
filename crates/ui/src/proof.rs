@@ -379,7 +379,7 @@ fn is_test_file(rel: &Path) -> bool {
         || name.contains(".spec.")
 }
 
-fn is_prose(rel: &Path) -> bool {
+pub(crate) fn is_prose(rel: &Path) -> bool {
     let ext = rel.extension().map(|e| e.to_string_lossy().to_lowercase());
     match ext.as_deref() {
         Some("md" | "markdown" | "txt" | "rst" | "adoc") => true,
@@ -626,8 +626,9 @@ pub fn prove_prompt(rel: &str, part: &Part, command: &str) -> String {
     format!(
         "{what}\n\nThe check is `{command}`. Write a test, run by that check, that fails without \
          this change and passes with it. Test what the change does for the program, not its \
-         wording. Do not change the code itself. If a test makes no sense here, write none and \
-         say why in one or two sentences."
+         wording. Do not change the code itself. Whether it fails without the change is checked \
+         for you afterwards, so do not try that yourself. If a test makes no sense here, write \
+         none and say why in one or two sentences."
     )
 }
 

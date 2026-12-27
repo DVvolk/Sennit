@@ -82,6 +82,74 @@ impl Hunk {
         out.extend(lines[at + new.len()..].iter().map(|l| l.to_string()));
         Ok(out.join("\n"))
     }
+
+    /// This hunk as separate ones for each function, class or other outermost block it
+    /// touches, each of which can be undone alone and in any order. Agents often write several
+    /// at once. What changed inside one block stays together.
+    pub fn split(self) -> Vec<Hunk> {
+        let text = |i: usize| self.lines[i].get(1..).unwrap_or("");
+        let blank = |i: usize| text(i).trim().is_empty();
+        let kind = |i: usize| self.lines[i].chars().next().unwrap_or(' ');
+        let indent = |i: usize| text(i).len() - text(i).trim_start().len();
+        let count = self.lines.len();
+        let Some(outermost) = (0..count).filter(|&i| !blank(i)).map(indent).min() else {
+            return vec![self];
+        };
+        // A block starts at the blank lines above its first line.
+        let mut starts = vec![0];
+        for i in 1..count {
+            if blank(i) || !blank(i - 1) || indent(i) > outermost {
+                continue;
+            }
+            let mut start = i - 1;
+            while start > 0 && blank(start - 1) {
+                start -= 1;
+            }
+            // Lines that replace others belong with those.
+            let run = |from: usize, step: isize| {
+                std::iter::successors(Some(from), move |&k| k.checked_add_signed(step))
+                    .take_while(|&k| k < count && kind(k) != ' ')
+                    .any(|k| kind(k) == '-')
+            };
+            if start > 0 && !run(start, 1) && !(kind(start) != ' ' && run(start - 1, -1)) {
+                starts.push(start);
+            }
+        }
+        starts.push(count);
+        // First and last changed line of each block. Blank lines alone go with the block
+        // before them, or with the first one.
+        let mut changes: Vec<(usize, usize)> = Vec::new();
+        let mut waiting = None;
+        for block in starts.windows(2) {
+            let changed = || (block[0]..block[1]).filter(|&i| kind(i) != ' ');
+            let (Some(first), Some(last)) = (changed().next(), changed().next_back()) else {
+                continue;
+            };
+            if changed().all(blank) {
+                match changes.last_mut() {
+                    Some(before) => before.1 = last,
+                    None => waiting = waiting.or(Some(first)),
+                }
+            } else {
+                changes.push((waiting.take().unwrap_or(first), last));
+            }
+        }
+        if changes.len() < 2 {
+            return vec![self];
+        }
+        // With the unchanged lines around it, as a diff has them.
+        let context = |i: &usize| kind(*i) == ' ';
+        changes
+            .into_iter()
+            .map(|(first, last)| {
+                let before = (0..first).rev().take_while(context).take(3).count();
+                let after = (last + 1..count).take_while(context).take(3).count();
+                Hunk {
+                    lines: self.lines[first - before..=last + after].to_vec(),
+                }
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -235,5 +303,94 @@ mod hunk_tests {
     fn reverts_an_added_block_to_nothing() {
         let h = hunk(&["+new1", "+new2"]);
         assert_eq!(h.revert_in("a\nnew1\nnew2\nb\n").unwrap(), "a\nb\n");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hunk(lines: &str) -> Hunk {
+        Hunk {
+            lines: lines.lines().map(str::to_string).collect(),
+        }
+    }
+
+    fn joined(lines: Vec<&str>) -> String {
+        lines.join("\n")
+    }
+
+    /// Every order of undoing the parts leads back to the old text.
+    fn undone_in_any_order(h: &Hunk) {
+        let (old, new) = (joined(h.old_lines()), joined(h.new_lines()));
+        let parts = h.clone().split();
+        for turn in 0..parts.len() {
+            let mut text = new.clone();
+            for k in 0..parts.len() {
+                let part = &parts[(turn + k) % parts.len()];
+                text = part.revert_in(&text).unwrap();
+            }
+            assert_eq!(text, old);
+        }
+    }
+
+    // What Claude really made of "add discount and shout": one edit.
+    const SHOP: &str = " \"\"\"Prices for a small shop.\"\"\"
+ 
++from decimal import ROUND_HALF_UP, Decimal
++
+ 
+ def total(prices):
+     \"\"\"The sum of all prices.\"\"\"
+     return sum(prices)
++
++
++def discount(price, percent):
++    \"\"\"The price after taking `percent` off.\"\"\"
++    result = Decimal(str(price))
++
++    return float(result)
++
++
++def shout(name):
++    \"\"\"The name in capitals.\"\"\"
++    return name.upper()";
+
+    #[test]
+    fn an_edit_with_several_functions_is_split() {
+        let h = hunk(SHOP);
+        let parts = h.clone().split();
+        assert_eq!(parts.len(), 3, "{parts:#?}");
+        let has = |i: usize, what: &str| parts[i].lines.iter().any(|l| l.contains(what));
+        assert!(has(0, "+from decimal") && !has(0, "+def"));
+        assert!(has(1, "+def discount") && has(1, "+    return float") && !has(1, "shout"));
+        assert!(has(2, "+def shout") && !has(2, "discount"));
+        undone_in_any_order(&h);
+    }
+
+    #[test]
+    fn a_change_inside_one_block_stays_whole() {
+        for lines in [
+            // Two places in one function, with a blank line between them.
+            " fn a() {\n+    one();\n \n     two();\n+    three();\n }",
+            // Replaced lines are not torn from what replaces them.
+            " x\n \n-fn a() {}\n-\n-fn b() {}\n+fn a(i: u8) {}\n+\n+fn b(i: u8) {}\n \n y",
+            "+fn only() {}",
+            "-gone",
+            "+",
+        ] {
+            let h = hunk(lines);
+            assert_eq!(h.clone().split(), vec![h]);
+        }
+        assert_eq!(Hunk { lines: vec![] }.split().len(), 1);
+    }
+
+    #[test]
+    fn methods_are_split_when_only_those_are_in_the_hunk() {
+        let h = hunk(
+            "         1\n     }\n \n+    fn b(&self) {\n+        2;\n+\n+        3;\n+    }\n+\n+    fn c(&self) {}\n+\n     fn d(&self) {}",
+        );
+        assert_eq!(h.clone().split().len(), 2);
+        undone_in_any_order(&h);
     }
 }
