@@ -78,7 +78,7 @@ Nearly every module starts with a `//!` line saying what it is for: `git grep -n
 | Something a CLI reports | Variant in `agents/src/event.rs`, parsing in that provider's module with a fixture, handling in `on_agent_event` in `ui/src/workbench/chat.rs` |
 | Model and effort lists | `agents/src/models.rs` (written by hand from the vendors' pages; goes stale) |
 | A provider's CLI | Its module in `agents/src/`, routed in `ui/src/provider.rs` |
-| Default colors | `ui/assets/theme.json`; the other themes: `ui/assets/themes.json`; what the user can pick by name: `ENTRIES` in `ui/src/colors.rs` |
+| Default colors | `ui/assets/theme.json`; the other themes: `ui/assets/themes.json`, for code only: `ui/assets/code_themes.json`; what the user can pick by name: `ENTRIES` in `ui/src/colors.rs` |
 | Shared small widgets | `ui/src/widgets.rs` |
 | Something new in the chat log | `workbench/chat_log.rs`: it is a cached view, so also add it to the fingerprint or it will not redraw |
 | How a part works | The matching section of `docs/ARCHITECTURE.md` |

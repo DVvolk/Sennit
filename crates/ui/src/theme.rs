@@ -14,6 +14,8 @@ const THEME_JSON: &str = include_str!("../assets/theme.json");
 pub struct Look {
     /// One of `themes::all`, as it is saved; empty or unknown is the app's own.
     pub preset: String,
+    /// The id of one of `themes::all_code`; empty is the theme's own code colors.
+    pub code: String,
     /// An extension's theme file and the name of the theme in it.
     pub extension: Option<(String, String)>,
     pub colors: Colors,
@@ -80,12 +82,17 @@ pub fn install(cx: &mut App) {
     }
 }
 
+/// The chosen theme, without anything the user changed in it.
+pub fn base(look: &Look) -> Result<Value, String> {
+    match &look.extension {
+        Some((json, name)) => from_extension(json, name),
+        None => Ok(crate::themes::chosen(&look.preset).map_or_else(built_in, |p| p.theme())),
+    }
+}
+
 /// Applies a look. Returns the theme with the user's colors in it, to show what they are.
 pub fn apply(cx: &mut App, look: &Look) -> Result<Value, String> {
-    let base = match &look.extension {
-        Some((json, name)) => from_extension(json, name)?,
-        None => crate::themes::chosen(&look.preset).map_or_else(built_in, |p| p.theme()),
-    };
+    let base = crate::themes::with_code(base(look)?, &look.code);
     let theme = colors::apply(&base, &look.colors);
     let mut drawn = theme.clone();
     if look.picture {

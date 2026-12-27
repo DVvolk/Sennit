@@ -1,0 +1,114 @@
+[
+ {
+  "id": "classic",
+  "name": "Classic",
+  "colors": {
+   "keyword": "#6aa5f0",
+   "function": "#dcd08c",
+   "type": "#4fc7ae",
+   "string": "#d69d7c",
+   "number": "#b3cfa0",
+   "comment": "#6fa35c",
+   "tag": "#7cc4f5",
+   "cyan": "#dcb067"
+  }
+ },
+ {
+  "id": "vivid",
+  "name": "Vivid",
+  "colors": {
+   "keyword": "#ff5fa8",
+   "function": "#3fd0ff",
+   "type": "#ffe14d",
+   "string": "#7dff8a",
+   "number": "#ffa14d",
+   "comment": "#7a8299",
+   "tag": "#ff6b6b",
+   "cyan": "#4dffe0"
+  }
+ },
+ {
+  "id": "pastel",
+  "name": "Pastel",
+  "colors": {
+   "keyword": "#d4b5f5",
+   "function": "#a9cdf7",
+   "type": "#f3e0a9",
+   "string": "#b9e3b4",
+   "number": "#f6c7a4",
+   "comment": "#8a90a3",
+   "tag": "#f5b3bd",
+   "cyan": "#aee6df"
+  }
+ },
+ {
+  "id": "calm",
+  "name": "Calm",
+  "colors": {
+   "keyword": "#8fb0d9",
+   "function": "#c9d3e0",
+   "type": "#c3cbdc",
+   "string": "#a3c2a0",
+   "number": "#d0b48c",
+   "comment": "#7b8594",
+   "tag": "#b9a3c9",
+   "cyan": "#9cc3c0"
+  }
+ },
+ {
+  "id": "warm",
+  "name": "Warm",
+  "colors": {
+   "keyword": "#ff9b7a",
+   "function": "#ffcf70",
+   "type": "#f2b8a0",
+   "string": "#d9d27a",
+   "number": "#ff8f8f",
+   "comment": "#94867c",
+   "tag": "#f0849c",
+   "cyan": "#e8c39a"
+  }
+ },
+ {
+  "id": "cool",
+  "name": "Cool",
+  "colors": {
+   "keyword": "#8ea2ff",
+   "function": "#59c2f5",
+   "type": "#74e0d4",
+   "string": "#7fd8a6",
+   "number": "#b6a6ff",
+   "comment": "#71839c",
+   "tag": "#6fb4ff",
+   "cyan": "#9be8f2"
+  }
+ },
+ {
+  "id": "berry",
+  "name": "Berry",
+  "colors": {
+   "keyword": "#f07ad0",
+   "function": "#b79cff",
+   "type": "#ffb3c7",
+   "string": "#8fe0c0",
+   "number": "#ffc27a",
+   "comment": "#8c7f9c",
+   "tag": "#ff7f9f",
+   "cyan": "#8fd0ff"
+  }
+ },
+ {
+  "id": "gray",
+  "name": "Gray",
+  "colors": {
+   "keyword": "#ffffff",
+   "function": "#dddddd",
+   "type": "#cfcfcf",
+   "string": "#a8a8a8",
+   "number": "#c0c0c0",
+   "comment": "#7d7d7d",
+   "tag": "#e8e8e8",
+   "cyan": "#b8b8b8"
+  }
+ }
+]

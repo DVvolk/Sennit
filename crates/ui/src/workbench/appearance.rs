@@ -20,6 +20,7 @@ use store::Db;
 actions!(appearance, [ResetAppearance]);
 
 const COLORS_KEY: &str = "custom_colors";
+const CODE_KEY: &str = "code_theme";
 const PICTURE_KEY: &str = "background_picture";
 const STRENGTH_KEY: &str = "background_strength";
 const MOVES_KEY: &str = "background_moves";
@@ -31,6 +32,8 @@ const STRENGTH_STEP: i64 = 5;
 #[derive(Default)]
 pub(crate) struct Appearance {
     colors: Colors,
+    /// The code theme's id, or empty.
+    code: String,
     picture_path: Option<PathBuf>,
     picture: Option<Picture>,
     /// The file being read; a new one takes its place.
@@ -84,6 +87,7 @@ impl Appearance {
         let path = get(PICTURE_KEY);
         Self {
             colors: colors::load(&get(COLORS_KEY)),
+            code: get(CODE_KEY),
             picture_path: (!path.is_empty()).then(|| path.into()),
             moves: get(MOVES_KEY) != "0",
             strength: get(STRENGTH_KEY).parse().unwrap_or(30).clamp(5, 100),
@@ -124,6 +128,7 @@ impl Workbench {
             .map(|t| (t.json.to_string(), t.name.to_string()));
         Look {
             preset: chosen.clone(),
+            code: self.appearance.code.clone(),
             extension,
             colors: self.appearance.colors.clone(),
             font_size: self.settings.int("ui_font_size") as f32,
@@ -401,6 +406,7 @@ impl Workbench {
             }
             card = card.child(quiet("From extensions", &theme)).child(row);
         }
+        card = card.child(self.code_themes(cx));
         let own = self.appearance.colors.len();
         if own > 0 {
             let note = match own {
@@ -423,6 +429,109 @@ impl Workbench {
             );
         }
         card.into_any_element()
+    }
+
+    fn choose_code_theme(&mut self, id: String, cx: &mut Context<Self>) {
+        let _ = self.db.set_setting(CODE_KEY, &id);
+        self.appearance.code = id;
+        self.refresh_look(cx);
+        cx.notify();
+    }
+
+    /// The chooser for the colors of code, which go with any theme.
+    fn code_themes(&self, cx: &mut Context<Self>) -> AnyElement {
+        let look = self.look();
+        let own = crate::theme::base(&look).unwrap_or_else(|_| crate::theme::built_in());
+        let on = colors::current(&own, "editor").unwrap_or_default();
+        let now = &self.appearance.code;
+        let known = themes::all_code().iter().any(|c| c.id == *now);
+        let of_theme = |id: &str| colors::current(&own, id).unwrap_or_default();
+        let mut tiles = div().flex().flex_wrap().gap_3().child(self.code_tile(
+            "",
+            "Same as the theme",
+            !known,
+            on,
+            of_theme,
+            cx,
+        ));
+        for c in themes::all_code() {
+            let color = |id: &str| match id {
+                "code" => of_theme("code"),
+                id => themes::code_color(c, id, on),
+            };
+            tiles = tiles.child(self.code_tile(&c.id, &c.name, *now == c.id, on, color, cx));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(div().child(heading("Code colors")).child(quiet(
+                "Only the colors of code, to go with any theme. They adjust to its background.",
+                cx.theme(),
+            )))
+            .child(tiles)
+            .into_any_element()
+    }
+
+    /// A few lines of code in a code theme's colors, with its name.
+    fn code_tile(
+        &self,
+        id: &str,
+        name: &str,
+        selected: bool,
+        on: Hsla,
+        color: impl Fn(&str) -> Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let line = |parts: &[(&'static str, &str)]| {
+            let parts: Vec<_> = parts
+                .iter()
+                .map(|(text, id)| div().text_color(color(id)).child(*text))
+                .collect();
+            div().flex().children(parts)
+        };
+        let picture = div()
+            .w(px(128.))
+            .h(px(72.))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .px_2()
+            .overflow_hidden()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(on)
+            .font_family(theme.mono_font_family.clone())
+            .text_size(px(10.))
+            .line_height(px(15.))
+            .whitespace_nowrap()
+            .child(line(&[("// a price", "comment")]))
+            .child(line(&[
+                ("fn ", "keyword"),
+                ("tea", "function"),
+                ("() -> ", "code"),
+                ("Cup", "type"),
+            ]))
+            .child(line(&[
+                ("  add(", "code"),
+                ("\"milk\"", "string"),
+                (", ", "code"),
+                ("2", "number"),
+                (")", "code"),
+            ]))
+            .child(line(&[("  return ", "keyword"), ("self", "tag")]));
+        let choice = id.to_string();
+        tile(
+            format!("code-theme-{id}").into(),
+            picture,
+            name,
+            selected,
+            theme,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| this.choose_code_theme(choice.clone(), cx)))
+        .into_any_element()
     }
 
     /// A small drawing of the app in a theme's colors, with its name.
@@ -498,33 +607,7 @@ impl Workbench {
                     .child(bar(8., color("success")))
                     .child(bar(26., color("terminal_text"))),
             );
-        div()
-            .id(id)
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap_1()
-            .p_1()
-            .rounded_lg()
-            .border_2()
-            .cursor_pointer()
-            .border_color(if selected {
-                theme.primary
-            } else {
-                gpui_kit::transparent_black()
-            })
-            .hover(|d| d.bg(theme.list_hover))
-            .child(picture)
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(if selected {
-                        theme.foreground
-                    } else {
-                        theme.muted_foreground
-                    })
-                    .child(name.to_string()),
-            )
+        tile(id, picture, name, selected, theme)
             .on_click(cx.listener(move |this, _, _, cx| this.choose_theme(choice.clone(), cx)))
             .into_any_element()
     }
@@ -758,6 +841,43 @@ impl Workbench {
     }
 }
 
+/// A picture to choose, with its name below.
+fn tile(
+    id: SharedString,
+    picture: Div,
+    name: &str,
+    selected: bool,
+    theme: &Theme,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_1()
+        .p_1()
+        .rounded_lg()
+        .border_2()
+        .cursor_pointer()
+        .border_color(if selected {
+            theme.primary
+        } else {
+            gpui_kit::transparent_black()
+        })
+        .hover(|d| d.bg(theme.list_hover))
+        .child(picture)
+        .child(
+            div()
+                .text_xs()
+                .text_color(if selected {
+                    theme.foreground
+                } else {
+                    theme.muted_foreground
+                })
+                .child(name.to_string()),
+        )
+}
+
 fn heading(text: &'static str) -> Div {
     div().text_sm().font_weight(FontWeight::MEDIUM).child(text)
 }
@@ -774,6 +894,7 @@ pub(crate) fn register(root: Stateful<Div>, cx: &mut Context<Workbench>) -> Stat
     root.on_action(cx.listener(|this, _: &ResetAppearance, _, cx| {
         this.reset_colors(cx);
         this.choose_theme(String::new(), cx);
+        this.choose_code_theme(String::new(), cx);
         this.remove_background_picture(cx);
     }))
 }

@@ -348,7 +348,8 @@ right. Both show the same chats and use the same parts (`view_chat`, `view_sideb
 
 ### Appearance
 The default theme is `ui/assets/theme.json`, dark. The others (`themes.rs`) are short lists in `ui/assets/themes.json`: one color per plain name plus `cyan`; `Preset::every_color` works out the rest,
-and tests check that no color of the default is left over and that text can be read. The choice is the setting `theme`: empty, `preset:<id>`, or `<extension>::<name>`. On top of it Settings > Appearance (`workbench/appearance.rs`) stores only the colors that were changed
+and tests check that no color of the default is left over and that text can be read. The choice is the setting `theme`: empty, `preset:<id>`, or `<extension>::<name>`. A code theme (`ui/assets/code_themes.json`, setting `code_theme`) replaces only the syntax colors: `with_code` moves a color away from the background until it can be read, and on a light background first flips light and dark grays.
+On top of it Settings > Appearance (`workbench/appearance.rs`) stores only the colors that were changed
 (`custom_colors`), and `theme::apply` works them into the theme's JSON, built-in or from an extension, before gpui-component reads it. `colors.rs` knows what each plain name
 ("Title bar and status bar") stands for: one pick sets several keys, some as a shade or a see-through version. A single key set under "Every single color" wins over those.
 Whether the look counts as light or dark follows from how bright the window color is. The terminal gets its colors from the same file (`"terminal"`), as the global `TermColors`.

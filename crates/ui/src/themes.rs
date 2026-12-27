@@ -7,6 +7,7 @@ use serde_json::Value;
 use std::sync::OnceLock;
 
 const JSON: &str = include_str!("../assets/themes.json");
+const CODE_JSON: &str = include_str!("../assets/code_themes.json");
 
 /// What a chosen theme is saved as starts with this; one of an extension has `::` in it.
 const SAVED: &str = "preset:";
@@ -207,20 +208,66 @@ fn mix(a: Hsla, b: Hsla, part: f32) -> Hsla {
     .into()
 }
 
+fn read(json: &str) -> Vec<Preset> {
+    let list: Vec<Value> = serde_json::from_str(json).unwrap_or_default();
+    list.into_iter()
+        .filter_map(|v| {
+            Some(Preset {
+                id: v["id"].as_str()?.into(),
+                name: v["name"].as_str()?.into(),
+                colors: serde_json::from_value(v["colors"].clone()).ok()?,
+            })
+        })
+        .collect()
+}
+
 pub fn all() -> &'static [Preset] {
     static ALL: OnceLock<Vec<Preset>> = OnceLock::new();
-    ALL.get_or_init(|| {
-        let list: Vec<Value> = serde_json::from_str(JSON).unwrap_or_default();
-        list.into_iter()
-            .filter_map(|v| {
-                Some(Preset {
-                    id: v["id"].as_str()?.into(),
-                    name: v["name"].as_str()?.into(),
-                    colors: serde_json::from_value(v["colors"].clone()).ok()?,
-                })
-            })
-            .collect()
-    })
+    ALL.get_or_init(|| read(JSON))
+}
+
+/// Colors for code only, to go with any theme. Written for a dark background; `code_color` makes
+/// them fit the one there is.
+pub fn all_code() -> &'static [Preset] {
+    static ALL: OnceLock<Vec<Preset>> = OnceLock::new();
+    ALL.get_or_init(|| read(CODE_JSON))
+}
+
+/// The color `id` of a code theme on the background `on`: on a light one light and dark
+/// grays change places, and what would be hard to read moves away from the background.
+pub fn code_color(code: &Preset, id: &str, on: Hsla) -> Hsla {
+    let mut c = code.color(id);
+    let light = contrast(on, BLACK) > contrast(on, gpui_kit::white());
+    // Flipping a real color would leave it nearly black; a gray has only its lightness to differ by.
+    let colorful = c.s * (1. - (2. * c.l - 1.).abs()) > 0.15;
+    if light && !colorful {
+        c.l = 1. - c.l;
+    }
+    let least = if id == "comment" { 4. } else { 4.5 };
+    while contrast(c, on) < least && c.l > 0. && c.l < 1. {
+        c.l = (c.l + if light { -0.01 } else { 0.01 }).clamp(0., 1.);
+    }
+    c
+}
+
+/// Puts the code theme called `id` into a theme; empty or unknown leaves it as it is.
+pub fn with_code(theme: Value, id: &str) -> Value {
+    let Some(code) = all_code().iter().find(|c| c.id == id) else {
+        return theme;
+    };
+    let on = colors::current(&theme, "editor").unwrap_or_default();
+    let mut set = Colors::new();
+    for id in code.colors.keys() {
+        let keys: &[&str] = match id.as_str() {
+            "cyan" => &["s/string.escape", "s/string.regex"],
+            "string" => &["string", "s/text.literal", "s/text.code.span"],
+            "type" => &["type", "s/title"],
+            id => &[id],
+        };
+        let color = colors::hex(code_color(code, id, on));
+        set.extend(keys.iter().map(|k| (k.to_string(), color.clone())));
+    }
+    colors::apply(&theme, &set)
 }
 
 /// A color of the app's own theme, for its preview.
@@ -271,6 +318,46 @@ mod tests {
             assert_eq!(chosen(&p.choice()).map(|c| &c.id), Some(&p.id));
         }
         assert!(chosen("").is_none() && chosen("ocean::light").is_none());
+    }
+
+    #[core::prelude::v1::test]
+    fn code_themes_can_be_read_on_every_theme() {
+        assert_eq!(all_code().len(), 8);
+        let mut themes: Vec<_> = all().iter().map(Preset::theme).collect();
+        themes.push(crate::theme::built_in());
+        for (theme, code) in themes
+            .iter()
+            .flat_map(|t| all_code().iter().map(move |c| (t, c)))
+        {
+            let t = with_code(theme.clone(), &code.id);
+            let at = format!("{} on {}", code.id, theme["name"]);
+            assert_eq!(code.colors.len(), 8, "{at}");
+            let on = colors::current(&t, "editor").unwrap();
+            let mut seen = std::collections::HashSet::new();
+            for id in code.colors.keys() {
+                let key = if id == "cyan" { "s/string.regex" } else { id };
+                let c = colors::current(&t, key).unwrap();
+                let least = if id == "comment" { 3.9 } else { 4.4 };
+                assert!(contrast(c, on) > least, "{at}: {id}");
+                seen.insert(colors::hex(c));
+                let was = colors::parse(&code.colors[id]).unwrap();
+                let chroma = |c: Hsla| c.s * (1. - (2. * c.l - 1.).abs());
+                assert!(
+                    chroma(was) < 0.4 || chroma(c) > 0.25,
+                    "{at}: {id} lost its color"
+                );
+            }
+            assert!(seen.len() >= 7, "{at}: too much looks the same");
+            // The rest is the theme's.
+            for key in ["window", "editor", "code", "link", "terminal", "t/red"] {
+                let of = |t| colors::current(t, key).map(colors::hex);
+                assert_eq!(of(&t), of(theme), "{at}: {key}");
+            }
+            assert!(serde_json::from_value::<ThemeConfig>(t).is_ok());
+        }
+        let plain = crate::theme::built_in();
+        assert_eq!(with_code(plain.clone(), ""), plain);
+        assert_eq!(with_code(plain.clone(), "nope"), plain);
     }
 
     #[core::prelude::v1::test]
