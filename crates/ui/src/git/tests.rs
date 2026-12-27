@@ -1050,3 +1050,45 @@ fn a_force_push_replaces_only_what_was_shown() {
     assert!(e.contains("another name"), "{e}");
     cleanup(&[&d, &bare, &other]);
 }
+
+#[test]
+fn blames_the_text_in_the_editor() {
+    let Some(d) = repo("blame") else { return };
+    let f = d.join("a b.txt");
+    std::fs::write(&f, "one\ntwo\nthree\n").unwrap();
+    // Before the first commit, and before git knows the file, there is nothing to say.
+    assert_eq!(blame(&f, b"one\n"), None);
+    stage(&d, &["a b.txt".into()]).unwrap();
+    commit(&d, "First").unwrap();
+    let text = b"zero\none\nTWO\nthree\n";
+    let b = blame(&f, text).unwrap();
+    let who: Vec<_> = (0..5)
+        .map(|row| {
+            b.line(row).map(|l| match l {
+                LineOrigin::Commit(c) => c.summary.clone(),
+                LineOrigin::NotCommitted => "-".into(),
+            })
+        })
+        .collect();
+    let some = |s: &str| Some(s.to_string());
+    assert_eq!(
+        who,
+        [some("-"), some("First"), some("-"), some("First"), None]
+    );
+    let Some(LineOrigin::Commit(c)) = b.line(1) else {
+        panic!("a commit");
+    };
+    assert!(show_commit(&b.dir, &c.hash).unwrap().contains("+one"));
+    assert_eq!(blame(&d.join("untracked"), b"x"), None);
+    std::fs::write(d.join("untracked"), "x").unwrap();
+    assert_eq!(blame(&d.join("untracked"), b"x"), None);
+    #[cfg(unix)]
+    {
+        let out = d.with_extension("link");
+        let _ = std::fs::remove_file(&out);
+        std::os::unix::fs::symlink(&f, &out).unwrap();
+        assert!(blame(&out, text).is_some(), "through a link");
+        let _ = std::fs::remove_file(&out);
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}

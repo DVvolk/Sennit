@@ -812,10 +812,11 @@ impl Workbench {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.sidebar != SidebarMode::Git {
-            return None;
-        }
-        let d = self.scm_diff.as_ref()?;
+        // A commit can also be opened from the status bar (git blame), with any panel showing.
+        let d = self
+            .scm_diff
+            .as_ref()
+            .filter(|d| d.commit || self.sidebar == SidebarMode::Git)?;
         let theme = cx.theme().clone();
         let size = window.viewport_size();
         // Never larger than the window, however small it is.

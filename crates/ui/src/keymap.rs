@@ -269,6 +269,14 @@ pub static COMMANDS: &[Command] = &[
         gpui_kit::component::input::GoToDefinition
     ),
     cmd!(
+        "git_blame",
+        "Git blame on or off",
+        "Editor",
+        "",
+        false,
+        wb::ToggleBlame
+    ),
+    cmd!(
         "file_outline",
         "Outline of this file",
         "Search",

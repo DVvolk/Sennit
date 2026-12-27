@@ -37,6 +37,10 @@ Stage files or single parts, commit, pull and push, branches, merges, stashes,
 remotes, tags and history. Rebase a branch and resolve its conflicts in the panel, or abort. A force
 push first shows what it would replace, and stops if the remote changed in the meantime.
 
+Git blame shows in the status bar who last changed the line you are on, when, and in which commit;
+click it to see that commit. It is off at first: run "Git blame on or off" from the command palette
+or switch it on in Settings > Editor. It follows unsaved edits, and works for files on this computer only.
+
 ### Projects
 
 Open or switch folders from the File menu or the folder name in the title bar

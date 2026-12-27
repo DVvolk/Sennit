@@ -880,7 +880,8 @@ impl Workbench {
             image,
             _sub: sub,
             _find: cx.observe(&editor_for_find, |this, editor, cx| {
-                this.find_as_you_type(&editor, cx)
+                this.find_as_you_type(&editor, cx);
+                this.follow_blame(cx);
             }),
         };
         // A preview takes the place of the previous preview, if there is one.
@@ -961,6 +962,7 @@ impl Workbench {
         if i < self.tabs.len() {
             self.active = i;
             self.pending_close = None;
+            self.follow_blame(cx);
             cx.notify();
         }
     }

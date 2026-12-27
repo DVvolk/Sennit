@@ -210,6 +210,13 @@ password or an editor: logins go to the terminal, and `GIT_EDITOR=:` keeps messa
   here. The question shows them, and the push carries exactly that commit as its lease, so a fetch in
   between cannot widen what the user agreed to. It never pushes to a branch with another name.
 
+### Git blame
+Off by default (setting `git_blame`). `git/blame.rs` runs `git blame --porcelain --contents -` with the editor's text on
+stdin, so the lines fit what is on screen, saved or not; `workbench/blame.rs` shows the cursor's line in the status bar.
+An answer belongs to one editor, edit count and last commit, and is asked for again when one of those changes: 0.4 s after the
+last edit, and only one git at a time because it can take seconds. Until the new answer is there nothing is shown.
+Clicking it opens the commit in the window Source Control uses.
+
 ### Language servers
 
 Language servers (`workbench/lsp_glue.rs`): one per language family (`lsp::servers::server_key`),

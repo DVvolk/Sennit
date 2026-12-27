@@ -1168,6 +1168,7 @@ impl Workbench {
                 _ => None,
             })
             .children(branch.map(|b| item("status-git").child(b)))
+            .children(self.view_blame(cx))
             .child(div().flex_1())
             .children({
                 let (errors, warnings) = self.problem_counts();

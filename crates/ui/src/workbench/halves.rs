@@ -289,7 +289,8 @@ impl Workbench {
                 }
             }),
             cx.observe(&editor, |this, editor, cx| {
-                this.find_as_you_type(&editor, cx)
+                this.find_as_you_type(&editor, cx);
+                this.follow_blame(cx);
             }),
         ];
         view.put(&editor, cx);

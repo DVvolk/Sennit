@@ -29,6 +29,7 @@ impl Workbench {
         self.poll_tabs(window, cx);
         self.poll_proof(cx);
         self.refresh_gutter(window, cx);
+        self.follow_blame(cx);
         self.poll_tree(window, cx);
         self.poll_usage(window, cx);
     }

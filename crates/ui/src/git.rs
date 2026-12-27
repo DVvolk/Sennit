@@ -5,8 +5,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod blame;
 mod rewrite;
 mod tags;
+pub use blame::*;
 pub use rewrite::*;
 pub use tags::*;
 

@@ -191,6 +191,7 @@ pub const DEFS: &[Def] = &[
     b("smart_indent", "Editor", "Smart indent", "Keep the indentation of the previous line, and indent after an opening bracket.", true),
     b("lsp_enabled", "Editor", "Language servers", "Use the language servers installed on this computer (rust-analyzer, clangd, pyright, typescript-language-server, gopls and others) for problems, completion, hover, go to definition, references, rename, quick fixes and parameter hints. Local folders only; nothing is installed for you.", true),
     b("parameter_hints", "Editor", "Parameter hints while typing", "Show what a function takes when you type its opening bracket (needs a language server). When off, Ctrl+Shift+Space still shows them.", true),
+    b("git_blame", "Editor", "Git blame", "Show in the status bar who last changed the line the cursor is on, and in which commit; click it to see the commit. Files on this computer only.", false),
     b("format_on_save", "Editor", "Format on save", "When you save with Ctrl+S, run the file's formatter first (rustfmt, ruff or black, prettier, gofmt, clang-format, shfmt or taplo), if it is installed.", false),
     b("trim_trailing_whitespace", "Editor", "Trim trailing whitespace on save", "Remove spaces and tabs at the end of lines when saving.", false),
     b("final_newline", "Editor", "Ensure a final newline on save", "End every saved file with exactly one newline.", false),

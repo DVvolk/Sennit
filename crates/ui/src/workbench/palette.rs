@@ -92,6 +92,11 @@ impl Workbench {
                 CloneRepository,
             ),
             item("Find in files", &["search", "grep"], FindInFiles),
+            item(
+                "Git blame on or off",
+                &["who changed", "author", "annotate", "history"],
+                ToggleBlame,
+            ),
             item("Go to line…", &["jump", "line number"], GoToLine),
             item(
                 "Outline of this file…",

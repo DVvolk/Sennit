@@ -41,6 +41,7 @@ pub(crate) use lsp_glue::{FindReferences, QuickFix, RenameSymbol, ShowProblems};
 mod appearance;
 mod signature;
 pub(crate) use appearance::ResetAppearance;
+pub(crate) use blame::ToggleBlame;
 pub(crate) use save_as::{NewUntitledFile, SaveAs};
 pub(crate) use side_pane::SidePane;
 pub(crate) use signature::ParameterHints;
@@ -74,6 +75,7 @@ mod remote_dialog;
 mod remote_trash;
 mod restore;
 pub(crate) use restore::saved_window_bounds;
+mod blame;
 mod save_as;
 mod scm;
 mod scm_ops;
@@ -591,6 +593,7 @@ pub struct Workbench {
     pub(crate) lsp: lsp_glue::LspState,
     pub(crate) rename_box: Option<lsp_glue::RenameBox>,
     pub(crate) save_as: Option<save_as::SaveBox>,
+    pub(crate) blame: blame::BlameState,
     /// Parameter hints at the cursor, while it is inside a call.
     pub(crate) hints: Option<signature::Hints>,
     /// Snippets on offer, and the tab stops of the one just inserted.
@@ -1165,6 +1168,7 @@ impl Workbench {
             lsp: Default::default(),
             rename_box: None,
             save_as: None,
+            blame: Default::default(),
             hints: None,
             snippets: Default::default(),
             toast_since: Vec::new(),
@@ -1624,6 +1628,7 @@ impl Render for Workbench {
         let root = editor_cmds::register(root, cx);
         let root = snippet_stops::register(root, cx);
         let root = save_as::register(root, cx);
+        let root = blame::register(root, cx);
         symbols::register(
             appearance::register(signature::register(lsp_glue::register(root, cx), cx), cx),
             cx,

@@ -622,9 +622,20 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(root) = self.git.as_ref().map(|g| g.root.clone()) else {
-            return;
-        };
+        if let Some(root) = self.git.as_ref().map(|g| g.root.clone()) {
+            self.show_commit_of(root, hash, title, window, cx);
+        }
+    }
+
+    /// `scm_show_commit` for the repository that `root` is in, which need not be the open one.
+    pub(crate) fn show_commit_of(
+        &mut self,
+        root: std::path::PathBuf,
+        hash: String,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn_in(window, async move |this, cx| {
             let h = hash.clone();
             let text = bridge::run(async move {
