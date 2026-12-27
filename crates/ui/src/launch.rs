@@ -547,7 +547,12 @@ mod tests {
         assert!(!late.hand_over(&folder));
         // Once the first app is gone the next one takes its place.
         drop(running);
-        assert!(Instance::join(&d).lock.is_some());
+        // A process another test starts at this moment holds a copy of the lock until it runs.
+        let freed = (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            Instance::join(&d).lock.is_some()
+        });
+        assert!(freed);
         let _ = std::fs::remove_dir_all(&d);
     }
 }
