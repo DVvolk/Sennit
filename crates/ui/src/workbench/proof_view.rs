@@ -129,6 +129,9 @@ fn parts_of(rows: &[ChangeRow]) -> Vec<Part> {
             };
             if r.created {
                 vec![part(None)]
+            } else if r.hunks.is_empty() && r.found.is_some() {
+                // Listed as not checked.
+                vec![part(Some(agents::Hunk { lines: Vec::new() }))]
             } else {
                 let kept = r.hunks.iter().filter(|(_, undone)| !undone);
                 kept.map(|(h, _)| part(Some(h.clone()))).collect()
@@ -145,6 +148,7 @@ fn place_of(rows: &[ChangeRow], part: &Part) -> Option<(usize, Option<usize>)> {
         .position(|r| r.path == part.path && !r.reverted)?;
     match &part.hunk {
         None => Some((row, None)),
+        Some(h) if h.lines.is_empty() => Some((row, None)),
         Some(h) => {
             let mut hunks = rows[row].hunks.iter();
             let i = hunks.position(|(x, undone)| !undone && x == h)?;
@@ -762,7 +766,7 @@ impl Workbench {
             Some((row, Some(h))) if self.shown_changes()[row].hunks.len() > 1 => {
                 format!("{rel} (change {})", h + 1)
             }
-            Some((_, None)) => format!("{rel} (new file)"),
+            Some((row, None)) if self.shown_changes()[row].created => format!("{rel} (new file)"),
             _ => rel.to_string(),
         }
     }
@@ -820,6 +824,7 @@ mod tests {
             show_diff: None,
             reverted: false,
             restored: false,
+            found: None,
         }
     }
 

@@ -131,6 +131,7 @@ impl Workbench {
             return;
         }
         self.scm_busy = true;
+        self.files_moved();
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let res = bridge::run(async move {

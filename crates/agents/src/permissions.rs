@@ -26,6 +26,15 @@ pub fn free_tools(edits: bool) -> Vec<String> {
     tools.into_iter().map(str::to_owned).collect()
 }
 
+/// Whether a tool (as in `AgentEvent::ToolUse`) only reads, so that no file can have changed
+/// because of it. Tools not known here may change anything.
+pub fn only_reads(tool: &str) -> bool {
+    matches!(
+        tool,
+        "Read" | "Glob" | "Grep" | "LS" | "Ls" | "WebFetch" | "WebSearch" | "TodoWrite"
+    )
+}
+
 const EDIT_TOOLS: [&str; 3] = ["Edit", "Write", "NotebookEdit"];
 
 /// Claude's tool for asking the user to choose.

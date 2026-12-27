@@ -163,12 +163,15 @@ impl Workbench {
                 let account = sub.account.clone();
                 self.add_sub_message(chat, Role::Assistant, &text, Some(&account));
             }
-            AgentEvent::ToolUse { id, summary, .. } => sub.tools.push(ToolCard {
-                id,
-                summary: mount_text(mount, &summary),
-                ok: None,
-                at: 0,
-            }),
+            AgentEvent::ToolUse { id, name, summary } => {
+                sub.tools.push(ToolCard {
+                    id,
+                    summary: mount_text(mount, &summary),
+                    ok: None,
+                    at: 0,
+                });
+                self.tool_used(chat_id, &name);
+            }
             AgentEvent::ToolResult {
                 id,
                 is_error,

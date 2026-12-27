@@ -431,6 +431,7 @@ impl Workbench {
         op: impl std::future::Future<Output = Result<T, String>> + Send + 'static,
         done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        self.files_moved();
         cx.spawn_in(window, async move |this, cx| {
             let res = bridge::run(op).await.and_then(|r| r);
             this.update_in(cx, |this, window, cx| {

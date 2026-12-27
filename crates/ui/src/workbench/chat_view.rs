@@ -1,6 +1,7 @@
 use super::chat::Approval;
 use super::fs_ops::DraggedPath;
 use super::{Status, Workbench};
+use crate::disk_changes::Kind;
 use crate::layout::Panel;
 use crate::usage::{self, Severity};
 use crate::widgets::{banner, chip, empty_state, icon_button};
@@ -910,15 +911,18 @@ impl Workbench {
             .display()
             .to_string();
         use super::change_preview::{ChangeKind, ChangePreview};
+        let deleted =
+            |c: &super::ChangeRow| c.found.as_ref().is_some_and(|f| f.kind == Kind::Deleted);
         let kind = match (c.reverted, c.created) {
             (true, _) => ChangeKind::Reverted,
             (false, true) => ChangeKind::New,
+            _ if deleted(c) => ChangeKind::Deleted,
             _ => ChangeKind::Edited,
         };
         Some(ChangePreview {
             rel,
             kind,
-            note: None,
+            note: c.found.as_ref().map(|f| f.label().0),
             hunks: c.hunks.len(),
             hunks_reverted: c.hunks.iter().filter(|(_, done)| *done).count(),
             diff: Some(c.diff.clone()),
@@ -1024,9 +1028,12 @@ impl Workbench {
                 .unwrap_or(&c.path)
                 .display()
                 .to_string();
+            let found = c.found.as_ref();
+            let deleted = found.is_some_and(|f| f.kind == Kind::Deleted);
             let tag = match (c.reverted, c.created) {
                 (true, _) => " (reverted)",
                 (false, true) => " (new)",
+                _ if deleted => " (deleted)",
                 _ => "",
             };
             let show_diff = c.show_diff.unwrap_or(unfolded && !c.reverted);
@@ -1072,6 +1079,22 @@ impl Workbench {
                         }))
                         .child(format!("{rel}{tag}")),
                 )
+                .children(found.filter(|_| !c.reverted).map(|f| {
+                    let (word, tip) = f.label();
+                    div()
+                        .id(("chg-found", i))
+                        .flex_none()
+                        .text_xs()
+                        .text_color(if f.unsure {
+                            theme.warning
+                        } else {
+                            theme.muted_foreground
+                        })
+                        .child(word)
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+                        })
+                }))
                 .children(self.proof_dot(i, &theme))
                 .child(
                     div()
@@ -1087,15 +1110,17 @@ impl Workbench {
                 );
             if !c.reverted {
                 line = line
-                    .child(
-                        Button::new(("open-chg", i))
-                            .xsmall()
-                            .ghost()
-                            .label("Open")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_file(path.clone(), window, cx)
-                            })),
-                    )
+                    .when(!deleted, |d| {
+                        d.child(
+                            Button::new(("open-chg", i))
+                                .xsmall()
+                                .ghost()
+                                .label("Open")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_file(path.clone(), window, cx)
+                                })),
+                        )
+                    })
                     .child(
                         Button::new(("rev-chg", i))
                             .xsmall()
@@ -1176,6 +1201,9 @@ impl Workbench {
                         }
                     }
                 } else {
+                    if let Some(note) = found.and_then(|f| f.note.clone()) {
+                        lines = lines.child(div().text_color(theme.muted_foreground).child(note));
+                    }
                     for l in c.diff.iter().take(400) {
                         lines = lines.child(div().text_color(line_color(l)).child(l.clone()));
                     }
@@ -1185,6 +1213,15 @@ impl Workbench {
                     super::with_scrollbar(("diff-bar", i), lines, window, cx),
                 ));
             }
+        }
+        let notes = self.current.and_then(|id| self.change_notes.get(&id));
+        for note in notes.into_iter().flatten() {
+            col = col.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(note.clone()),
+            );
         }
         Some(col.children(self.proof_section(cx)).into_any_element())
     }

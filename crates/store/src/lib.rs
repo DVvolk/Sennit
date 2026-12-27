@@ -765,6 +765,18 @@ impl Db {
         Ok(())
     }
 
+    /// Stores a chat's changed files in place of all that were stored for it: paths, and the
+    /// same as `set_changed_file` takes.
+    pub fn replace_changed_files(&self, chat_id: i64, files: &[(&str, String)]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        self.clear_changed_files(chat_id)?;
+        for (path, content) in files {
+            self.set_changed_file(chat_id, path, content)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Forgets a chat's changed files, when its next reply starts.
     pub fn clear_changed_files(&self, chat_id: i64) -> Result<()> {
         self.conn.execute(
@@ -1375,6 +1387,11 @@ mod tests {
         let file = |p: &str, c: &str| (p.to_owned(), c.to_owned());
         let stored = db.changed_files(a.id).unwrap();
         assert_eq!(stored, [file("/z", "4"), file("/b", "2")]);
+        let new = [("/b", "5".to_owned()), ("/c", "6".to_owned())];
+        db.replace_changed_files(a.id, &new).unwrap();
+        let stored = db.changed_files(a.id).unwrap();
+        assert_eq!(stored, [file("/b", "5"), file("/c", "6")]);
+        assert_eq!(db.changed_files(b.id).unwrap().len(), 1);
         db.clear_changed_files(a.id).unwrap();
         assert!(db.changed_files(a.id).unwrap().is_empty());
         assert_eq!(db.changed_files(b.id).unwrap().len(), 1);

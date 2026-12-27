@@ -50,6 +50,7 @@ mod ext_page;
 mod ext_settings;
 mod files;
 mod focus;
+mod found_changes;
 mod fs_ops;
 mod gutter;
 mod hosts;
@@ -264,6 +265,8 @@ pub struct ChangeRow {
     pub reverted: bool,
     /// Read back after a restart: the file may have changed since in ways nobody tracked.
     pub restored: bool,
+    /// Set if the change, or part of it, was found on the disk and not reported by the CLI.
+    pub found: Option<found_changes::FoundRow>,
 }
 
 /// Editor options that come from the settings (see `Workbench::configure_editor`).
@@ -492,6 +495,11 @@ pub struct Workbench {
     pub(crate) allow_edits: bool,
     /// File changes from the latest agent turn of each chat.
     pub(crate) changes: HashMap<i64, Vec<ChangeRow>>,
+    /// The folders of running replies as they were before, by chat.
+    watches: HashMap<i64, found_changes::Watch>,
+    slow_folders: found_changes::SlowFolders,
+    /// What to know about the list of a chat's changed files, below it.
+    pub(crate) change_notes: HashMap<i64, Vec<String>>,
     /// Which parts of those changes the project's check notices (Proof view).
     pub(crate) proofs: proof_view::Proofs,
     // workspace and editor
@@ -1098,6 +1106,9 @@ impl Workbench {
             chat_log_sig: 0,
             allow_edits,
             changes: HashMap::new(),
+            watches: HashMap::new(),
+            slow_folders: Default::default(),
+            change_notes: HashMap::new(),
             proofs,
             workspace: None,
             tree: HashMap::new(),

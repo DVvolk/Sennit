@@ -1356,6 +1356,7 @@ impl Workbench {
                         this.editor_notice.clear();
                         this.quit_armed = false;
                         this.lsp_saved(&path);
+                        this.wrote_file(&path, None, cx);
                     }
                     Err((true, _)) => {
                         // Only an explicit save may overwrite: arm it for the next Ctrl+S.

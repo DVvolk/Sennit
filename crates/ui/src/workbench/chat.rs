@@ -7,6 +7,7 @@ use agents::transcript::{self, Speaker, Turn};
 use agents::{AgentEvent, RunRequest};
 use gpui_kit::*;
 use std::path::PathBuf;
+use std::time::Duration;
 use store::{Account, Message as ChatMessage, Provider, Role, UsageRecord};
 
 impl Workbench {
@@ -46,6 +47,8 @@ impl Workbench {
         self.chat_options.remove(&Some(id));
         self.computer.forget(id);
         self.changes.remove(&id);
+        self.change_notes.remove(&id);
+        self.watches.remove(&id);
         self.proofs.forget(id);
         self.unread.remove(&id);
         self.renaming.take_if(|r| r.chat == id);
@@ -721,10 +724,14 @@ impl Workbench {
         if !self.proofs.turn_starts(chat_id) {
             self.drop_changes(chat_id);
         }
+        let look = self.begin_watch(chat_id, &cwd);
         let session_id = req.resume.clone();
         let setup = self.run_setup(chat_id, &account);
 
         let task = cx.spawn_in(window, async move |this, cx| {
+            if let Some(look) = look {
+                Self::take_baseline(&this, chat_id, look, cx).await;
+            }
             let started = {
                 let _guard = bridge::enter();
                 match quick {
@@ -991,6 +998,9 @@ impl Workbench {
             let _ = self.db.set_session(chat_id, id, sid, &cwd);
         }
         self.record_session_use(chat_id, &run);
+        // A CLI with commands in the background gets time to end them.
+        let ending = if run.commands.is_empty() { 1 } else { 6 };
+        self.find_changes(chat_id, true, Duration::from_secs(ending), cx);
         // Stored even without text: a chat only goes on in its session after a reply.
         if !run.waiting && (session.is_some() || !run.buf.trim().is_empty()) {
             let content = format!("{}{mark}", run.buf);
@@ -1139,6 +1149,7 @@ impl Workbench {
                 if !self.approvals.contains_key(&chat_id) {
                     self.send_next_queued(chat_id, window, cx);
                 }
+                self.find_changes(chat_id, false, Duration::ZERO, cx);
             }
             AgentEvent::Model(id) => {
                 let account = run.account.clone();
@@ -1149,7 +1160,7 @@ impl Workbench {
                 let after_tool = run.tools.last().is_some_and(|c| c.at == run.buf.len());
                 push_reply_text(&mut run.buf, after_tool, &t);
             }
-            AgentEvent::ToolUse { id, summary, .. } => {
+            AgentEvent::ToolUse { id, name, summary } => {
                 let summary = mount_text(&mount_pair, &summary);
                 if run.tools.iter().all(|t| t.id != id) {
                     let at = run.buf.len();
@@ -1160,6 +1171,7 @@ impl Workbench {
                         at,
                     });
                 }
+                self.tool_used(chat_id, &name);
             }
             AgentEvent::ToolResult {
                 id,
@@ -1313,6 +1325,10 @@ impl Workbench {
                         self.send_next_queued(chat_id, window, cx);
                     }
                 }
+                // A queued message may have started the next run already.
+                if !self.runs.contains_key(&chat_id) {
+                    self.find_changes(chat_id, true, Duration::ZERO, cx);
+                }
                 self.attempt_turn_ended(chat_id, window, cx);
                 self.proof_turn_ended(chat_id, window, cx);
             }
@@ -1330,6 +1346,10 @@ impl Workbench {
                 }
                 self.add_note(chat_id, &e);
                 self.chat_notice(chat_id, e);
+                // A queued message may have started the next run already.
+                if !self.runs.contains_key(&chat_id) {
+                    self.find_changes(chat_id, true, Duration::ZERO, cx);
+                }
                 self.attempt_turn_ended(chat_id, window, cx);
                 self.proof_turn_ended(chat_id, window, cx);
             }
@@ -1383,8 +1403,11 @@ impl Workbench {
                 show_diff: None,
                 reverted: false,
                 restored: false,
+                found: None,
             }),
         }
+        self.changes_touched(chat_id);
+        self.wrote_file(&path, Some(chat_id), cx);
         self.keep_change(chat_id, &path);
         self.refresh_after_disk_change(&path, window, cx);
     }
@@ -1450,6 +1473,8 @@ impl Workbench {
                     {
                         h.1 = true;
                     }
+                    this.changes_touched(chat_id);
+                    this.wrote_file(&path, Some(chat_id), cx);
                     this.keep_change(chat_id, &path);
                     this.proof_outdated(chat_id);
                     this.editor_notice.clear();
@@ -1484,6 +1509,10 @@ impl Workbench {
             cx.notify();
             return;
         }
+        if row.found.is_some() {
+            self.revert_found(chat_id, i, cx);
+            return;
+        }
         // Putting the whole file back would also undo what another chat did to it since:
         // take out only this chat's parts then. The same after a restart.
         let by_parts = row.restored || changed_elsewhere(&self.changes, chat_id, &row.path);
@@ -1516,7 +1545,7 @@ impl Workbench {
             let res = bridge::run(async move {
                 let original = if let Some(parts) = parts {
                     let (text, _) = super::files::read_text(remote.clone(), &p).await?;
-                    super::kept_changes::without_parts(&text, &parts, created)?
+                    crate::disk_changes::without_parts(&text, &parts, created)?
                 } else {
                     original
                 };
@@ -1551,14 +1580,7 @@ impl Workbench {
             .and_then(|r| r);
             this.update_in(cx, |this, window, cx| match res {
                 Ok(()) => {
-                    let rows = this.changes.get_mut(&chat_id);
-                    if let Some(c) = rows.and_then(|r| r.iter_mut().find(|c| c.path == path)) {
-                        c.reverted = true;
-                        c.show_diff = Some(false);
-                    }
-                    this.keep_change(chat_id, &path);
-                    this.proof_outdated(chat_id);
-                    this.editor_notice.clear();
+                    this.change_reverted(chat_id, &path, cx);
                     this.refresh_after_disk_change(&path, window, cx);
                     cx.notify();
                 }
@@ -1583,7 +1605,7 @@ pub(crate) const CHAT_WINDOW: usize = 24;
 const CURSOR_REFUSED: &str = "Cursor refused to run commands. To allow all of them, turn on “Cursor may run shell commands” in Settings, under Chat and agent.";
 
 /// Whether a chat other than `chat_id` also changed `path` in its latest turn.
-fn changed_elsewhere(
+pub(super) fn changed_elsewhere(
     changes: &std::collections::HashMap<i64, Vec<ChangeRow>>,
     chat_id: i64,
     path: &std::path::Path,
@@ -2137,6 +2159,7 @@ mod tests {
             show_diff: None,
             reverted,
             restored: false,
+            found: None,
         };
         let mut changes = std::collections::HashMap::new();
         changes.insert(1, vec![row("/a", false), row("/b", false)]);

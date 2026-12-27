@@ -1,11 +1,13 @@
 //! The files an agent changed in its latest reply, kept in the database so that they are still
 //! listed, and can be undone, after a restart.
+use super::found_changes::FoundRow;
 use super::{ChangeRow, Workbench};
 use serde_json::{json, Value};
 use std::path::Path;
 
 /// A row as it is stored. What the file held before is left out: by the time it is read back
-/// the file may have moved on, so undoing goes by the parts (`without_parts`).
+/// the file may have moved on, so undoing goes by the parts (`without_parts`). A deleted file
+/// has nothing to go by, so its content is stored.
 fn to_json(row: &ChangeRow) -> String {
     let hunks: Vec<Value> = row
         .hunks
@@ -17,6 +19,7 @@ fn to_json(row: &ChangeRow) -> String {
         "reverted": row.reverted,
         "diff": row.diff,
         "hunks": hunks,
+        "found": row.found.as_ref().map(FoundRow::to_json),
     })
     .to_string()
 }
@@ -42,21 +45,9 @@ fn from_json(path: &str, content: &str) -> Option<ChangeRow> {
         show_diff: None,
         reverted: v["reverted"].as_bool()?,
         restored: true,
+        // Not there in rows of older versions.
+        found: FoundRow::from_json(&v["found"]),
     })
-}
-
-/// `text` without these parts of a change, the latest taken out first. `None`: nothing is left
-/// of a file the agent `created`, so it can go.
-pub(super) fn without_parts(
-    text: &str,
-    parts: &[agents::Hunk],
-    created: bool,
-) -> Result<Option<String>, &'static str> {
-    let mut text = text.to_owned();
-    for part in parts.iter().rev() {
-        text = part.revert_in(&text)?;
-    }
-    Ok((!created || !text.trim().is_empty()).then_some(text))
 }
 
 impl Workbench {
@@ -66,14 +57,26 @@ impl Workbench {
             .changes
             .get(&chat_id)
             .and_then(|rows| rows.iter().find(|r| r.path == path));
-        if let (Some(row), Some(path)) = (row, path.to_str()) {
+        // Under the row's own path: on Windows the same one can be written in two ways.
+        if let Some((row, path)) = row.and_then(|r| Some((r, r.path.to_str()?))) {
             let _ = self.db.set_changed_file(chat_id, path, &to_json(row));
         }
+    }
+
+    /// Stores all rows of a chat in place of what is stored now.
+    pub(super) fn keep_all_changes(&self, chat_id: i64) {
+        let rows = self.changes.get(&chat_id).map_or(&[][..], |r| r);
+        let rows: Vec<(&str, String)> = rows
+            .iter()
+            .filter_map(|r| Some((r.path.to_str()?, to_json(r))))
+            .collect();
+        let _ = self.db.replace_changed_files(chat_id, &rows);
     }
 
     /// Forgets the changes of a chat's previous reply.
     pub(super) fn drop_changes(&mut self, chat_id: i64) {
         self.changes.remove(&chat_id);
+        self.change_notes.remove(&chat_id);
         let _ = self.db.clear_changed_files(chat_id);
     }
 
@@ -96,6 +99,7 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::disk_changes::without_parts;
 
     fn hunk(lines: &[&str]) -> agents::Hunk {
         agents::Hunk {
@@ -114,6 +118,7 @@ mod tests {
             show_diff: Some(true),
             reverted: false,
             restored: false,
+            found: None,
         };
         let back = from_json("/p/a.rs", &to_json(&row)).unwrap();
         assert_eq!(back.path, row.path);

@@ -26,10 +26,11 @@ Working notes on where the project is going. Not a promise.
 - Extension API v2, next steps: language servers, state between calls, a gallery with signatures.
   Snippets: a menu for choices, and lines indented like the line they are inserted at.
 - Remote: agent shell commands on the server.
-- Proof view in a chat: changes an agent made with shell commands (only edits its CLI reports are checked now).
 
 ## Known limits
 
+- Changes an agent makes with shell commands are found by comparing the folder before and after a reply. That needs a local git
+  folder, and ignored files are left out. What you or another program change outside Sennit during a reply looks the same.
 - Cursor allows one login per machine (it keeps it in the system keyring), so one Cursor account.
 - By default Claude runs commands without asking; deleting is always asked (optionally also each account's first command on a PC). Cursor and Codex cannot ask for permission during a reply. Claude can, except in the assistant on screen, in a chat started with its own `--settings`, and with an older Claude Code: there the app asks after the reply and then resumes the session.
 - Release binaries are large (~58 MB) mostly because of tree-sitter grammars and the GPU stack.

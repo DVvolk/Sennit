@@ -96,10 +96,14 @@ impl<'a> Git<'a> {
 
 /// A temporary index file, removed when dropped. Using one leaves the user's own staging
 /// area (and the agent's) alone.
-struct TempIndex(PathBuf);
+pub(crate) struct TempIndex(PathBuf);
 
 impl TempIndex {
-    fn new(scratch: &Path) -> Result<Self, String> {
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+
+    pub(crate) fn new(scratch: &Path) -> Result<Self, String> {
         static N: AtomicU64 = AtomicU64::new(0);
         std::fs::create_dir_all(scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
         let n = N.fetch_add(1, Ordering::Relaxed);

@@ -127,6 +127,8 @@ builds stay incremental.
   them. Marks are not stored.
 - Git ignores installed packages, so the copy gets links to `node_modules` and `.venv`, unless the
   command installs packages itself (it would do so in the user's folder).
+- Changes made by shell commands are judged like reported ones (see "Changes the CLI does not report"). Deleted files, binary
+  and very large ones are "not checked".
 - On the Attempts page (`workbench/attempt_proof.rs`) it judges everything an attempt changed, taken from the attempt's diff
   (`proof::parts_of_patch`) and not from what the CLI reported. Attempts are judged one after the other. The result is forgotten when
   the attempt changes or is checked again, and is not stored.
@@ -226,7 +228,7 @@ file, reverting it takes out only that chat's parts instead of restoring the who
 
 The changed files of a chat's latest reply (`workbench/kept_changes.rs`) are stored one by one as they come in (table
 `changed_files`), read when the chat is first shown, and dropped when its next reply starts. The file's earlier content is not
-stored: it may have been edited since, so after a restart a revert always goes by parts, and fails if one cannot be found. A new
+stored (except for a deleted text file): it may have been edited since, so after a restart a revert goes by parts, and fails if one cannot be found. A new
 file is removed only if nothing else is in it. Proof marks are not stored.
 
 What was written but not sent (`workbench/drafts.rs`: text, attachments, queued messages, the message being edited) is stored with
@@ -242,6 +244,34 @@ Chats from before the column got the folder their agent last worked in.
 
 A chat's title is the start of its first message and is only written then, so a name the user gives it
 (`workbench/chat_rename.rs`) stays. Renaming does not move the chat in the list.
+
+### Changes the CLI does not report
+
+A CLI only reports what its own edit tool did, not what a shell command, a formatter or a hook changed. So the folder is looked at
+before each reply and again after it (`ui/disk_changes.rs`, UI-free; `ui/workbench/found_changes.rs`), and the difference joins the
+reply's changed files, marked "not reported".
+
+- **Before** (`Baseline::take`, awaited before the CLI starts; 45 ms with 60,000 files): the repository's index is copied, and
+  `ls-files -m -o --exclude-standard` lists what already differs from it. Only those files are read and kept in memory; the
+  others are as the index says. **After** (`Baseline::scan`): the same call on the same copy, so commits, checkouts and `git add`
+  by the agent change nothing about the comparison. The user's index, refs, stash and object store are only read.
+- So a file the user had already changed is compared with their version, never with `HEAD`.
+- It is skipped when the reply used only tools that read (`agents::only_reads`). A run that waits for background commands is
+  looked at after each reply and at its end; a stopped one a moment after the stop.
+- A file the CLI also reported stays one row. If taking the reported parts out of it gives the file from before, the report is
+  complete and stays. If not, the row is replaced by the whole difference ("partly reported").
+- **Whose change it is** cannot be read off the disk. A file saved, replaced or put back in Sennit during the reply, or reported by another
+  chat, is compared with what that left (`wrote_file`), and a line below the list says so. If another chat used tools in the same
+  folder, or the user moved files or used Source Control, the rows say "maybe not the agent" (`files_moved`, `tool_used`). Changes made
+  outside Sennit, also in its terminal, cannot be told apart; the tooltip says that.
+- **Undoing** (`Undo`): the whole file is put back only if its size and times are still those the reply left. Otherwise its
+  parts are taken out, and if they cannot be found nothing is changed. A deleted file is written only where none is; a new one goes to the trash.
+- Binary files, files over 512 KB and links are listed without differences. For binary files the earlier content is kept until Sennit closes.
+  A move is a deleted and a new file.
+- **Not covered**, and said below the list when the reply used other tools: folders without git or that git ignores, folders on a server,
+  more than 3000 files that differ from the index, and folders where the first look takes over 2 s (not tried again for 10 minutes).
+  Never listed: ignored files, submodules, files marked `skip-worktree` or `assume-unchanged`, names that are not UTF-8, and what
+  happens in a reply that is still running when Sennit closes. At most 200 files are listed.
 
 ### Notifications
 

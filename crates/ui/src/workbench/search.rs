@@ -368,6 +368,7 @@ impl Workbench {
                     ));
                 }
                 for p in &done {
+                    this.wrote_file(&p.path, None, cx);
                     this.refresh_after_disk_change(&p.path, window, cx);
                 }
                 this.replace_undo = (!undo && !done.is_empty()).then_some(done);

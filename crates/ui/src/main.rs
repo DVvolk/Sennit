@@ -7,6 +7,7 @@ mod attempts;
 mod brand;
 mod bridge;
 mod colors;
+mod disk_changes;
 mod encoding;
 mod export;
 mod ext_completions;

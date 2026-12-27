@@ -323,11 +323,18 @@ fn plan(part: &Part, folder: &Path, run_in: &Path, copy: &Path) -> Result<Plan, 
     if is_prose(&rel) {
         return Err("This is text, which a check cannot judge.".into());
     }
+    if part.hunk.as_ref().is_some_and(|h| h.lines.is_empty()) {
+        return Err("Not text, or too large to take apart.".into());
+    }
     if part.hunk.as_ref().is_some_and(|h| only_comments(&rel, h)) {
         return Err("Only comments or blank lines, which a check cannot judge.".into());
     }
     let file = run_in.join(&rel);
     if !file.exists() {
+        let removed = |h: &Hunk| h.lines.iter().all(|l| l.starts_with('-'));
+        if part.hunk.as_ref().is_some_and(removed) {
+            return Err("The file was deleted, so there is nothing to take out.".into());
+        }
         return Err("Git ignores this file, or it is gone.".into());
     }
     // A link in the project can lead out of the copy, to the user's own file.
@@ -607,6 +614,11 @@ pub fn clean_up(data: &Path) {
     }
 }
 
+/// The file git calls `name` in `root`, with the separators of this system.
+pub fn file_in(root: &Path, name: &str) -> PathBuf {
+    name.split('/').fold(root.to_path_buf(), |p, n| p.join(n))
+}
+
 /// The parts of a git patch made at `root` (without renames). Functions written side by side are
 /// told apart, as in what an agent's CLI reports.
 pub fn parts_of_patch(patch: &str, root: &Path) -> Vec<Part> {
@@ -623,7 +635,7 @@ pub fn parts_of_patch(patch: &str, root: &Path) -> Vec<Part> {
             created = true;
         } else if let Some(name) = l.strip_prefix("--- a/").or(l.strip_prefix("+++ b/")) {
             // Git ends a name that has spaces in it with a tab.
-            path = Some(root.join(name.trim_end_matches('\t')));
+            path = Some(file_in(root, name.trim_end_matches('\t')));
         } else if let Some(path) = path.as_ref().filter(|_| l.starts_with("@@")) {
             in_hunk = true;
             parts.push(Part {
@@ -830,23 +842,39 @@ literal 3
 Kcmb
 ";
         let parts = parts_of_patch(patch, Path::new("/p"));
-        let seen: Vec<(&str, usize)> = parts
+        let seen: Vec<(&Path, usize)> = parts
             .iter()
             .map(|p| {
                 let lines = p.hunk.as_ref().map_or(0, |h| h.lines.len());
-                (p.path.to_str().unwrap(), lines)
+                (p.path.as_path(), lines)
             })
             .collect();
+        // As paths: Windows has its own separators.
+        let p = Path::new;
         assert_eq!(
             seen[..2].iter().map(|s| s.0).collect::<Vec<_>>(),
-            ["/p/src/a b.py"; 2]
+            [p("/p/src/a b.py"); 2]
         );
-        assert!(seen.contains(&("/p/src/a b.py", 2)), "{seen:?}");
-        assert!(seen.contains(&("/p/new.py", 0)), "a new file is one part");
-        assert!(seen.contains(&("/p/gone.py", 1)));
+        assert!(seen.contains(&(p("/p/src/a b.py"), 2)), "{seen:?}");
+        assert!(
+            seen.contains(&(p("/p/new.py"), 0)),
+            "a new file is one part"
+        );
+        assert!(seen.contains(&(p("/p/gone.py"), 1)));
         assert!(!seen
             .iter()
-            .any(|(p, _)| p.contains("png") || p.contains("null")));
+            .any(|(p, _)| p.ends_with("pic.png") || p.ends_with("null")));
+    }
+
+    #[core::prelude::v1::test]
+    fn deleted_and_unreadable_files_say_why_they_are_not_judged() {
+        let (d, repo) = project("gone", &[("pic.bin", "x")]);
+        let why = |p: Part| plan(&p, &repo, &repo, &repo).err().unwrap();
+        let gone = why(part(repo.join("gone.py"), &["-a", "-b"]));
+        assert!(gone.contains("was deleted"), "{gone}");
+        let binary = why(part(repo.join("pic.bin"), &[]));
+        assert!(binary.contains("Not text"), "{binary}");
+        let _ = std::fs::remove_dir_all(d);
     }
 
     /// Tries it on a real project and prints the marks, for example on this one:

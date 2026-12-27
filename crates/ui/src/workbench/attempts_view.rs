@@ -524,6 +524,7 @@ impl Workbench {
                             changes_label(&c)
                         );
                         for f in &c.files {
+                            this.wrote_file(&repo.join(&f.path), None, cx);
                             this.refresh_after_disk_change(&repo.join(&f.path), window, cx);
                         }
                     }
