@@ -1456,6 +1456,7 @@ impl Workbench {
             .map(|t| file_name(&t.path))
             .collect();
         if dirty.is_empty() || self.quit_armed {
+            self.save_colors();
             self.save_running(cx);
             self.save_agent_view(true, cx);
             self.drop_copies();

@@ -247,6 +247,16 @@ right. Both show the same chats and use the same parts (`view_chat`, `view_sideb
 - Everything works in the Agent view, side bar, pages and terminal included. Only a file that really
   opened goes to the editor (`leave_agent_view`, called where its tab is made). Editor commands and the keyboard never reach a file out of sight.
 
+### Appearance
+There is one built-in theme (`ui/assets/theme.json`), dark. Everything else is the user's: Settings > Appearance (`workbench/appearance.rs`) stores only the colors that were changed
+(`custom_colors`), and `theme::apply` works them into the theme's JSON, built-in or from an extension, before gpui-component reads it. `colors.rs` knows what each plain name
+("Title bar and status bar") stands for: one pick sets several keys, some as a shade or a see-through version. A single key set under "Every single color" wins over those.
+Whether the look counts as light or dark follows from how bright the window color is. The terminal gets its colors from the same file (`"terminal"`), as the global `TermColors`.
+`refresh_look` is the only way to apply a look, and does nothing when it did not change.
+
+The background picture (`background_picture`, `background_strength`) is read on a worker thread and drawn once, behind everything; with a picture the panels are painted see-through (`PANELS`),
+but not menus, cards and the line numbers, because long lines scroll underneath those. The file is not copied: when it is gone, there is no picture.
+
 ### What's new after an update
 
 `ui/whats_new.rs` holds the notes of each release, compiled in. At startup `take_unseen` compares the

@@ -6,6 +6,7 @@ mod agent_view;
 mod attempts;
 mod brand;
 mod bridge;
+mod colors;
 mod encoding;
 mod export;
 mod ext_completions;

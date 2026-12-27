@@ -75,14 +75,8 @@ impl Workbench {
             s.int("sshfs_cache_seconds") as u32,
         );
         let edits = s.bool("allow_edits");
-        let ui_font = px(s.int("ui_font_size") as f32);
         self.allow_edits = edits;
-        if cx.theme().font_size != ui_font {
-            Theme::global_mut(cx).font_size = ui_font;
-        }
-        if cx.theme().is_dark() != (self.settings.text("color_theme") != "light") {
-            self.apply_theme_choice(cx);
-        }
+        self.refresh_look(cx);
         // Language servers follow their switch.
         self.lsp_sync(window, cx);
         // Open editors.
@@ -668,11 +662,16 @@ impl Workbench {
                     let f = filter.trim().to_lowercase();
                     f.is_empty() || w.contains(&f) || f.contains(w)
                 });
-            if defs.is_empty() && !tools_here && !mcp_here {
+            let colors = if *category == "Appearance" {
+                self.color_cards(&filter, window, cx)
+            } else {
+                Default::default()
+            };
+            if defs.is_empty() && !tools_here && !mcp_here && colors.is_empty() {
                 continue;
             }
             let mut card = widgets::card(&theme).gap_4();
-            if *category == "General" && filter.trim().is_empty() {
+            if *category == "Appearance" && !searching {
                 card = card.child(self.theme_card(cx));
             }
             for d in &defs {
@@ -686,7 +685,11 @@ impl Workbench {
                         .child(widgets::section_label(*category, &theme)),
                 );
             }
-            page = page.child(card);
+            if !defs.is_empty() {
+                page = page.child(card);
+            }
+            shown += colors.len();
+            page = page.children(colors);
             if tools_here {
                 page = page.child(self.tools_card(cx));
                 shown += 1;

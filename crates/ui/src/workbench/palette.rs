@@ -171,6 +171,11 @@ impl Workbench {
                 &["preferences", "options", "config"],
                 ShowSettings,
             ),
+            item(
+                "Reset all colors and the background",
+                &["theme", "appearance", "default look"],
+                ResetAppearance,
+            ),
             item("Skills", &["library", "slash", "language"], ShowSkills),
             item(
                 "Toggle terminal",

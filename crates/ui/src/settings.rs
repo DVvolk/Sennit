@@ -117,6 +117,7 @@ const fn n(
 /// Category names, in the order the page shows them.
 pub const CATEGORIES: &[&str] = &[
     "General",
+    "Appearance",
     "Editor",
     "Explorer",
     "Search",
@@ -129,7 +130,6 @@ pub const CATEGORIES: &[&str] = &[
 pub const DEFS: &[Def] = &[
     // ---- General ----
     b("restore_workspace", "General", "Reopen the last folder at startup", "With its open files (cursor positions too), expanded folders, chat and terminal. Remote folders reconnect when the server lets you in without a prompt; their files are not reopened.", true),
-    n("ui_font_size", "General", "Interface font size", "Text size of the whole interface (not the editor or terminal).", 14, 11, 20, 1, "px"),
     b("check_updates", "General", "Check for updates at startup", "Asks GitHub once, anonymously, whether a newer release exists and tells you. It never downloads or installs anything. Off by default; you can also check by hand under About.", false),
     Def {
         key: "chat_dock",
@@ -153,6 +153,30 @@ pub const DEFS: &[Def] = &[
     },
     b("show_status_bar", "General", "Show the status bar", "The thin bar at the bottom with account health and file info.", true),
     b("confirm_delete", "General", "Ask before moving files to the trash", "Local files only. Deleting on a server always asks.", true),
+    // ---- Appearance ----
+    n("ui_font_size", "Appearance", "Interface font size", "Text size of the whole interface (not the editor or terminal).", 14, 11, 20, 1, "px"),
+    Def {
+        key: "ui_font",
+        category: "Appearance",
+        title: "Interface font",
+        desc: "Name of an installed font for menus, lists and chats. Empty uses the default.",
+        kind: Kind::Text {
+            default: "",
+            placeholder: "Inter",
+            multiline: false,
+        },
+    },
+    Def {
+        key: "code_font",
+        category: "Appearance",
+        title: "Code font",
+        desc: "Name of an installed fixed-width font for code and the terminal. Empty uses the default.",
+        kind: Kind::Text {
+            default: "",
+            placeholder: "JetBrains Mono",
+            multiline: false,
+        },
+    },
     // ---- Editor ----
     b("soft_wrap", "Editor", "Soft wrap", "Wrap long lines instead of scrolling sideways. Not used on files over 2,000 lines (it would freeze the editor).", false),
     b("line_numbers", "Editor", "Line numbers", "Show the line number gutter.", true),
@@ -246,16 +270,6 @@ pub const DEFS: &[Def] = &[
     },
     b("terminal_copy_on_select", "Terminal", "Copy on select", "Selecting text in the terminal copies it to the clipboard.", false),
     // ---- Chat and agent ----
-    Def {
-        key: "color_theme",
-        category: "General",
-        title: "Color theme",
-        desc: "The app's own look. A theme from an extension, if you picked one, takes over.",
-        kind: Kind::Choice {
-            default: "dark",
-            options: &[("dark", "Dark"), ("light", "Light")],
-        },
-    },
     n("chat_font_size", "Chat and agent", "Chat font size", "Text size of the conversation.", 14, 11, 22, 1, "px"),
     b("show_tool_calls", "Chat and agent", "Show tool calls", "List the files the agent read and the commands it ran in the conversation.", true),
     b("notify_replies", "Chat and agent", "Notify when a chat needs you", "Shows a system notification when a chat finishes, fails or waits for your OK while another window is in front. It shows the chat's name, not the reply. Click it to go to the chat.", true),

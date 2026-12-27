@@ -190,7 +190,7 @@ impl Workbench {
         for (editor, path) in editors {
             self.install_completions(&editor, &path, cx);
         }
-        self.apply_theme_choice(cx);
+        self.refresh_look(cx);
         let _ = window;
         cx.notify();
     }
@@ -236,34 +236,10 @@ impl Workbench {
 
     // ---- themes ----
 
-    /// Applies the chosen theme (or the default if it is gone).
-    pub(crate) fn apply_theme_choice(&mut self, cx: &mut Context<Self>) {
-        let ui_font = self.settings.int("ui_font_size") as f32;
-        let light = self.settings.text("color_theme") == "light";
-        let chosen = self.theme_choice.clone();
-        let found = self
-            .ext
-            .themes
-            .iter()
-            .find(|t| format!("{}::{}", t.ext_id, t.name) == chosen);
-        match found {
-            Some(t) => {
-                if let Err(e) =
-                    crate::theme::apply_extension_theme(cx, &t.ext_id, &t.json, &t.name, ui_font)
-                {
-                    self.ext_notice = format!("Theme “{}”: {e}", t.name);
-                    crate::theme::apply_default(cx, ui_font, light);
-                }
-            }
-            None => crate::theme::apply_default(cx, ui_font, light),
-        }
-        cx.refresh_windows();
-    }
-
     pub(crate) fn choose_theme(&mut self, choice: String, cx: &mut Context<Self>) {
         let _ = self.db.set_setting("theme", &choice);
         self.theme_choice = choice;
-        self.apply_theme_choice(cx);
+        self.refresh_look(cx);
         cx.notify();
     }
 
@@ -1053,13 +1029,12 @@ impl Workbench {
                 div()
                     .text_sm()
                     .font_weight(FontWeight::MEDIUM)
-                    .child("Color theme"),
+                    .child("Theme"),
             )
             .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("Themes come from extensions; the default is built in."),
+                div().text_xs().text_color(theme.muted_foreground).child(
+                    "Where your own colors below start from. More themes come from extensions.",
+                ),
             )
             .child(row)
             .into_any_element()

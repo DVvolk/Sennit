@@ -1,93 +1,124 @@
-//! The app's look: one deliberate dark palette (colors and syntax highlighting live
-//! in `assets/theme.json`) plus type and radius settings.
-use gpui_kit::component::theme::ThemeRegistry;
-use gpui_kit::component::{Theme, ThemeMode};
+//! The app's look: a theme (the built-in one in `assets/theme.json`, or an extension's) with
+//! the user's own colors worked in (`colors.rs`), plus fonts, sizes and shapes.
+use crate::colors::{self, Colors, TermColors};
+use gpui_kit::component::{Theme, ThemeConfig, ThemeMode};
 use gpui_kit::*;
+use serde_json::Value;
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 const THEME_JSON: &str = include_str!("../assets/theme.json");
-const THEME_NAME: &str = "Sennit Dark";
-const LIGHT_THEME_NAME: &str = "Sennit Light";
+
+/// Everything that decides how the app looks.
+#[derive(Clone, PartialEq, Default)]
+pub struct Look {
+    /// An extension's theme file and the name of the theme in it.
+    pub extension: Option<(String, String)>,
+    pub colors: Colors,
+    pub font_size: f32,
+    /// Font names; empty or not installed uses the default.
+    pub ui_font: String,
+    pub code_font: String,
+    /// A background picture is shown behind the panels.
+    pub picture: bool,
+}
+
+/// The fonts before the user chose any.
+struct DefaultFonts {
+    ui: SharedString,
+    code: SharedString,
+}
+impl Global for DefaultFonts {}
+
+/// The app's own theme.
+pub fn built_in() -> Value {
+    static THEME: OnceLock<Value> = OnceLock::new();
+    THEME
+        .get_or_init(|| {
+            serde_json::from_str::<Value>(THEME_JSON)
+                .ok()
+                .and_then(|mut v| Some(v.get_mut("themes")?.get_mut(0)?.take()))
+                .unwrap_or_default()
+        })
+        .clone()
+}
+
+/// The theme called `name` in an extension's theme file. Terminal colors it does not have
+/// come from the built-in theme.
+fn from_extension(json: &str, name: &str) -> Result<Value, String> {
+    let mut file: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let mut theme = file
+        .get_mut("themes")
+        .and_then(Value::as_array_mut)
+        .and_then(|l| l.iter_mut().find(|t| t["name"] == name))
+        .map(Value::take)
+        .ok_or_else(|| format!("theme “{name}” was not found in its file"))?;
+    let mut terminal = built_in()["terminal"].take();
+    if let (Some(all), Some(own)) = (terminal.as_object_mut(), theme["terminal"].as_object()) {
+        all.extend(own.clone());
+    }
+    theme["terminal"] = terminal;
+    Ok(theme)
+}
 
 pub fn install(cx: &mut App) {
     Theme::change(ThemeMode::Dark, None, cx);
-    let config = {
-        let registry = ThemeRegistry::global_mut(cx);
-        match registry.load_themes_from_str(THEME_JSON) {
-            Ok(()) => registry.themes().get(THEME_NAME).cloned(),
-            Err(e) => {
-                eprintln!("could not load the app theme, using the default: {e}");
-                None
-            }
-        }
+    let theme = Theme::global(cx);
+    let fonts = DefaultFonts {
+        ui: theme.font_family.clone(),
+        code: theme.mono_font_family.clone(),
     };
-    if let Some(config) = config {
-        Theme::global_mut(cx).apply_config(&Rc::new((*config).clone()));
-    }
-    let theme = Theme::global_mut(cx);
-    theme.font_size = px(14.);
-    theme.mono_font_size = px(13.);
-    theme.radius = px(8.);
-    theme.radius_lg = px(12.);
-    theme.shadow = false;
-}
-
-/// Applies the app's own theme again (after another theme was active): the light one when
-/// `light`, else the dark one.
-pub fn apply_default(cx: &mut App, ui_font: f32, light: bool) {
-    let name = if light { LIGHT_THEME_NAME } else { THEME_NAME };
-    let config = ThemeRegistry::global(cx).themes().get(name).cloned();
-    if let Some(config) = config {
-        Theme::global_mut(cx).apply_config(&Rc::new((*config).clone()));
-    }
-    set_metrics(cx, ui_font);
-}
-
-/// Loads a theme file from an extension and applies the theme called `name` in it. Names
-/// are prefixed with the extension id so they cannot replace the app's own theme.
-pub fn apply_extension_theme(
-    cx: &mut App,
-    ext_id: &str,
-    json: &str,
-    name: &str,
-    ui_font: f32,
-) -> Result<(), String> {
-    let namespaced = namespace_themes(json, ext_id)?;
-    let full = format!("{ext_id}/{name}");
-    let config = {
-        let registry = ThemeRegistry::global_mut(cx);
-        registry
-            .load_themes_from_str(&namespaced)
-            .map_err(|e| format!("could not load the theme: {e}"))?;
-        registry.themes().get(full.as_str()).cloned()
+    cx.set_global(fonts);
+    let look = Look {
+        font_size: 14.,
+        ..Default::default()
     };
-    let config = config.ok_or_else(|| format!("theme “{name}” was not found in its file"))?;
-    Theme::global_mut(cx).apply_config(&Rc::new((*config).clone()));
-    set_metrics(cx, ui_font);
-    Ok(())
-}
-
-/// Prefixes every theme name in a theme file with `<ext_id>/`.
-pub fn namespace_themes(json: &str, ext_id: &str) -> Result<String, String> {
-    let mut v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    if let Some(themes) = v.get_mut("themes").and_then(|t| t.as_array_mut()) {
-        for t in themes {
-            if let Some(n) = t.get("name").and_then(|n| n.as_str()).map(str::to_owned) {
-                t["name"] = serde_json::Value::String(format!("{ext_id}/{n}"));
-            }
-        }
+    if let Err(e) = apply(cx, &look) {
+        eprintln!("could not load the app theme, using the default: {e}");
     }
-    serde_json::to_string(&v).map_err(|e| e.to_string())
 }
 
-/// Sizes and shapes belong to the app, not to a theme.
-fn set_metrics(cx: &mut App, ui_font: f32) {
-    let theme = Theme::global_mut(cx);
-    theme.font_size = px(ui_font);
-    theme.mono_font_size = px(13.);
-    theme.radius = px(8.);
-    theme.radius_lg = px(12.);
-    theme.shadow = false;
+/// Applies a look. Returns the theme with the user's colors in it, to show what they are.
+pub fn apply(cx: &mut App, look: &Look) -> Result<Value, String> {
+    let base = match &look.extension {
+        Some((json, name)) => from_extension(json, name)?,
+        None => built_in(),
+    };
+    let theme = colors::apply(&base, &look.colors);
+    let mut drawn = theme.clone();
+    if look.picture {
+        colors::see_through(&mut drawn);
+    }
+    let config: ThemeConfig =
+        serde_json::from_value(drawn).map_err(|e| format!("could not load the theme: {e}"))?;
+    cx.set_global(TermColors::of(&theme, look.picture));
+
+    let installed = |name: &str| {
+        let name = name.trim();
+        let all = (!name.is_empty()).then(|| cx.text_system().all_font_names());
+        all.and_then(|all| all.into_iter().find(|f| f.eq_ignore_ascii_case(name)))
+            .map(SharedString::from)
+    };
+    let (ui, code) = (installed(&look.ui_font), installed(&look.code_font));
+    let fonts = cx.try_global::<DefaultFonts>();
+    let ui = ui.or_else(|| fonts.map(|f| f.ui.clone()));
+    let code = code.or_else(|| fonts.map(|f| f.code.clone()));
+
+    let theme_now = Theme::global_mut(cx);
+    theme_now.apply_config(&Rc::new(config));
+    // Sizes, shapes and fonts belong to the app, not to a theme.
+    if let Some(f) = ui {
+        theme_now.font_family = f;
+    }
+    if let Some(f) = code {
+        theme_now.mono_font_family = f;
+    }
+    theme_now.font_size = px(look.font_size);
+    theme_now.mono_font_size = px(13.);
+    theme_now.radius = px(8.);
+    theme_now.radius_lg = px(12.);
+    theme_now.shadow = false;
+    Ok(theme)
 }
 
 #[cfg(test)]
@@ -95,32 +126,22 @@ mod tests {
     use super::*;
 
     #[core::prelude::v1::test]
-    fn light_and_dark_define_the_same_things() {
-        let v: serde_json::Value = serde_json::from_str(THEME_JSON).unwrap();
-        let themes = v["themes"].as_array().unwrap();
-        let find = |name: &str| themes.iter().find(|t| t["name"] == name).unwrap();
-        let (dark, light) = (find(THEME_NAME), find(LIGHT_THEME_NAME));
-        assert_eq!(dark["mode"], "dark");
-        assert_eq!(light["mode"], "light");
-        let keys = |t: &serde_json::Value, part: &str| -> Vec<String> {
-            t[part].as_object().unwrap().keys().cloned().collect()
-        };
-        assert_eq!(keys(dark, "colors"), keys(light, "colors"));
-        assert_eq!(
-            keys(&dark["highlight"], "syntax"),
-            keys(&light["highlight"], "syntax")
-        );
+    fn the_built_in_theme_loads_and_there_is_only_one() {
+        let v: Value = serde_json::from_str(THEME_JSON).unwrap();
+        assert_eq!(v["themes"].as_array().unwrap().len(), 1);
+        assert_eq!(built_in()["name"], "Sennit Dark");
+        assert!(serde_json::from_value::<ThemeConfig>(built_in()).is_ok());
     }
 
     #[core::prelude::v1::test]
-    fn theme_names_get_the_extension_prefix() {
-        let out = namespace_themes(
-            r#"{"themes":[{"name":"Ocean","mode":"dark","colors":{}}]}"#,
-            "acme.ocean",
-        )
-        .unwrap();
-        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(v["themes"][0]["name"], "acme.ocean/Ocean");
-        assert!(namespace_themes("nope", "a.b").is_err());
+    fn an_extension_theme_keeps_its_colors_and_gets_a_terminal() {
+        let json = r##"{"themes":[{"name":"A","colors":{}},{"name":"B","mode":"dark",
+            "colors":{"background":"#010101"},"terminal":{"red":"#ff0000"}}]}"##;
+        let t = from_extension(json, "B").unwrap();
+        assert_eq!(t["colors"]["background"], "#010101");
+        assert_eq!(t["terminal"]["red"], "#ff0000");
+        assert_eq!(t["terminal"]["green"], built_in()["terminal"]["green"]);
+        assert!(from_extension(json, "C").is_err());
+        assert!(from_extension("nope", "A").is_err());
     }
 }

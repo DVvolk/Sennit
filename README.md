@@ -123,6 +123,9 @@ history** across all of them, switching explicitly whenever you like.
 - **Remote work over SSH**: browse and edit files on a server, search it, open a terminal in
   it, and let the AI work on remote folders (via `sshfs`). Uses your system `ssh`, keys and
   `~/.ssh/config`; the app never sees passwords or keys.
+- **Your own look**: Settings > Appearance lets you pick every color yourself (window, side bar, code,
+  terminal...), put a picture behind the whole window, and choose the fonts. Changes show at once, each
+  color has a reset arrow, and "Reset all colors and the background" in the command palette brings the default back.
 - **Extensions**: themes, snippets, code completion and commands, written by anyone as a
   folder (optionally with sandboxed WebAssembly code), checked before installing and limited to
   the permissions you approve. See [docs/EXTENSIONS.md](docs/EXTENSIONS.md).

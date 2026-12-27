@@ -1,5 +1,6 @@
 //! The terminal pane: drawing the screen, keyboard, mouse, scrolling, copy and paste.
 use super::Workbench;
+use crate::colors::TermColors;
 use crate::terminal_keys::{keystroke_bytes, mouse_bytes, MouseEvent};
 use gpui_kit::component::button::*;
 use gpui_kit::component::input::Input;
@@ -8,16 +9,6 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::path::Path;
 use terminal::{Color, MouseMode, Snapshot, SpawnOptions, Style, Terminal};
-
-// Colors that match the app theme (0xRRGGBB).
-const DEFAULT_FG: u32 = 0xd4d8e2;
-const DEFAULT_BG: u32 = 0x0e1014;
-const SELECTION_BG: u32 = 0x2f3a6b;
-const CURSOR: u32 = 0x7b8cff;
-const ANSI: [u32; 16] = [
-    0x1b1e27, 0xf0707a, 0x62d394, 0xe8b86a, 0x7c9cff, 0xc792ea, 0x63d3c2, 0xc8cdd8, // normal
-    0x5d667a, 0xff8f98, 0x85e5ae, 0xf5ce8a, 0x9db4ff, 0xdcb0ff, 0x86e6d8, 0xeef0f5, // bright
-];
 
 /// A selection in visible-screen cells (row, column).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -144,9 +135,9 @@ struct Span {
     underline: bool,
 }
 
-fn indexed_color(i: u8) -> u32 {
+fn indexed_color(i: u8, colors: &TermColors) -> u32 {
     match i {
-        0..=15 => ANSI[i as usize],
+        0..=15 => colors.ansi[i as usize],
         16..=231 => {
             let n = i - 16;
             let lvl = |v: u8| -> u32 { [0u32, 95, 135, 175, 215, 255][v as usize] };
@@ -159,42 +150,46 @@ fn indexed_color(i: u8) -> u32 {
     }
 }
 
-fn color_value(c: Color, default: u32) -> u32 {
+fn color_value(c: Color, default: u32, colors: &TermColors) -> u32 {
     match c {
         Color::Default => default,
-        Color::Indexed(i) => indexed_color(i),
+        Color::Indexed(i) => indexed_color(i, colors),
         Color::Rgb(r, g, b) => (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b),
     }
 }
 
 /// Dims a color toward the background (for the "faint" attribute).
-fn dim(c: u32) -> u32 {
+fn dim(c: u32, back: u32) -> u32 {
     let mix = |fg: u32, bg: u32| (fg * 6 + bg * 4) / 10;
-    let ch = |shift: u32| mix((c >> shift) & 0xff, (DEFAULT_BG >> shift) & 0xff) << shift;
+    let ch = |shift: u32| mix((c >> shift) & 0xff, (back >> shift) & 0xff) << shift;
     ch(16) | ch(8) | ch(0)
 }
 
-fn resolve(style: &Style, selected: bool) -> (u32, Option<u32>) {
-    let mut fg = color_value(style.fg, DEFAULT_FG);
+fn resolve(style: &Style, selected: bool, colors: &TermColors) -> (u32, Option<u32>) {
+    let mut fg = color_value(style.fg, colors.fg, colors);
     let mut bg = match style.bg {
         Color::Default => None,
-        other => Some(color_value(other, DEFAULT_BG)),
+        other => Some(color_value(other, colors.bg, colors)),
     };
     if style.inverse {
-        let new_fg = bg.unwrap_or(DEFAULT_BG);
+        let new_fg = bg.unwrap_or(colors.bg);
         bg = Some(fg);
         fg = new_fg;
     }
     if style.dim {
-        fg = dim(fg);
+        fg = dim(fg, colors.bg);
     }
     if selected {
-        bg = Some(SELECTION_BG);
+        bg = Some(colors.selection);
     }
     (fg, bg)
 }
 
-fn build_rows(snap: &Snapshot, selection: Option<Selection>) -> Vec<Vec<Span>> {
+fn build_rows(
+    snap: &Snapshot,
+    selection: Option<Selection>,
+    colors: &TermColors,
+) -> Vec<Vec<Span>> {
     snap.rows
         .iter()
         .enumerate()
@@ -206,7 +201,7 @@ fn build_rows(snap: &Snapshot, selection: Option<Selection>) -> Vec<Vec<Span>> {
                     continue;
                 }
                 let selected = selection.is_some_and(|s| s.contains(r as u16, c as u16));
-                let (fg, bg) = resolve(&cell.style, selected);
+                let (fg, bg) = resolve(&cell.style, selected, colors);
                 let text = if cell.text.is_empty() {
                     " "
                 } else {
@@ -809,6 +804,7 @@ impl Workbench {
         let cell_h = f32::from((font_size * 1.45).round());
 
         let look = Look {
+            colors: TermColors::current(cx),
             cell_w,
             cell_h,
             font_size,
@@ -1027,6 +1023,7 @@ impl Workbench {
                     .children(layers),
             )
         });
+        let term_colors = TermColors::current(cx);
         let active_left = split_id.is_none() || !self.term_split_left;
         let area: AnyElement = match split_body {
             None => body.into_any_element(),
@@ -1052,7 +1049,11 @@ impl Workbench {
             div().size_full().flex().flex_col(),
             crate::layout::Panel::Terminal,
         )
-        .bg(hsla_of(DEFAULT_BG))
+        .bg(hsla_of(term_colors.bg).opacity(if term_colors.see_through {
+            crate::colors::GLASS
+        } else {
+            1.
+        }))
         .border_color(theme.border)
         .child({
             let mut strip = div()
@@ -1375,6 +1376,7 @@ struct Look {
     font_size: Pixels,
     family: SharedString,
     cursor_style: String,
+    colors: TermColors,
 }
 
 /// Reports a pane's grid area while painting, so its size follows the layout.
@@ -1395,7 +1397,7 @@ fn pane_layers(p: &TerminalPane, look: &Look, focused: bool, theme: &Theme) -> V
     let (cell_w, cell_h) = (look.cell_w, look.cell_h);
     let snap = p.term.snapshot();
     let exited = p.term.exited();
-    let rows = build_rows(&snap, p.selection);
+    let rows = build_rows(&snap, p.selection, &look.colors);
     let scrolled = snap.scrolled;
     let cursor = snap.cursor_visible.then_some(snap.cursor);
 
@@ -1446,8 +1448,10 @@ fn pane_layers(p: &TerminalPane, look: &Look, focused: bool, theme: &Theme) -> V
                 .top(px(r as f32 * cell_h + dy))
                 .w(px(w))
                 .h(px(h))
-                .when(focused, |d| d.bg(hsla_of(CURSOR)).opacity(0.75))
-                .when(!focused, |d| d.border_1().border_color(hsla_of(CURSOR)))
+                .when(focused, |d| d.bg(hsla_of(look.colors.cursor)).opacity(0.75))
+                .when(!focused, |d| {
+                    d.border_1().border_color(hsla_of(look.colors.cursor))
+                })
                 .into_any_element(),
         );
     }
@@ -1548,39 +1552,46 @@ mod tests {
         }
     }
 
+    fn look() -> TermColors {
+        TermColors::default()
+    }
+
     #[core::prelude::v1::test]
     fn palette_colors() {
-        assert_eq!(indexed_color(1), 0xf0707a);
-        assert_eq!(indexed_color(16), 0x000000);
-        assert_eq!(indexed_color(21), 0x0000ff);
-        assert_eq!(indexed_color(196), 0xff0000);
-        assert_eq!(indexed_color(231), 0xffffff);
-        assert_eq!(indexed_color(232), 0x080808);
-        assert_eq!(indexed_color(255), 0xeeeeee);
+        assert_eq!(indexed_color(1, &look()), 0xf0707a);
+        assert_eq!(indexed_color(16, &look()), 0x000000);
+        assert_eq!(indexed_color(21, &look()), 0x0000ff);
+        assert_eq!(indexed_color(196, &look()), 0xff0000);
+        assert_eq!(indexed_color(231, &look()), 0xffffff);
+        assert_eq!(indexed_color(232, &look()), 0x080808);
+        assert_eq!(indexed_color(255, &look()), 0xeeeeee);
     }
 
     #[core::prelude::v1::test]
     fn inverse_selection_and_dim() {
         let plain = Style::default();
-        assert_eq!(resolve(&plain, false), (DEFAULT_FG, None));
-        assert_eq!(resolve(&plain, true), (DEFAULT_FG, Some(SELECTION_BG)));
+        assert_eq!(resolve(&plain, false, &look()), (look().fg, None));
+        assert_eq!(
+            resolve(&plain, true, &look()),
+            (look().fg, Some(look().selection))
+        );
         let inv = Style {
             inverse: true,
             ..Style::default()
         };
-        assert_eq!(resolve(&inv, false), (DEFAULT_BG, Some(DEFAULT_FG)));
+        assert_eq!(resolve(&inv, false, &look()), (look().bg, Some(look().fg)));
         let red_bg = Style {
             bg: Color::Indexed(1),
             fg: Color::Rgb(1, 2, 3),
             inverse: true,
             ..Style::default()
         };
-        assert_eq!(resolve(&red_bg, false), (0xf0707a, Some(0x010203)));
+        assert_eq!(resolve(&red_bg, false, &look()), (0xf0707a, Some(0x010203)));
         let faint = Style {
             dim: true,
             ..Style::default()
         };
-        assert_ne!(resolve(&faint, false).0, DEFAULT_FG);
+        assert_ne!(resolve(&faint, false, &look()).0, look().fg);
     }
 
     #[core::prelude::v1::test]
@@ -1601,7 +1612,7 @@ mod tests {
             wide,
             cont,
         ]];
-        let spans = build_rows(&snap(rows), None).remove(0);
+        let spans = build_rows(&snap(rows), None, &look()).remove(0);
         assert_eq!(spans.len(), 3);
         assert_eq!((spans[0].text.as_str(), spans[0].cells), ("ab", 2));
         assert_eq!((spans[1].text.as_str(), spans[1].fg), ("c", 0xf0707a));
@@ -1620,11 +1631,11 @@ mod tests {
             anchor: (1, 1),
             head: (0, 2),
         };
-        let rows = build_rows(&snap(vec![row(), row()]), Some(sel));
+        let rows = build_rows(&snap(vec![row(), row()]), Some(sel), &look());
         // Row 0: col 2 selected; row 1: cols 0..=1 selected.
         assert_eq!(rows[0].iter().map(|s| s.cells).collect::<Vec<_>>(), [2, 1]);
-        assert_eq!(rows[0][1].bg, Some(SELECTION_BG));
-        assert_eq!(rows[1][0].bg, Some(SELECTION_BG));
+        assert_eq!(rows[0][1].bg, Some(look().selection));
+        assert_eq!(rows[1][0].bg, Some(look().selection));
         assert_eq!(rows[1][0].cells, 2);
         assert_eq!(rows[1][1].bg, None);
     }

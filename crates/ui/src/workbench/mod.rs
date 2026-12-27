@@ -37,7 +37,9 @@ pub(crate) use editor_cmds::{
 mod lsp_glue;
 mod side_pane;
 pub(crate) use lsp_glue::{FindReferences, QuickFix, RenameSymbol, ShowProblems};
+mod appearance;
 mod signature;
+pub(crate) use appearance::ResetAppearance;
 pub(crate) use side_pane::SidePane;
 pub(crate) use signature::ParameterHints;
 mod editor_view;
@@ -643,6 +645,8 @@ pub struct Workbench {
     pub(crate) ext_picker_filter: Entity<InputState>,
     /// The chosen color theme: `<extension id>::<theme name>`, empty for the default.
     pub(crate) theme_choice: String,
+    /// The user's own colors and background picture.
+    pub(crate) appearance: appearance::Appearance,
     // remote workspace (None = local)
     pub(crate) remote: Option<std::sync::Arc<remote::Session>>,
     /// A remote file whose save hit a conflict; the next save overwrites.
@@ -804,6 +808,7 @@ impl Workbench {
             cx.new(|cx| InputState::new(window, cx).placeholder("Run an extension command…"));
         let ext_picker_filter_sub = ext_picker_filter.clone();
         let theme_choice = db.get_setting("theme").ok().flatten().unwrap_or_default();
+        let appearance = appearance::Appearance::load(&db);
         let settings_filter =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search settings…"));
         let settings_filter_sub = settings_filter.clone();
@@ -1150,6 +1155,7 @@ impl Workbench {
             ext_picker: false,
             ext_picker_filter,
             theme_choice,
+            appearance,
             tool_input,
             settings_filter,
             settings_tab: 0,
@@ -1378,6 +1384,7 @@ impl Workbench {
             );
         }
         this.apply_settings(window, cx);
+        this.load_background_picture(cx);
         this.reload_extensions(window, cx);
         if this.settings.bool("check_updates") {
             this.check_for_updates(false, window, cx);
@@ -1403,7 +1410,7 @@ impl Workbench {
         #[cfg(debug_assertions)] // developer aid: compiled out of release builds
         if let Ok(t) = std::env::var("SENNIT_THEME") {
             this.theme_choice = t;
-            this.apply_theme_choice(cx);
+            this.refresh_look(cx);
         }
         let local = folder.is_some() || with_files;
         if let Some(dir) = folder.or(workspace) {
@@ -1551,7 +1558,7 @@ impl Render for Workbench {
         let main_pane = div().flex_1().min_w_0().h_full().child(main);
         let root = div().id("workbench").key_context("Workbench");
         let root = editor_cmds::register(root, cx);
-        signature::register(lsp_glue::register(root, cx), cx)
+        appearance::register(signature::register(lsp_glue::register(root, cx), cx), cx)
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save_active(window, cx)))
             .on_action(cx.listener(|this, _: &OpenFolder, window, cx| this.pick_folder(window, cx)))
             .on_action(cx.listener(|this, _: &OpenFile, window, cx| this.pick_files(window, cx)))
@@ -1696,6 +1703,7 @@ impl Render for Workbench {
             .flex_col()
             .bg(theme.background)
             .text_color(theme.foreground)
+            .children(self.view_background_picture())
             .child(self.fallback.element())
             .child(self.view_titlebar(window, cx))
             .child(div().flex_1().min_h_0().flex().child(rail).child(main_pane))
