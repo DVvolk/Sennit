@@ -194,6 +194,9 @@ impl Workbench {
     ) {
         let draft = self.take_draft(to);
         self.current = to;
+        if let Some(id) = to {
+            self.restore_changes(id);
+        }
         self.update_chat_home();
         // A new chat starts on the account in use, unless one was picked for it before.
         if let Some(a) = account.or(draft.account) {

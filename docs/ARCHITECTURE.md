@@ -203,6 +203,11 @@ account wait in `parked`. The account picked for a chat is stored in `chats.acco
 open tabs in the session. Closing a tab does not stop its reply. If two chats changed the same
 file, reverting it takes out only that chat's parts instead of restoring the whole file.
 
+The changed files of a chat's latest reply (`workbench/kept_changes.rs`) are stored one by one as they come in (table
+`changed_files`), read when the chat is first shown, and dropped when its next reply starts. The file's earlier content is not
+stored: it may have been edited since, so after a restart a revert always goes by parts, and fails if one cannot be found. A new
+file is removed only if nothing else is in it. Proof marks are not stored.
+
 What was written but not sent (`workbench/drafts.rs`: text, attachments, queued messages, the message being edited) is stored with
 its chat (table `drafts`, written on the 2 s tick when it changed) and read when the chat is first shown, so it does not depend on
 tabs or on the setting that reopens folders. A new chat has no id yet: its draft is stored per project (setting `draft:<key>`). On

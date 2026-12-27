@@ -719,7 +719,7 @@ impl Workbench {
             images,
         };
         if !self.proofs.turn_starts(chat_id) {
-            self.changes.remove(&chat_id);
+            self.drop_changes(chat_id);
         }
         let session_id = req.resume.clone();
         let setup = self.run_setup(chat_id, &account);
@@ -1382,8 +1382,10 @@ impl Workbench {
                 hunks: change.hunks.into_iter().map(|h| (h, false)).collect(),
                 show_diff: None,
                 reverted: false,
+                restored: false,
             }),
         }
+        self.keep_change(chat_id, &path);
         self.refresh_after_disk_change(&path, window, cx);
     }
 
@@ -1448,6 +1450,7 @@ impl Workbench {
                     {
                         h.1 = true;
                     }
+                    this.keep_change(chat_id, &path);
                     this.proof_outdated(chat_id);
                     this.editor_notice.clear();
                     this.refresh_after_disk_change(&path, window, cx);
@@ -1481,35 +1484,41 @@ impl Workbench {
             cx.notify();
             return;
         }
-        if row.original.is_none() && !row.created {
-            self.editor_notice = format!(
-                "The agent's CLI did not report what “{}” held before, so it cannot be put back as a whole. Undo its parts one by one instead.",
-                super::files::file_name(&row.path)
-            );
+        // Putting the whole file back would also undo what another chat did to it since:
+        // take out only this chat's parts then. The same after a restart.
+        let by_parts = row.restored || changed_elsewhere(&self.changes, chat_id, &row.path);
+        let missing = if by_parts {
+            row.hunks.is_empty()
+        } else {
+            row.original.is_none() && !row.created
+        };
+        if missing {
+            let name = super::files::file_name(&row.path);
+            self.editor_notice = if row.hunks.is_empty() {
+                format!("The agent's CLI did not report enough about “{name}” to put it back. Source Control may still have the earlier version.")
+            } else {
+                format!("The agent's CLI did not report what “{name}” held before, so it cannot be put back as a whole. Undo its parts one by one instead.")
+            };
             cx.notify();
             return;
         }
         let (path, original) = (row.path.clone(), row.original.clone());
-        // Putting the whole file back would also undo what another chat did to it since:
-        // take out only this chat's parts then.
-        let parts: Vec<agents::Hunk> = if changed_elsewhere(&self.changes, chat_id, &path) {
+        let parts: Option<Vec<agents::Hunk>> = if by_parts {
             let kept = row.hunks.iter().filter(|(_, done)| !done);
-            kept.map(|(h, _)| h.clone()).collect()
+            Some(kept.map(|(h, _)| h.clone()).collect())
         } else {
-            Vec::new()
+            None
         };
+        let created = row.created;
         let remote = self.remote.clone();
         cx.spawn_in(window, async move |this, cx| {
             let p = path.clone();
             let res = bridge::run(async move {
-                let original = if parts.is_empty() {
-                    original
+                let original = if let Some(parts) = parts {
+                    let (text, _) = super::files::read_text(remote.clone(), &p).await?;
+                    super::kept_changes::without_parts(&text, &parts, created)?
                 } else {
-                    let (mut text, _) = super::files::read_text(remote.clone(), &p).await?;
-                    for h in parts.iter().rev() {
-                        text = h.revert_in(&text).map_err(str::to_owned)?;
-                    }
-                    Some(text)
+                    original
                 };
                 if let Some(r) = remote {
                     let ps = p.to_string_lossy().into_owned();
@@ -1542,6 +1551,7 @@ impl Workbench {
                         c.reverted = true;
                         c.show_diff = Some(false);
                     }
+                    this.keep_change(chat_id, &path);
                     this.proof_outdated(chat_id);
                     this.editor_notice.clear();
                     this.refresh_after_disk_change(&path, window, cx);
@@ -2121,6 +2131,7 @@ mod tests {
             hunks: vec![],
             show_diff: None,
             reverted,
+            restored: false,
         };
         let mut changes = std::collections::HashMap::new();
         changes.insert(1, vec![row("/a", false), row("/b", false)]);

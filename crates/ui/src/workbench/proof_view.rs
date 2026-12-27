@@ -794,6 +794,7 @@ mod tests {
                 .collect(),
             show_diff: None,
             reverted: false,
+            restored: false,
         }
     }
 

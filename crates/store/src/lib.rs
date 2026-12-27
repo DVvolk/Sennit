@@ -244,6 +244,12 @@ impl Db {
             CREATE TABLE IF NOT EXISTS drafts (
                 chat_id INTEGER PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
                 content TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS changed_files (
+                chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+                path TEXT NOT NULL,
+                content TEXT NOT NULL,
+                PRIMARY KEY (chat_id, path)
             );",
         )?;
         let db = Self { conn };
@@ -736,6 +742,35 @@ impl Db {
                 .conn
                 .execute("DELETE FROM drafts WHERE chat_id = ?1", params![chat_id])?,
         };
+        Ok(())
+    }
+
+    /// The files changed in a chat's latest reply, in the order they were first stored: path
+    /// and what `set_changed_file` was given.
+    pub fn changed_files(&self, chat_id: i64) -> Result<Vec<(String, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path, content FROM changed_files WHERE chat_id = ?1 ORDER BY rowid")?;
+        let rows = stmt.query_map(params![chat_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Stores what changed in one file, replacing what was stored for it before.
+    pub fn set_changed_file(&self, chat_id: i64, path: &str, content: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO changed_files (chat_id, path, content) VALUES (?1, ?2, ?3)
+             ON CONFLICT(chat_id, path) DO UPDATE SET content = excluded.content",
+            params![chat_id, path, content],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets a chat's changed files, when its next reply starts.
+    pub fn clear_changed_files(&self, chat_id: i64) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM changed_files WHERE chat_id = ?1",
+            params![chat_id],
+        )?;
         Ok(())
     }
 
@@ -1323,6 +1358,28 @@ mod tests {
         assert_eq!(db.draft(b.id).unwrap(), None);
         db.delete_chat(a.id).unwrap();
         assert_eq!(db.draft(a.id).unwrap(), None);
+    }
+
+    #[test]
+    fn changed_files_keep_their_order_and_go_with_their_chat() {
+        let db = Db::open_in_memory().unwrap();
+        let (a, b) = (db.create_chat("a").unwrap(), db.create_chat("b").unwrap());
+        for (chat, path, text) in [
+            (&a, "/z", "1"),
+            (&a, "/b", "2"),
+            (&b, "/z", "3"),
+            (&a, "/z", "4"),
+        ] {
+            db.set_changed_file(chat.id, path, text).unwrap();
+        }
+        let file = |p: &str, c: &str| (p.to_owned(), c.to_owned());
+        let stored = db.changed_files(a.id).unwrap();
+        assert_eq!(stored, [file("/z", "4"), file("/b", "2")]);
+        db.clear_changed_files(a.id).unwrap();
+        assert!(db.changed_files(a.id).unwrap().is_empty());
+        assert_eq!(db.changed_files(b.id).unwrap().len(), 1);
+        db.delete_chat(b.id).unwrap();
+        assert!(db.changed_files(b.id).unwrap().is_empty());
     }
 
     #[test]

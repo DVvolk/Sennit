@@ -51,6 +51,7 @@ mod gutter;
 mod hosts;
 mod idle;
 mod image_tab;
+mod kept_changes;
 mod keys_view;
 mod launch_chat;
 mod mcp_view;
@@ -241,6 +242,8 @@ pub struct ChangeRow {
     /// Whether the user unfolded or folded its diff; `None` leaves it to the panel.
     pub show_diff: Option<bool>,
     pub reverted: bool,
+    /// Read back after a restart: the file may have changed since in ways nobody tracked.
+    pub restored: bool,
 }
 
 /// Editor options that come from the settings (see `Workbench::configure_editor`).
