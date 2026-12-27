@@ -4,7 +4,7 @@ use super::{Screen, Workbench};
 use crate::bridge;
 use crate::ext_completions::ExtCompletions;
 use crate::ext_info::ExtSource;
-use crate::widgets::{self, chip};
+use crate::widgets;
 use extensions::{CallContext, Installed, Integrity, Permission, Report, Risk, Runtime, Snippet};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
@@ -1091,45 +1091,6 @@ impl Workbench {
             .flex_col()
             .items_center()
             .child(page)
-    }
-
-    /// The theme chooser for the settings page.
-    pub(crate) fn theme_card(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let mut row = div().flex().flex_wrap().gap_1p5().child(chip(
-            "theme-default",
-            "Default",
-            self.theme_choice.is_empty(),
-            &theme,
-            cx.listener(|this, _, _w, cx| this.choose_theme(String::new(), cx)),
-        ));
-        for (i, t) in self.ext.themes.iter().enumerate() {
-            let key = format!("{}::{}", t.ext_id, t.name);
-            row = row.child(chip(
-                ("theme-ext", i),
-                format!("{} · {}", t.name, t.ext_name),
-                self.theme_choice == key,
-                &theme,
-                cx.listener(move |this, _, _w, cx| this.choose_theme(key.clone(), cx)),
-            ));
-        }
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child("Theme"),
-            )
-            .child(
-                div().text_xs().text_color(theme.muted_foreground).child(
-                    "Where your own colors below start from. More themes come from extensions.",
-                ),
-            )
-            .child(row)
-            .into_any_element()
     }
 }
 

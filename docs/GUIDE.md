@@ -164,10 +164,11 @@ never sees passwords or keys.
 
 ### Your own look
 
-Settings > Appearance lets you pick every color yourself (window, side bar, code,
-terminal...), put a picture behind the whole window (GIF and animated WebP files move, unless you switch
+Settings > Appearance has ten themes to choose from: Sennit Dark, Midnight, Graphite, Black, Forest, Ember and Plum,
+and the light ones Light, Sand and Mist. Each colors the whole app, code and terminal included. You can also pick every color yourself (window, side bar, code,
+terminal...; your own colors stay on top of the theme), put a picture behind the whole window (GIF and animated WebP files move, unless you switch
 "Play animation" off), and choose the fonts. Changes show at once, each
-color has a reset arrow, and "Reset all colors and the background" in the command palette brings the default back.
+color has a reset arrow, and "Reset all colors and the background" in the command palette brings the default theme back.
 
 ### Extensions
 

@@ -159,7 +159,7 @@ from: any path with a `.git`, `.hg`, `.svn`, `.husky`, `.githooks`, `.claude`, `
 
 **Themes** use the app's own theme format. Copy `crates/ui/assets/theme.json` as a starting
 point: `{ "name", "themes": [ { "name", "mode": "dark"|"light", "colors": {...}, "highlight": {...}, "terminal": {...} } ] }`.
-Terminal colors you leave out come from the built-in theme, and colors the user picked in Settings > Appearance win over yours.
+Terminal colors you leave out come from the default theme, and colors the user picked in Settings > Appearance win over yours.
 Colors are `#rgb`, `#rrggbb`, `#rrggbbaa`, `white`/`black`/`transparent`, or palette names like
 `neutral-950` (optionally `/opacity`). Sizes and shapes belong to the app, not to themes.
 

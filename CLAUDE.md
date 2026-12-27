@@ -78,7 +78,7 @@ Nearly every module starts with a `//!` line saying what it is for: `git grep -n
 | Something a CLI reports | Variant in `agents/src/event.rs`, parsing in that provider's module with a fixture, handling in `on_agent_event` in `ui/src/workbench/chat.rs` |
 | Model and effort lists | `agents/src/models.rs` (written by hand from the vendors' pages; goes stale) |
 | A provider's CLI | Its module in `agents/src/`, routed in `ui/src/provider.rs` |
-| Default colors | `ui/assets/theme.json`; what the user can pick by name: `ENTRIES` in `ui/src/colors.rs` |
+| Default colors | `ui/assets/theme.json`; the other themes: `ui/assets/themes.json`; what the user can pick by name: `ENTRIES` in `ui/src/colors.rs` |
 | Shared small widgets | `ui/src/widgets.rs` |
 | Something new in the chat log | `workbench/chat_log.rs`: it is a cached view, so also add it to the fingerprint or it will not redraw |
 | How a part works | The matching section of `docs/ARCHITECTURE.md` |
@@ -119,7 +119,7 @@ After an update the app shows a small "What's new" pop-up once (`ui/src/whats_ne
 - Keep dependencies minimal: check first whether the tree already has a crate that does it, and give the reason for a new one in the commit message and `docs/DEPENDENCIES.md`. Watch binary size and compile time.
 - Public items in `store` and `agents` get doc comments. Do not add comments that restate the code.
 - Must build on Linux, Windows and macOS (CI does all three): anything specific to one system sits behind `cfg`, with an alternative or a clear "unavailable" elsewhere. No hardcoded `/tmp`, `$HOME` or `/bin/sh`.
-- UI: consistent spacing scale, one built-in theme (dark). The user can change every color, so take colors from the theme and never hardcode them; there is no built-in light theme.
+- UI: consistent spacing scale, ten built-in themes, dark (the default) and light. The user can change every color, so take colors from the theme and never hardcode them. A new color in `theme.json` also needs a value in `ui/src/themes.rs` (a test says so).
 
 ## Testing
 

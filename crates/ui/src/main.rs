@@ -34,6 +34,7 @@ mod term_split;
 mod terminal_command;
 mod terminal_keys;
 mod theme;
+mod themes;
 mod untitled;
 mod update;
 mod usage;

@@ -1,8 +1,9 @@
-//! Settings > Appearance: the user's own colors and background picture.
+//! Settings > Appearance: the theme, the user's own colors and background picture.
 use super::Workbench;
 use crate::colors::{self, Colors, Entry, ENTRIES, GROUPS};
 use crate::moving_picture::{self, Moving};
 use crate::theme::Look;
+use crate::themes::{self, Preset};
 use crate::widgets;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
@@ -122,6 +123,7 @@ impl Workbench {
             .find(|t| format!("{}::{}", t.ext_id, t.name) == *chosen)
             .map(|t| (t.json.to_string(), t.name.to_string()));
         Look {
+            preset: chosen.clone(),
             extension,
             colors: self.appearance.colors.clone(),
             font_size: self.settings.int("ui_font_size") as f32,
@@ -348,6 +350,183 @@ impl Workbench {
         self.appearance.save = Some(Task::ready(()));
         self.save_colors();
         self.refresh_look(cx);
+    }
+
+    /// The theme chooser.
+    pub(crate) fn theme_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let known = themes::chosen(&self.theme_choice).is_some()
+            || self
+                .appearance
+                .applied
+                .as_ref()
+                .is_some_and(|l| l.extension.is_some());
+        let mut tiles = div().flex().flex_wrap().gap_3().child(self.theme_tile(
+            "theme-default".into(),
+            "Sennit Dark",
+            String::new(),
+            !known,
+            themes::default_color,
+            cx,
+        ));
+        for p in themes::all() {
+            let choice = p.choice();
+            let selected = self.theme_choice == choice;
+            let id = format!("theme-{}", p.id);
+            let color = |id: &str| Preset::color(p, id);
+            tiles = tiles.child(self.theme_tile(id.into(), &p.name, choice, selected, color, cx));
+        }
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div().child(heading("Theme")).child(quiet(
+                    "Colors the whole app: windows, code and terminal. You can still change every color below.",
+                    &theme,
+                )),
+            )
+            .child(tiles);
+        if !self.ext.themes.is_empty() {
+            let mut row = div().flex().flex_wrap().gap_1p5();
+            for (i, t) in self.ext.themes.iter().enumerate() {
+                let key = format!("{}::{}", t.ext_id, t.name);
+                row = row.child(widgets::chip(
+                    ("theme-ext", i),
+                    format!("{} · {}", t.name, t.ext_name),
+                    self.theme_choice == key,
+                    &theme,
+                    cx.listener(move |this, _, _, cx| this.choose_theme(key.clone(), cx)),
+                ));
+            }
+            card = card.child(quiet("From extensions", &theme)).child(row);
+        }
+        let own = self.appearance.colors.len();
+        if own > 0 {
+            let note = match own {
+                1 => "You changed 1 color yourself. It stays on top of any theme.".to_string(),
+                n => format!("You changed {n} colors yourself. They stay on top of any theme."),
+            };
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_sm().child(note))
+                    .child(
+                        Button::new("theme-pure")
+                            .small()
+                            .label("Remove my colors")
+                            .on_click(cx.listener(|this, _, _, cx| this.reset_colors(cx))),
+                    ),
+            );
+        }
+        card.into_any_element()
+    }
+
+    /// A small drawing of the app in a theme's colors, with its name.
+    fn theme_tile(
+        &self,
+        id: SharedString,
+        name: &str,
+        choice: String,
+        selected: bool,
+        color: impl Fn(&str) -> Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let bar = |w: f32, c: Hsla| div().h(px(3.)).w(px(w)).rounded_full().bg(c);
+        let line = |parts: &[(f32, &str)]| {
+            let parts: Vec<_> = parts.iter().map(|(w, id)| bar(*w, color(id))).collect();
+            div().flex().gap(px(3.)).children(parts)
+        };
+        let side = div()
+            .w(px(34.))
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .p(px(6.))
+            .bg(color("sidebar"))
+            .border_r_1()
+            .border_color(color("border"))
+            .child(bar(20., color("text")))
+            .child(bar(14., color("muted")))
+            .child(bar(18., color("muted")))
+            .child(bar(12., color("accent")));
+        let code = div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .p(px(6.))
+            .bg(color("editor"))
+            .child(line(&[(14., "keyword"), (24., "function")]))
+            .child(line(&[(8., "code"), (16., "type"), (18., "string")]))
+            .child(line(&[(34., "comment")]))
+            .child(line(&[(12., "keyword"), (10., "number"), (14., "code")]));
+        let picture = div()
+            .w(px(128.))
+            .h(px(72.))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded_md()
+            .border_1()
+            .border_color(color("border"))
+            .child(
+                div()
+                    .h(px(10.))
+                    .flex()
+                    .items_center()
+                    .px(px(6.))
+                    .bg(color("bars"))
+                    .child(bar(16., color("muted"))),
+            )
+            .child(div().flex_1().min_h_0().flex().child(side).child(code))
+            .child(
+                div()
+                    .h(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(3.))
+                    .px(px(6.))
+                    .bg(color("terminal"))
+                    .border_t_1()
+                    .border_color(color("border"))
+                    .child(bar(8., color("success")))
+                    .child(bar(26., color("terminal_text"))),
+            );
+        div()
+            .id(id)
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_1()
+            .p_1()
+            .rounded_lg()
+            .border_2()
+            .cursor_pointer()
+            .border_color(if selected {
+                theme.primary
+            } else {
+                gpui_kit::transparent_black()
+            })
+            .hover(|d| d.bg(theme.list_hover))
+            .child(picture)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(if selected {
+                        theme.foreground
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .child(name.to_string()),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.choose_theme(choice.clone(), cx)))
+            .into_any_element()
     }
 
     fn color_row(&self, id: &str, title: String, cx: &mut Context<Self>) -> AnyElement {
@@ -594,6 +773,7 @@ fn quiet(text: &'static str, theme: &Theme) -> Div {
 pub(crate) fn register(root: Stateful<Div>, cx: &mut Context<Workbench>) -> Stateful<Div> {
     root.on_action(cx.listener(|this, _: &ResetAppearance, _, cx| {
         this.reset_colors(cx);
+        this.choose_theme(String::new(), cx);
         this.remove_background_picture(cx);
     }))
 }

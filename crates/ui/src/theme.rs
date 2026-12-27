@@ -1,4 +1,4 @@
-//! The app's look: a theme (the built-in one in `assets/theme.json`, or an extension's) with
+//! The app's look: a theme (the default in `assets/theme.json`, one of `themes.rs`, or an extension's) with
 //! the user's own colors worked in (`colors.rs`), plus fonts, sizes and shapes.
 use crate::colors::{self, Colors, TermColors};
 use gpui_kit::component::{Theme, ThemeConfig, ThemeMode};
@@ -12,6 +12,8 @@ const THEME_JSON: &str = include_str!("../assets/theme.json");
 /// Everything that decides how the app looks.
 #[derive(Clone, PartialEq, Default)]
 pub struct Look {
+    /// One of `themes::all`, as it is saved; empty or unknown is the app's own.
+    pub preset: String,
     /// An extension's theme file and the name of the theme in it.
     pub extension: Option<(String, String)>,
     pub colors: Colors,
@@ -82,7 +84,7 @@ pub fn install(cx: &mut App) {
 pub fn apply(cx: &mut App, look: &Look) -> Result<Value, String> {
     let base = match &look.extension {
         Some((json, name)) => from_extension(json, name)?,
-        None => built_in(),
+        None => crate::themes::chosen(&look.preset).map_or_else(built_in, |p| p.theme()),
     };
     let theme = colors::apply(&base, &look.colors);
     let mut drawn = theme.clone();

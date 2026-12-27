@@ -195,7 +195,7 @@ impl Workbench {
             ),
             item(
                 "Settings",
-                &["preferences", "options", "config"],
+                &["preferences", "options", "config", "theme", "colors"],
                 ShowSettings,
             ),
             item(

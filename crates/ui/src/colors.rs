@@ -290,6 +290,12 @@ pub static ENTRIES: &[Entry] = &[
     ),
 ];
 
+/// The keys that a named color sets.
+#[cfg(test)]
+pub fn entry_places() -> impl Iterator<Item = &'static str> {
+    ENTRIES.iter().flat_map(|e| e.places).map(|(key, _)| *key)
+}
+
 /// The parts of a theme that get see-through on top of a background picture.
 const PANELS: &[&str] = &[
     "h/editor.background",
