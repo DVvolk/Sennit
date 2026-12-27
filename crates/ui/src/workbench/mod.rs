@@ -40,6 +40,7 @@ pub(crate) use side_pane::SidePane;
 mod editor_view;
 mod ext_page;
 mod files;
+mod focus;
 mod fs_ops;
 mod gutter;
 mod hosts;
@@ -422,6 +423,7 @@ pub struct Workbench {
     pub(crate) parked: HashMap<Option<i64>, chat_tabs::ParkedChat>,
     /// The drafts as they are in the database, of the chats shown since the start.
     drafts_saved: HashMap<Option<i64>, drafts::Draft>,
+    fallback: focus::Fallback,
     /// Chats whose reply ended while another one was shown.
     pub(crate) unread: HashSet<i64>,
     /// The replies being written now, by chat.
@@ -1033,6 +1035,7 @@ impl Workbench {
             }],
             parked: HashMap::new(),
             drafts_saved: HashMap::new(),
+            fallback: focus::Fallback::new(window, cx),
             unread: HashSet::new(),
             runs: HashMap::new(),
             subs: HashMap::new(),
@@ -1505,6 +1508,7 @@ impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _t = crate::perf::timer("render (whole workbench)", 4);
         self.sync_chat_log(cx);
+        self.return_focus(window, cx);
         #[cfg(debug_assertions)]
         if std::env::var_os("SENNIT_PROFILE").is_some() {
             // Time from this render to the start of the next frame: layout, paint and present.
@@ -1686,6 +1690,7 @@ impl Render for Workbench {
             .flex_col()
             .bg(theme.background)
             .text_color(theme.foreground)
+            .child(self.fallback.element())
             .child(self.view_titlebar(window, cx))
             .child(div().flex_1().min_h_0().flex().child(rail).child(main_pane))
             .children(

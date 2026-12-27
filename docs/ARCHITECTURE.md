@@ -42,6 +42,9 @@ step). They are bound in the `Input && mode == editor` key context only. The sid
 (`workbench/side_pane.rs`) shows a second open tab or a live Markdown preview; one editor state is
 never drawn twice. Format document (`format.rs`) pipes the text through an installed formatter.
 
+### Keyboard focus
+gpui sends shortcuts and dispatched actions to the focused element and its parents, and to the window's outermost element when nothing has the focus. That one is above the workbench, so its handlers would not run. `workbench/focus.rs` therefore keeps an invisible element that takes the focus at startup and whenever the focused field goes off screen. It remembers those fields and gives the focus back when a screen or panel change shows one again (back from Settings, for example). Do not make the workbench itself focusable: every click on a button would then take the cursor out of the text field in use.
+
 ### Tabs, images and encodings
 
 Tabs are read by `files::load_for_tab`. Image files (by extension, format checked from the
