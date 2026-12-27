@@ -827,6 +827,7 @@ impl Workbench {
                 move |this, _, ev: &InputEvent, window, cx| {
                     if matches!(ev, InputEvent::Change) {
                         this.lsp_edited(id, window, cx);
+                        this.hint_while_typing(id, window, cx);
                         // A Markdown preview follows the text as it is typed.
                         if matches!(this.side_pane, Some(super::SidePane::Preview(_))) {
                             cx.notify();

@@ -98,6 +98,16 @@ impl Workbench {
                 FormatDocument,
             ),
             item(
+                "Quick fix…",
+                &["code action", "refactor", "language server"],
+                QuickFix,
+            ),
+            item(
+                "Show parameter hints",
+                &["signature help", "arguments"],
+                ParameterHints,
+            ),
+            item(
                 "Toggle line comment",
                 &["comment", "uncomment"],
                 ToggleComment,

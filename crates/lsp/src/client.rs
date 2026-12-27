@@ -5,15 +5,15 @@ use crate::transport::{read_message, write_message};
 use crate::twins;
 use crate::uri::{path_to_uri_string, uri_to_path};
 use lsp_types::{
-    CompletionResponse, Diagnostic, GotoDefinitionResponse, Hover, Location, LocationLink,
-    Position, WorkspaceEdit,
+    CodeAction, CodeActionOrCommand, CompletionResponse, Diagnostic, GotoDefinitionResponse, Hover,
+    Location, LocationLink, Position, Range, SignatureHelp, WorkspaceEdit,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, BufReader};
@@ -36,6 +36,9 @@ pub enum ServerEvent {
     },
     /// A message for the user (errors and warnings only).
     Message { error: bool, text: String },
+    /// A command the user picked wants this edit made. Answer with [`Server::answer_edit`]
+    /// once it is (or is not) done.
+    ApplyEdit { id: Value, edit: WorkspaceEdit },
     /// The server process ended; the text says why when known.
     Exited(String),
 }
@@ -80,6 +83,9 @@ pub struct Server {
     next_id: AtomicI64,
     docs: Mutex<HashMap<String, DocState>>,
     capabilities: Mutex<Value>,
+    /// Commands of the user running right now; edits the server asks for are only passed on
+    /// while there is one.
+    commands: Arc<AtomicUsize>,
     _child: Mutex<Option<Child>>,
 }
 
@@ -119,6 +125,7 @@ impl Server {
         let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Value>();
         let (ev_tx, ev_rx) = mpsc::unbounded_channel::<ServerEvent>();
         let pending: Pending = Arc::default();
+        let commands: Arc<AtomicUsize> = Arc::default();
 
         tokio::spawn(async move {
             while let Some(msg) = out_rx.recv().await {
@@ -145,7 +152,8 @@ impl Server {
         });
         let root_uri = path_to_uri_string(root);
         {
-            let (pending, out, events, root_uri) = (
+            let (commands, pending, out, events, root_uri) = (
+                commands.clone(),
                 pending.clone(),
                 out_tx.clone(),
                 ev_tx.clone(),
@@ -154,7 +162,8 @@ impl Server {
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stdout);
                 while let Ok(Some(msg)) = read_message(&mut reader).await {
-                    dispatch(msg, &pending, &out, &events, &root_uri);
+                    let may_edit = commands.load(Ordering::SeqCst) > 0;
+                    dispatch(msg, &pending, &out, &events, &root_uri, may_edit);
                 }
                 // Everything still waiting gets an error instead of hanging.
                 for (_, tx) in lock(&pending).drain() {
@@ -175,6 +184,7 @@ impl Server {
             next_id: AtomicI64::new(1),
             docs: Mutex::default(),
             capabilities: Mutex::new(Value::Null),
+            commands,
             _child: Mutex::new(Some(child)),
         });
         let folder_name = root
@@ -223,6 +233,27 @@ impl Server {
             None | Some(Value::Null) | Some(Value::Bool(false)) => false,
             Some(_) => true,
         }
+    }
+
+    /// A list of strings inside the server's capabilities, by JSON pointer.
+    fn capability_list(&self, pointer: &str) -> Vec<String> {
+        lock(&self.capabilities)
+            .pointer(pointer)
+            .and_then(Value::as_array)
+            .map(|v| {
+                v.iter()
+                    .filter_map(|s| s.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Characters that open the parameter hints when typed.
+    pub fn signature_triggers(&self) -> Vec<char> {
+        self.capability_list("/signatureHelpProvider/triggerCharacters")
+            .iter()
+            .filter_map(|s| s.chars().next())
+            .collect()
     }
 
     fn notify(&self, method: &str, params: Value) {
@@ -399,6 +430,80 @@ impl Server {
         Ok(r.map(twins::edit))
     }
 
+    /// Quick fixes and refactorings for a range, best first. Left out are the ones that
+    /// cannot be done here: disabled, or a command only another editor knows.
+    pub async fn code_actions(
+        &self,
+        path: &Path,
+        range: Range,
+        diagnostics: &[Diagnostic],
+    ) -> Result<Vec<CodeAction>, Error> {
+        let params = json!({
+            "textDocument": { "uri": path_to_uri_string(path) },
+            "range": range,
+            "context": { "diagnostics": diagnostics, "triggerKind": 1 },
+        });
+        let r: Option<Vec<CodeActionOrCommand>> =
+            self.request("textDocument/codeAction", params).await?;
+        Ok(usable_actions(
+            r.unwrap_or_default(),
+            &self.capability_list("/executeCommandProvider/commands"),
+            self.resolves_actions(),
+        ))
+    }
+
+    fn resolves_actions(&self) -> bool {
+        lock(&self.capabilities).pointer("/codeActionProvider/resolveProvider")
+            == Some(&Value::Bool(true))
+    }
+
+    /// Fills in the edit of an action, for servers that work it out only once it is picked.
+    pub async fn resolve_action(&self, action: CodeAction) -> Result<CodeAction, Error> {
+        let mut done = if action.edit.is_none() && self.resolves_actions() {
+            self.request("codeAction/resolve", json!(action)).await?
+        } else {
+            action
+        };
+        done.edit = done.edit.map(twins::edit);
+        Ok(done)
+    }
+
+    /// Runs a command the user picked. Its edits arrive as [`ServerEvent::ApplyEdit`].
+    /// Commands the server does not offer are skipped.
+    pub async fn run_command(&self, command: &lsp_types::Command) -> Result<(), Error> {
+        if !self
+            .capability_list("/executeCommandProvider/commands")
+            .contains(&command.command)
+        {
+            return Ok(());
+        }
+        let _running = Running::new(&self.commands);
+        let params = json!({
+            "command": command.command,
+            "arguments": command.arguments.clone().unwrap_or_default(),
+        });
+        self.request_with("workspace/executeCommand", params, REQUEST_TIMEOUT)
+            .await
+            .map(|_| ())
+    }
+
+    /// Tells the server whether the edit it asked for was made.
+    pub fn answer_edit(&self, id: Value, applied: bool) {
+        let _ = self
+            .out
+            .send(json!({ "jsonrpc": "2.0", "id": id, "result": { "applied": applied } }));
+    }
+
+    /// The signatures of the call around `pos`, if it is inside one.
+    pub async fn signature_help(
+        &self,
+        path: &Path,
+        pos: Position,
+    ) -> Result<Option<SignatureHelp>, Error> {
+        self.request("textDocument/signatureHelp", Self::at(path, pos))
+            .await
+    }
+
     /// Asks the server to stop, then lets the process go (it is killed when dropped).
     pub async fn shutdown(&self) {
         let _ = self
@@ -408,6 +513,57 @@ impl Server {
     }
 }
 
+/// Counts a running command, also when its request is dropped halfway.
+struct Running<'a>(&'a AtomicUsize);
+
+impl<'a> Running<'a> {
+    fn new(n: &'a AtomicUsize) -> Self {
+        n.fetch_add(1, Ordering::SeqCst);
+        Running(n)
+    }
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn usable_actions(
+    list: Vec<CodeActionOrCommand>,
+    commands: &[String],
+    resolves: bool,
+) -> Vec<CodeAction> {
+    let mut out: Vec<CodeAction> = list
+        .into_iter()
+        .map(|a| match a {
+            CodeActionOrCommand::CodeAction(a) => a,
+            CodeActionOrCommand::Command(c) => CodeAction {
+                title: c.title.clone(),
+                command: Some(c),
+                ..Default::default()
+            },
+        })
+        .filter(|a| {
+            let runs = a
+                .command
+                .as_ref()
+                .is_some_and(|c| commands.contains(&c.command));
+            let resolvable = resolves && a.data.is_some();
+            a.disabled.is_none() && (a.edit.is_some() || runs || resolvable)
+        })
+        .collect();
+    // Stable: within a group the server's own order stays.
+    out.sort_by_key(|a| {
+        let fix = a
+            .kind
+            .as_ref()
+            .is_some_and(|k| k.as_str().starts_with("quickfix"));
+        (!fix, a.is_preferred != Some(true))
+    });
+    out
+}
+
 fn client_capabilities() -> Value {
     json!({
         "general": { "positionEncodings": ["utf-16"] },
@@ -415,7 +571,8 @@ fn client_capabilities() -> Value {
         "workspace": {
             "workspaceFolders": true,
             "configuration": true,
-            "applyEdit": false,
+            "applyEdit": true,
+            "executeCommand": {},
             "workspaceEdit": { "documentChanges": true },
         },
         "textDocument": {
@@ -431,7 +588,24 @@ fn client_capabilities() -> Value {
             "definition": { "linkSupport": true },
             "references": {},
             "rename": { "prepareSupport": false },
-            "publishDiagnostics": { "relatedInformation": false },
+            "codeAction": {
+                "codeActionLiteralSupport": { "codeActionKind": { "valueSet": [
+                    "", "quickfix", "refactor", "refactor.extract", "refactor.inline",
+                    "refactor.rewrite", "source", "source.organizeImports",
+                ]}},
+                "isPreferredSupport": true,
+                "dataSupport": true,
+                "resolveSupport": { "properties": ["edit"] },
+            },
+            "signatureHelp": {
+                "signatureInformation": {
+                    "documentationFormat": ["plaintext"],
+                    "parameterInformation": { "labelOffsetSupport": true },
+                    "activeParameterSupport": true,
+                },
+            },
+            // `dataSupport`: what the server needs back to find the fix for a problem.
+            "publishDiagnostics": { "relatedInformation": false, "dataSupport": true },
         },
     })
 }
@@ -444,6 +618,7 @@ fn dispatch(
     out: &mpsc::UnboundedSender<Value>,
     events: &mpsc::UnboundedSender<ServerEvent>,
     root_uri: &str,
+    may_edit: bool,
 ) {
     let method = msg.get("method").and_then(Value::as_str);
     let id = msg.get("id").cloned();
@@ -466,6 +641,14 @@ fn dispatch(
         }
         (Some(method), Some(id)) => {
             let params = msg.get("params").cloned().unwrap_or(Value::Null);
+            if method == "workspace/applyEdit" && may_edit {
+                let edit = params.get("edit").cloned().unwrap_or(Value::Null);
+                if let Ok(edit) = serde_json::from_value::<WorkspaceEdit>(edit) {
+                    let edit = twins::edit(edit);
+                    let _ = events.send(ServerEvent::ApplyEdit { id, edit });
+                    return;
+                }
+            }
             let reply = match server_request(method, &params, root_uri) {
                 Some(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
                 None => json!({ "jsonrpc": "2.0", "id": id, "error": {
@@ -503,7 +686,8 @@ fn server_request(method: &str, params: &Value, root_uri: &str) -> Option<Value>
         | "workspace/semanticTokens/refresh"
         | "workspace/inlayHint/refresh"
         | "workspace/codeLens/refresh" => Value::Null,
-        // Edits are only ever applied by the user's own action (rename).
+        // Edits are only ever applied by the user's own action (rename, a quick fix): one
+        // that comes while no command of theirs runs is refused.
         "workspace/applyEdit" => json!({ "applied": false }),
         _ => return None,
     })
@@ -564,6 +748,51 @@ mod tests {
             server_request("custom/thing", &json!({}), "file:///w"),
             None
         );
+    }
+
+    #[test]
+    fn passes_edits_on_only_while_a_command_runs() {
+        let msg =
+            json!({"id": 7, "method": "workspace/applyEdit", "params": {"edit": {"changes": {}}}});
+        let (out, mut sent) = mpsc::unbounded_channel();
+        let (events, mut got) = mpsc::unbounded_channel();
+        let pending = Pending::default();
+        dispatch(msg.clone(), &pending, &out, &events, "file:///w", false);
+        assert!(got.try_recv().is_err());
+        assert_eq!(
+            sent.try_recv().unwrap()["result"],
+            json!({"applied": false})
+        );
+        dispatch(msg, &pending, &out, &events, "file:///w", true);
+        assert!(matches!(
+            got.try_recv(),
+            Ok(ServerEvent::ApplyEdit { id, .. }) if id == json!(7)
+        ));
+        assert!(sent.try_recv().is_err());
+    }
+
+    #[test]
+    fn offers_only_actions_that_can_be_done_and_fixes_first() {
+        let list: Vec<CodeActionOrCommand> = serde_json::from_value(json!([
+            {"title": "extract", "kind": "refactor.extract", "edit": {}},
+            {"title": "client only", "command": "editor.showHints"},
+            {"title": "server command", "command": "srv.fix"},
+            {"title": "fix", "kind": "quickfix", "data": 1},
+            {"title": "best fix", "kind": "quickfix", "isPreferred": true, "edit": {}},
+            {"title": "off", "kind": "quickfix", "edit": {}, "disabled": {"reason": "no"}},
+        ]))
+        .unwrap();
+        let titles = |resolves| -> Vec<String> {
+            usable_actions(list.clone(), &["srv.fix".into()], resolves)
+                .into_iter()
+                .map(|a| a.title)
+                .collect()
+        };
+        assert_eq!(
+            titles(true),
+            ["best fix", "fix", "extract", "server command"]
+        );
+        assert_eq!(titles(false), ["best fix", "extract", "server command"]);
     }
 
     #[test]

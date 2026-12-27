@@ -21,7 +21,7 @@ Working notes on where the project is going. Not a promise.
 - Computer use and the assistant on screen: run them on macOS and Windows; interrupt a reply by talking; buttons by
   name on Windows (UI Automation) and macOS; the pointer there; a live screen stream instead of screenshots; keeping the bubble out of Claude's screenshots (macOS and Windows can); a better voice than
   espeak-ng on Linux.
-- Language servers: code actions (quick fixes), signature help, document symbols / outline,
+- Language servers: document symbols / outline,
   workspace symbol search; terminal splits beyond two side by side; the same file in both
   halves of a split editor.
 - Extension API v2: per-extension settings, keybindings, hover and definition providers, language

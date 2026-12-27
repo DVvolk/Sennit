@@ -274,6 +274,22 @@ pub static COMMANDS: &[Command] = &[
         gpui_kit::component::input::ShowCompletions
     ),
     cmd!(
+        "quick_fix",
+        "Quick fix",
+        "Editor",
+        "secondary-.",
+        false,
+        gpui_kit::component::input::ToggleCodeActions
+    ),
+    cmd!(
+        "parameter_hints",
+        "Show parameter hints",
+        "Editor",
+        "secondary-shift-space",
+        false,
+        wb::ParameterHints
+    ),
+    cmd!(
         "show_problems",
         "Show problems",
         "View",

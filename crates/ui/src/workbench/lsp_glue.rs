@@ -5,7 +5,7 @@ use super::edit_ops;
 use super::files::file_name;
 use super::Workbench;
 use crate::bridge;
-use crate::lsp_providers::{Doc, LspCompletion, LspDefinition, LspHover};
+use crate::lsp_providers::{Doc, LspCodeActions, LspCompletion, LspDefinition, LspHover};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, RopeExt};
 use gpui_kit::*;
@@ -15,7 +15,10 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-actions!(lsp_cmds, [FindReferences, RenameSymbol, ShowProblems]);
+actions!(
+    lsp_cmds,
+    [FindReferences, QuickFix, RenameSymbol, ShowProblems]
+);
 
 /// One server's state, by server key (`lsp::servers::server_key`).
 pub(crate) enum Slot {
@@ -36,6 +39,10 @@ pub(crate) struct LspState {
     progress: HashMap<String, BTreeMap<String, String>>,
     /// Editors whose hooks point at a running server.
     attached: HashSet<EntityId>,
+    /// The open files when quick fixes were last offered.
+    offer_gens: EditGens,
+    /// The open files when the user last ran a server's command, for the edits it asks for.
+    command_gens: EditGens,
     _events: Vec<Task<()>>,
 }
 
@@ -86,6 +93,7 @@ impl Workbench {
                     let l = e.lsp_mut();
                     l.hover_provider = None;
                     l.definition_provider = None;
+                    l.code_action_providers.clear();
                     if let Some(d) = e.diagnostics_mut() {
                         d.clear();
                     }
@@ -183,10 +191,12 @@ impl Workbench {
                     Ok((server, mut events)) => {
                         this.lsp.servers.insert(key.clone(), Slot::Ready(server));
                         let k = key.clone();
-                        let task = cx.spawn(async move |this, cx| {
+                        let task = cx.spawn_in(window, async move |this, cx| {
                             while let Some(ev) = events.recv().await {
                                 let alive = this
-                                    .update(cx, |this, cx| this.on_lsp_event(&k, ev, cx))
+                                    .update_in(cx, |this, window, cx| {
+                                        this.on_lsp_event(&k, ev, window, cx)
+                                    })
                                     .is_ok();
                                 if !alive {
                                     break;
@@ -225,7 +235,13 @@ impl Workbench {
                 l.hover_provider = Some(Rc::new(LspHover(doc.clone())));
             }
             if server.supports("definitionProvider") {
-                l.definition_provider = Some(Rc::new(LspDefinition(doc)));
+                l.definition_provider = Some(Rc::new(LspDefinition(doc.clone())));
+            }
+            if server.supports("codeActionProvider") {
+                l.code_action_providers = vec![Rc::new(LspCodeActions {
+                    doc,
+                    wb: wb.clone(),
+                })];
             }
             // Definitions in other files open them; the editor jumps within its own file.
             l.show_document = Some(Rc::new(move |params, window, cx| {
@@ -270,8 +286,31 @@ impl Workbench {
         }
     }
 
-    fn on_lsp_event(&mut self, key: &str, ev: lsp::ServerEvent, cx: &mut Context<Self>) {
+    fn on_lsp_event(
+        &mut self,
+        key: &str,
+        ev: lsp::ServerEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match ev {
+            lsp::ServerEvent::ApplyEdit { id, edit } => {
+                let Some(Slot::Ready(server)) = self.lsp.servers.get(key) else {
+                    return;
+                };
+                let (server, gens) = (server.clone(), self.lsp.command_gens.clone());
+                cx.spawn_in(window, async move |this, cx| {
+                    let done = apply_workspace_edit(&this, edit, gens, true, cx).await;
+                    server.answer_edit(id, done.complete());
+                    this.update(cx, |this, cx| {
+                        // A command may ask for several edits, one after the other.
+                        this.lsp.command_gens = this.edit_gens();
+                        this.fix_done(&done, cx);
+                    })
+                    .ok();
+                })
+                .detach();
+            }
             lsp::ServerEvent::Diagnostics { path, diagnostics } => {
                 if diagnostics.is_empty() {
                     self.lsp.diagnostics.remove(&path);
@@ -501,6 +540,92 @@ impl Workbench {
         .detach();
     }
 
+    pub(crate) fn edit_gens(&self) -> EditGens {
+        self.tabs
+            .iter()
+            .map(|t| (t.path.clone(), t.edit_gen))
+            .collect()
+    }
+
+    /// The Quick fix command: opens the editor's own menu (Ctrl+. does that directly).
+    fn show_quick_fixes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.focused_text_tab(window, cx).map(|i| &self.tabs[i]);
+        let able = tab
+            .and_then(|t| self.server_for(&t.path))
+            .is_some_and(|s| s.supports("codeActionProvider"));
+        let Some(editor) = tab.filter(|_| able).map(|t| t.editor.clone()) else {
+            self.info_notice = "Quick fixes need a language server for this file.".into();
+            cx.notify();
+            return;
+        };
+        editor.update(cx, |e, cx| e.focus(window, cx));
+        window.defer(cx, |window, cx| {
+            window.dispatch_action(Box::new(gpui_kit::component::input::ToggleCodeActions), cx)
+        });
+    }
+
+    /// Called when the quick fix menu is asked for: the file's problems. Remembers the state
+    /// of the open files the offered fixes belong to.
+    pub(crate) fn offered_fixes(&mut self, path: &Path) -> Option<&Vec<Diagnostic>> {
+        self.lsp.offer_gens = self.edit_gens();
+        self.lsp.diagnostics.get(path)
+    }
+
+    pub(crate) fn say(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.info_notice = text.into();
+        cx.notify();
+    }
+
+    /// Does what the user picked in the quick fix menu.
+    pub(crate) fn run_code_action(
+        &mut self,
+        server: Arc<lsp::Server>,
+        action: lsp_types::CodeAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let gens = self.lsp.offer_gens.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let s = server.clone();
+            let resolved = bridge::run(async move { s.resolve_action(action).await })
+                .await
+                .and_then(|r| r.map_err(|e| e.to_string()));
+            let action = match resolved {
+                Ok(a) => a,
+                Err(e) => return fix_failed(&this, e, cx),
+            };
+            if let Some(edit) = action.edit {
+                let done = apply_workspace_edit(&this, edit, gens.clone(), true, cx).await;
+                let complete = done.complete();
+                this.update(cx, |this, cx| this.fix_done(&done, cx)).ok();
+                if !complete {
+                    return;
+                }
+                // Its edit is in: the command starts from here.
+                this.update(cx, |this, _| this.lsp.command_gens = this.edit_gens())
+                    .ok();
+            } else {
+                this.update(cx, |this, _| this.lsp.command_gens = gens).ok();
+            }
+            if let Some(command) = action.command {
+                let ran = bridge::run(async move { server.run_command(&command).await })
+                    .await
+                    .and_then(|r| r.map_err(|e| e.to_string()));
+                if let Err(e) = ran {
+                    fix_failed(&this, e, cx);
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn fix_done(&mut self, done: &Applied, cx: &mut Context<Self>) {
+        if done.needs_notice() {
+            self.info_notice = done.notice("Changed", "Quick fix");
+        }
+        cx.notify();
+    }
+
     /// The tab whose editor really has the keyboard focus (no fallback to the active tab).
     pub(crate) fn editor_with_focus(&self, window: &Window, cx: &App) -> Option<usize> {
         self.tabs
@@ -582,6 +707,7 @@ impl Workbench {
             let e = t.editor.read(cx);
             (e.value().to_string(), e.text().offset_to_position(offset))
         };
+        let gens = self.edit_gens();
         cx.spawn_in(window, async move |this, cx| {
             let p = path.clone();
             let res = bridge::run(async move {
@@ -609,68 +735,9 @@ impl Workbench {
                     return;
                 }
             };
-            let (files, skipped) = edits_by_file(edit);
-            // Files that are not open yet are read, opened as tabs and edited there, so the
-            // change can be reviewed and saved (or undone) like any other edit.
-            let closed: Vec<PathBuf> = this
-                .update(cx, |this, _| {
-                    files
-                        .iter()
-                        .map(|(p, _)| p.clone())
-                        .filter(|p| !this.tabs.iter().any(|t| &t.path == p))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let mut read = Vec::new();
-            for p in closed {
-                let q = p.clone();
-                if let Ok(Ok(text)) = bridge::run(async move { tokio::fs::read_to_string(&q).await }).await {
-                    read.push((p, text));
-                }
-            }
-            this.update_in(cx, |this, window, cx| {
-                for (p, text) in read {
-                    let style = crate::indent::detect(&text);
-                    this.add_tab(
-                        p,
-                        super::files::Opened::Text(text, crate::encoding::Encoding::Utf8, style),
-                        None,
-                        false,
-                        window,
-                        cx,
-                    );
-                }
-                let mut places = 0;
-                let mut changed = 0;
-                for (p, edits) in &files {
-                    let Some(t) = this.tabs.iter().find(|t| &t.path == p) else {
-                        continue;
-                    };
-                    let editor = t.editor.clone();
-                    let old = editor.read(cx).value().to_string();
-                    let Some(new) = apply_text_edits(&old, edits) else {
-                        continue;
-                    };
-                    places += edits.len();
-                    changed += 1;
-                    let e = edit_ops::diff_edit(&old, &new, Vec::new());
-                    editor.update(cx, |s, cx| {
-                        let cursor = s.cursor_position();
-                        s.set_selected_range(e.range.clone(), cx);
-                        s.replace(e.text.clone(), window, cx);
-                        s.set_cursor_position(cursor, window, cx);
-                    });
-                }
-                this.info_notice = format!(
-                    "Renamed {places} place{} in {changed} file{}. Changed files are not saved yet.{}",
-                    if places == 1 { "" } else { "s" },
-                    if changed == 1 { "" } else { "s" },
-                    if skipped {
-                        " (File renames the server suggested were left out.)"
-                    } else {
-                        ""
-                    }
-                );
+            let done = apply_workspace_edit(&this, edit, gens, false, cx).await;
+            this.update(cx, |this, cx| {
+                this.info_notice = done.notice("Renamed", "Rename");
                 cx.notify();
             })
             .ok();
@@ -720,6 +787,207 @@ impl Workbench {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+fn fix_failed(this: &WeakEntity<Workbench>, why: String, cx: &mut AsyncWindowContext) {
+    this.update(cx, |this, cx| {
+        this.info_notice = format!("Quick fix: {why}");
+        cx.notify();
+    })
+    .ok();
+}
+
+/// The edit count of every open file, to notice typing while a server works on an edit.
+pub(crate) type EditGens = HashMap<PathBuf, u64>;
+
+/// What became of a workspace edit.
+#[derive(Default)]
+pub(crate) struct Applied {
+    places: usize,
+    files: usize,
+    /// A file other than the one in front was changed.
+    elsewhere: bool,
+    /// Auto save is off, so the user has to save the changes.
+    unsaved: bool,
+    /// It also asked to create, rename or delete files (not done).
+    skipped: bool,
+    /// A file changed meanwhile, so nothing was applied.
+    stale: bool,
+    /// Only part of it was possible and that would do harm, so nothing was applied.
+    refused: bool,
+    /// Files that could not be read, or where the edits do not fit.
+    failed: usize,
+}
+
+impl Applied {
+    /// The line for the user, with the verb for what was done and the name of the command.
+    fn notice(&self, verb: &str, command: &str) -> String {
+        if self.stale {
+            return format!("{command}: a file changed meanwhile, so nothing was done. Try again.");
+        }
+        if self.refused {
+            return format!(
+                "{command}: nothing was done. {}",
+                if self.skipped {
+                    "It creates, renames or deletes files, which Sennit cannot do for a language server yet."
+                } else {
+                    "Not every file it changes could be read and edited."
+                }
+            );
+        }
+        let s = |n: usize| if n == 1 { "" } else { "s" };
+        let mut out = format!(
+            "{verb} {} place{} in {} file{}.",
+            self.places,
+            s(self.places),
+            self.files,
+            s(self.files)
+        );
+        if self.unsaved {
+            out += " Changed files are not saved yet.";
+        }
+        if self.failed > 0 {
+            out += &format!(
+                " {} file{} could not be changed.",
+                self.failed,
+                s(self.failed)
+            );
+        }
+        if self.skipped {
+            out += " (Creating, renaming or deleting files, which the server suggested, was left out.)";
+        }
+        out
+    }
+
+    /// Whether there is more to tell than what can be seen in the editor.
+    fn needs_notice(&self) -> bool {
+        !self.complete() || self.skipped || self.elsewhere
+    }
+
+    fn complete(&self) -> bool {
+        !self.stale && !self.refused && self.failed == 0
+    }
+}
+
+/// Makes a server's edit in the editors. Files that are not open yet are read and opened as
+/// tabs, so the change can be reviewed and saved (or undone) like any other edit. `gens` is
+/// from when the server was asked: its positions are wrong for a file edited since. With
+/// `whole`, an edit that cannot be made completely is not made at all: a refactoring that
+/// moves code to a new file would otherwise only remove it here.
+async fn apply_workspace_edit(
+    this: &WeakEntity<Workbench>,
+    edit: WorkspaceEdit,
+    gens: EditGens,
+    whole: bool,
+    cx: &mut AsyncWindowContext,
+) -> Applied {
+    let (files, skipped) = edits_by_file(edit);
+    let closed: Vec<PathBuf> = this
+        .update(cx, |this, _| {
+            files
+                .iter()
+                .map(|(p, _)| p.clone())
+                .filter(|p| !this.tabs.iter().any(|t| &t.path == p))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut read = Vec::new();
+    for p in closed {
+        let q = p.clone();
+        if let Ok(Ok(text)) = bridge::run(async move { tokio::fs::read_to_string(&q).await }).await
+        {
+            read.push((p, text));
+        }
+    }
+    this.update_in(cx, |this, window, cx| {
+        let mut done = Applied {
+            skipped,
+            unsaved: this.settings.text("auto_save") == "off",
+            ..Default::default()
+        };
+        let now = this.edit_gens();
+        done.stale = files
+            .iter()
+            .any(|(p, _)| gens.get(p).is_some_and(|g| now.get(p) != Some(g)));
+        if done.stale {
+            return done;
+        }
+        done.refused = whole
+            && (skipped
+                || files.iter().any(|(p, edits)| {
+                    let open = this.tabs.iter().find(|t| &t.path == p);
+                    let text = match open {
+                        Some(t) => Some(t.editor.read(cx).value().to_string()),
+                        None => read.iter().find(|(q, _)| q == p).map(|(_, t)| t.clone()),
+                    };
+                    text.and_then(|t| apply_text_edits(&t, edits)).is_none()
+                }));
+        if done.refused {
+            return done;
+        }
+        let shown = this.tabs.get(this.active).map(|t| t.path.clone());
+        for (p, text) in read {
+            let style = crate::indent::detect(&text);
+            this.add_tab(
+                p,
+                super::files::Opened::Text(text, crate::encoding::Encoding::Utf8, style),
+                None,
+                false,
+                window,
+                cx,
+            );
+        }
+        // The file the user was in stays in front.
+        if let Some(i) = this
+            .tabs
+            .iter()
+            .position(|t| Some(&t.path) == shown.as_ref())
+        {
+            this.active = i;
+        }
+        for (p, edits) in &files {
+            let editor = this.tabs.iter().find(|t| &t.path == p);
+            let Some(editor) = editor.map(|t| t.editor.clone()) else {
+                done.failed += 1;
+                continue;
+            };
+            let old = editor.read(cx).value().to_string();
+            let Some(new) = apply_text_edits(&old, edits) else {
+                done.failed += 1;
+                continue;
+            };
+            done.places += edits.len();
+            done.elsewhere |= Some(p) != shown.as_ref();
+            done.files += 1;
+            if new == old {
+                continue;
+            }
+            let e = edit_ops::diff_edit(&old, &new, Vec::new());
+            editor.update(cx, |s, cx| {
+                let cursor = moved_cursor(s.cursor(), &e.range, e.text.len());
+                s.set_selected_range(e.range.clone(), cx);
+                s.replace(e.text.clone(), window, cx);
+                s.set_selected_range(cursor..cursor, cx);
+            });
+            // At once, so what the server says next fits the new text.
+            if let Some(server) = this.server_for(p) {
+                server.change(p, &new);
+            }
+        }
+        cx.notify();
+        done
+    })
+    .unwrap_or_default()
+}
+
+/// Where the cursor belongs after `old` was replaced by `new_len` bytes: with the text it
+/// was at.
+fn moved_cursor(cursor: usize, old: &std::ops::Range<usize>, new_len: usize) -> usize {
+    if cursor >= old.end {
+        cursor - old.len() + new_len
+    } else {
+        cursor.min(old.start)
     }
 }
 
@@ -814,6 +1082,7 @@ pub(crate) fn register(root: Stateful<Div>, cx: &mut Context<Workbench>) -> Stat
             cx.notify();
         }
     }))
+    .on_action(cx.listener(|this, _: &QuickFix, window, cx| this.show_quick_fixes(window, cx)))
     .on_action(cx.listener(|this, _: &ShowProblems, window, cx| this.show_problems(window, cx)))
 }
 
@@ -844,6 +1113,45 @@ mod tests {
         );
         assert!(apply_text_edits(text, &[te(9, 0, 9, 1, "")]).is_none());
         assert!(apply_text_edits(text, &[te(0, 0, 0, 3, "a"), te(0, 2, 0, 4, "b")]).is_none());
+    }
+
+    #[core::prelude::v1::test]
+    fn the_cursor_stays_with_its_text() {
+        // An import added above moves it down, a change below does not touch it.
+        assert_eq!(moved_cursor(10, &(0..0), 5), 15);
+        assert_eq!(moved_cursor(10, &(12..14), 5), 10);
+        // Inside the replaced text: to its start.
+        assert_eq!(moved_cursor(13, &(12..14), 5), 12);
+        assert_eq!(moved_cursor(14, &(12..14), 0), 12);
+    }
+
+    #[core::prelude::v1::test]
+    fn tells_what_became_of_an_edit() {
+        let one = Applied {
+            places: 1,
+            files: 1,
+            ..Default::default()
+        };
+        assert!(!one.needs_notice());
+        assert_eq!(
+            one.notice("Renamed", "Rename"),
+            "Renamed 1 place in 1 file."
+        );
+        let half = Applied {
+            skipped: true,
+            refused: true,
+            ..Default::default()
+        };
+        assert!(half.needs_notice() && !half.complete());
+        assert!(half.notice("Changed", "Quick fix").contains("creates"));
+        let stale = Applied {
+            stale: true,
+            ..Default::default()
+        };
+        assert!(stale.needs_notice());
+        assert!(stale
+            .notice("Renamed", "Rename")
+            .contains("nothing was done"));
     }
 
     #[core::prelude::v1::test]

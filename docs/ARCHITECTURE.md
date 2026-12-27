@@ -162,7 +162,19 @@ started for the open local folder when a file of that language opens, and only i
 (`lsp_providers.rs`) provide completion (merged with extension completions), hover and go to
 definition; problems go into the editor and the status bar, and the palette lists references and
 problems. Rename opens affected files as tabs and edits them there unsaved, so nothing on disk
-changes until the user saves. Server requests for edits (`workspace/applyEdit`) are refused.
+changes until the user saves (or auto save does).
+
+Quick fixes use the editor component's own menu (Ctrl+.); `LspCodeActions` fills it and
+`Workbench::run_code_action` does the picked one: resolve it, make its edit, run its command.
+Many servers do a command's work by asking us for an edit (`workspace/applyEdit`). Such a request
+is passed on only while a command the user picked is running, and refused at any other time.
+Every edit goes through `apply_workspace_edit`, which makes nothing at all when a file was edited
+since the server was asked, or (for quick fixes) when it could only be made in part, for example
+because it also creates a file.
+
+Parameter hints (`workbench/signature.rs`) open on the characters the server names, usually `(`
+and `,`, and are asked for again on every cursor move; an empty answer closes them. The box is
+placed while drawing, from the editor's caret of that same frame.
 
 ## Chat flow
 

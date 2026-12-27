@@ -36,8 +36,10 @@ pub(crate) use editor_cmds::{
 };
 mod lsp_glue;
 mod side_pane;
-pub(crate) use lsp_glue::{FindReferences, RenameSymbol, ShowProblems};
+pub(crate) use lsp_glue::{FindReferences, QuickFix, RenameSymbol, ShowProblems};
+mod signature;
 pub(crate) use side_pane::SidePane;
+pub(crate) use signature::ParameterHints;
 mod editor_view;
 mod ext_page;
 mod files;
@@ -544,6 +546,8 @@ pub struct Workbench {
     /// Language servers, their problems, and the rename box.
     pub(crate) lsp: lsp_glue::LspState,
     pub(crate) rename_box: Option<lsp_glue::RenameBox>,
+    /// Parameter hints at the cursor, while it is inside a call.
+    pub(crate) hints: Option<signature::Hints>,
     /// When each pop-up message first showed (for the auto-dismiss).
     pub(crate) toast_since: Vec<(toast::ToastKind, String, std::time::Instant)>,
     /// Side bar width while its edge is being dragged (saved on release).
@@ -1105,6 +1109,7 @@ impl Workbench {
             side_pane: None,
             lsp: Default::default(),
             rename_box: None,
+            hints: None,
             toast_since: Vec::new(),
             tabs: Vec::new(),
             active: 0,
@@ -1546,7 +1551,7 @@ impl Render for Workbench {
         let main_pane = div().flex_1().min_w_0().h_full().child(main);
         let root = div().id("workbench").key_context("Workbench");
         let root = editor_cmds::register(root, cx);
-        lsp_glue::register(root, cx)
+        signature::register(lsp_glue::register(root, cx), cx)
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save_active(window, cx)))
             .on_action(cx.listener(|this, _: &OpenFolder, window, cx| this.pick_folder(window, cx)))
             .on_action(cx.listener(|this, _: &OpenFile, window, cx| this.pick_files(window, cx)))
@@ -1704,6 +1709,7 @@ impl Render for Workbench {
             .children(self.view_palette(window, cx))
             .children(self.view_go_to_line(cx))
             .children(self.view_rename_box(cx))
+            .children(self.view_hints(window, cx))
             .children(self.dev_search_preview(cx))
             .children(self.view_model_picker(window, cx))
             .children(self.view_remote_dialog(window, cx))
