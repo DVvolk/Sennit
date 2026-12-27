@@ -1,7 +1,9 @@
 //! Wayland: the desktop's own remote control session (xdg-desktop-portal). The system asks the
 //! user which screens may be seen and controlled, and can remember the answer.
+use super::feed::Feed;
 use super::outputs;
 use crate::keys::{keysym, Key};
+use crate::still::Motion;
 use crate::{Button, Desktop, Result};
 use ashpd::desktop::remote_desktop::{
     Axis, DeviceType, KeyState, RemoteDesktop, SelectDevicesOptions,
@@ -27,8 +29,18 @@ struct Screen {
 pub struct Portal {
     bus: zbus::Connection,
     remote: RemoteDesktop,
+    cast: Screencast,
     session: Session<RemoteDesktop>,
     screens: Vec<Screen>,
+    /// The live picture of each screen, from when it is first needed.
+    feeds: Vec<Live>,
+}
+
+enum Live {
+    NotYet,
+    On(Feed),
+    /// It does not work here: screenshots do.
+    No,
 }
 
 fn failed(e: ashpd::Error) -> String {
@@ -119,7 +131,9 @@ impl Portal {
         Ok(Self {
             bus,
             remote,
+            cast,
             session,
+            feeds: screens.iter().map(|_| Live::NotYet).collect(),
             screens,
         })
     }
@@ -127,6 +141,40 @@ impl Portal {
     fn screen(&self, i: usize) -> Result<Screen> {
         let screen = self.screens.get(i).copied();
         screen.ok_or_else(|| "there is no such screen".into())
+    }
+
+    /// Asks the live picture of a screen something; `None` when there is none.
+    fn live<T>(&mut self, i: usize, ask: impl FnOnce(&mut Feed) -> Result<T>) -> Option<T> {
+        let screen = self.screen(i).ok()?;
+        if matches!(self.feeds.get(i)?, Live::NotYet) {
+            let fd = block_on(
+                self.cast
+                    .open_pipe_wire_remote(&self.session, Default::default()),
+            );
+            let size = outputs::pixels_at(screen.x, screen.y)
+                .ok_or_else(|| "how many pixels the screen has is not known".to_string());
+            let feed = fd
+                .map_err(failed)
+                .and_then(|fd| Feed::start(fd, screen.stream, size?));
+            self.feeds[i] = match feed {
+                Ok(feed) => Live::On(feed),
+                Err(e) => {
+                    eprintln!("no live picture: {e}");
+                    Live::No
+                }
+            };
+        }
+        let Live::On(feed) = &mut self.feeds[i] else {
+            return None;
+        };
+        match ask(feed) {
+            Ok(answer) => Some(answer),
+            Err(e) => {
+                eprintln!("no live picture: {e}");
+                self.feeds[i] = Live::No;
+                None
+            }
+        }
     }
 
     fn keysym(&self, sym: i32, down: bool) -> Result<()> {
@@ -146,6 +194,9 @@ impl Desktop for Portal {
     }
 
     fn capture(&mut self, screen: usize) -> Result<RgbImage> {
+        if let Some(picture) = self.live(screen, Feed::picture) {
+            return Ok(picture);
+        }
         let screen = self.screen(screen)?;
         let picture = take_picture(&self.bus)?;
         let shared = self
@@ -212,6 +263,18 @@ impl Desktop for Portal {
     fn place(&mut self, screen: usize) -> Option<[i32; 4]> {
         let s = self.screens.get(screen)?;
         Some([s.x, s.y, s.width, s.height])
+    }
+
+    fn motion(&mut self, screen: usize) -> Option<Option<Motion>> {
+        self.live(screen, Feed::motion)
+    }
+
+    fn rest(&mut self) {
+        for feed in &mut self.feeds {
+            if let Live::On(feed) = feed {
+                feed.rest();
+            }
+        }
     }
 
     fn type_char(&mut self, c: char) -> Result<()> {

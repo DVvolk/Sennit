@@ -22,10 +22,12 @@ use tokio::sync::{mpsc, watch};
 
 /// Turns of looking and doing for one request.
 const MOST_TURNS: usize = 40;
-/// What windows get to react before the next look.
-const SETTLE: Duration = Duration::from_millis(280);
-/// A program that was just started.
-const START: Duration = Duration::from_millis(1600);
+/// How long something the model wrote about ahead of time may take to appear.
+const APPEAR: Duration = Duration::from_secs(5);
+/// The same in a program that tells nothing about its buttons, now or perhaps ever.
+const APPEAR_BLIND: Duration = Duration::from_millis(1500);
+/// Between two lists while waiting for it.
+const AGAIN: Duration = Duration::from_millis(120);
 /// The pointer on screen gets this much of a head start on the press.
 const LEAD: Duration = Duration::from_millis(130);
 /// The mouse is left alone this long after the user moved it over the assistant.
@@ -52,7 +54,8 @@ open "name"               open a program or game by its name, or a web address (
 raise "name"              bring a window to the front
 window "name"             work in that window from now on, it may stay covered; takes effect at the next picture
 zoom X Y W H              see that part of the picture enlarged; takes effect at the next picture
-wait MS                   wait for something slow to finish
+until "name"              wait until something in the list or a window has that name, then go on
+wait MS                   wait for something slow that has no name to wait for
 show "name" #N "text"     point at it for the user without touching it, and tell them something (also: show X Y "text")
 say "text"                tell the user something and go on
 ask "question"            ask the user something and stop until they answer
@@ -62,7 +65,10 @@ agent "task"              give the task to a slower assistant that can read and 
 How to work:
 - Speed matters. Start with the first useful command at once.
 - Copy names exactly from the list. Prefer press and fill over click: they do not miss, and they leave the user's mouse alone. Use click only for what is not in the list.
-- Write only the steps you are sure of, at most 8, then end your answer. You then get a new picture. End it after anything that changes the screen a lot (a program that opens, a page that loads, a dialog).
+- Work ahead: every new picture costs the user seconds. Write all the steps you are sure of in one answer, at most 8, then end it. You then get a new picture.
+- That includes steps in a dialog, page or program that is not there yet, when you know what things in it are called: press and fill wait until that name appears. Give only the name then, without a number. After open, the next step waits for its window.
+- Pixels and numbers are only right for the picture you have: never click at a pixel after a step that changes the screen.
+- Do not guess names you are not sure of: end your answer and look.
 - Do not wait after ordinary steps: the next picture is taken once the screen has reacted.
 - To open a program or a website use open, never the start menu or the address bar.
 - When the picture shows that the task is finished, write done. Do not say done in the same answer as the last action unless its result is certain.
@@ -359,7 +365,8 @@ impl Pilot {
 
             let mut end = None;
             let mut acted = false;
-            let mut pause = SETTLE;
+            // What was opened, as long as its window was not waited for.
+            let mut opened: Option<String> = None;
             let mut skip = false;
             let mut prose = Vec::new();
             loop {
@@ -385,7 +392,24 @@ impl Pilot {
                         continue;
                     }
                 };
+                let waited = turn
+                    .get_ready(
+                        &mut driver,
+                        &command,
+                        &mut view,
+                        &mut opened,
+                        window.as_deref(),
+                        acted,
+                    )
+                    .await;
+                if let Err(e) = waited {
+                    notes.push(e);
+                    acted = true;
+                    skip = true;
+                    continue;
+                }
                 match command {
+                    Command::Until(_) => acted = true,
                     Command::Say(text) => turn.say(&text).await,
                     Command::Show(..) => match turn.show(&mut driver, &command, &view).await {
                         Ok(()) => done_something = true,
@@ -404,7 +428,7 @@ impl Pilot {
                         skip = true;
                     }
                     Command::Zoom(area) => {
-                        match driver.zoom(area).await {
+                        match driver.zoom(&view, area).await {
                             Ok(picture) => zoomed = Some(picture),
                             Err(e) => notes.push(format!("zoom: {e}")),
                         }
@@ -420,13 +444,14 @@ impl Pilot {
                         }
                         acted = true;
                         done_something = true;
-                        if matches!(command, Command::Open(_)) {
-                            pause = START;
-                            // The new program is where the work goes on.
-                            window = None;
-                        }
                         match turn.act(&mut driver, &command, Some(&view)).await {
-                            Ok(_) => {}
+                            Ok(_) => {
+                                if let Command::Open(name) = command {
+                                    // The new program is where the work goes on.
+                                    window = None;
+                                    opened = Some(name);
+                                }
+                            }
                             Err(e) => {
                                 notes.push(format!("{} failed: {e}", describe(&command, &view)));
                                 skip = true;
@@ -469,7 +494,9 @@ impl Pilot {
             if notes.is_empty() {
                 notes.push("Done as written.".into());
             }
-            tokio::time::sleep(pause).await;
+            if let Err(e) = driver.settle(opened.as_deref()).await {
+                notes.push(e);
+            }
             view = match driver.look(window.as_deref()).await {
                 Ok(view) => view,
                 Err(e) if window.is_some() => {
@@ -594,6 +621,11 @@ fn uses_mouse(command: &Command) -> bool {
     matches!(command, Click { .. } | Move(..) | Drag(_) | Scroll(..))
 }
 
+/// Written about something that is not on the picture yet: it has a name but no number.
+fn is_ahead(command: &Command) -> bool {
+    matches!(command, Command::Until(_)) || command.target().is_some_and(|t| t.number.is_none())
+}
+
 /// The CLI did not understand how it was started.
 fn is_usage_problem(error: &str) -> bool {
     let e = error.to_lowercase();
@@ -610,6 +642,69 @@ struct Turn<'a> {
 }
 
 impl Turn<'_> {
+    /// Waits for what `command` needs: the window of what was just opened, or something that is
+    /// not in the list yet. `acted`: this answer did something that can make it appear.
+    async fn get_ready(
+        &mut self,
+        driver: &mut Driver,
+        command: &Command,
+        view: &mut View,
+        opened: &mut Option<String>,
+        window: Option<&str>,
+        acted: bool,
+    ) -> Result<(), String> {
+        use Command::*;
+        if matches!(
+            command,
+            Say(_) | Ask(_) | Done(_) | Agent(_) | Window(_) | Wait(_)
+        ) {
+            return Ok(());
+        }
+        if let Some(name) = opened.take() {
+            // Until then keys and names would end up in the window that was in front.
+            driver.settle(Some(&name)).await?;
+            *view = driver.list(None).await?;
+        } else if acted && is_ahead(command) {
+            // What has this name now may be of the page or dialog that is just going away.
+            driver.settle(None).await?;
+            *view = driver.list(window).await?;
+        }
+        if command.uses_picture() || matches!(command, Zoom(_)) {
+            return if view.is_unseen() {
+                Err("the screen has changed since your picture: use this new one".into())
+            } else {
+                Ok(())
+            };
+        }
+        let missing = |view: &View| match command {
+            Until(name) => !view.has(name),
+            _ => command.target().is_some_and(|t| view.lacks(t)),
+        };
+        if !missing(view) || !(acted || matches!(command, Until(_))) {
+            return Ok(());
+        }
+        let start = Instant::now();
+        loop {
+            *view = driver.list(window).await?;
+            if !missing(view) {
+                return Ok(());
+            }
+            let most = if view.things.is_empty() {
+                APPEAR_BLIND
+            } else {
+                APPEAR
+            };
+            if start.elapsed() >= most {
+                let name = match command {
+                    Until(name) => name,
+                    _ => command.target().map_or("", |t| &t.name),
+                };
+                return Err(format!("\"{}\" did not appear", short(name, 60)));
+            }
+            tokio::time::sleep(AGAIN).await;
+        }
+    }
+
     async fn act(
         &mut self,
         driver: &mut Driver,
@@ -952,6 +1047,13 @@ mod tests {
                 .replace("MS", "5");
             assert!(matches!(lines::parse(&example), Ok(Some(_))), "{example}");
         }
+    }
+
+    #[test]
+    fn a_step_without_a_number_is_ahead_of_the_picture() {
+        let ahead = |line: &str| is_ahead(&lines::parse(line).unwrap().unwrap());
+        assert!(ahead("press \"Save\"") && ahead("fill \"To\" \"a\"") && ahead("until \"Inbox\""));
+        assert!(!ahead("press \"Save\" #3") && !ahead("click 3 4") && !ahead("key Enter"));
     }
 
     #[test]

@@ -11,6 +11,11 @@ use tokio::process::{Child, ChildStdin, ChildStdout};
 /// The first call can wait for the user to answer the system's permission dialog.
 const FIRST: Duration = Duration::from_secs(120);
 const NEXT: Duration = Duration::from_secs(45);
+/// What windows get to react before the next look: at least this, and no longer than that.
+const LEAST: Duration = Duration::from_millis(280);
+const MOST: Duration = Duration::from_millis(2500);
+/// How long the window of something that was opened may take to come.
+const START: Duration = Duration::from_secs(5);
 
 /// The running server. Dropping it closes its input, on which it lets go of the mouse and ends.
 pub struct Driver {
@@ -28,6 +33,12 @@ pub struct View {
     /// JPEG, base64.
     pub picture: String,
     pub things: Vec<Thing>,
+    /// Title and program of each window.
+    windows: Vec<(String, String)>,
+    /// The model has not seen this one: it was only listed to find something by its name. Its
+    /// numbers and places say nothing about what the model wrote.
+    unseen: bool,
+    screen: u64,
     size: (f64, f64),
     /// Where the screen is on the desktop.
     place: Option<[f64; 4]>,
@@ -41,6 +52,11 @@ pub struct Thing {
     area: Option<[f64; 4]>,
     /// Its middle on the desktop.
     at: Option<(f64, f64)>,
+}
+
+/// A name as it is compared.
+fn plain(name: &str) -> String {
+    name.trim().trim_end_matches('…').to_lowercase()
 }
 
 fn four(v: &Value) -> Option<[f64; 4]> {
@@ -58,6 +74,7 @@ impl View {
                 data["size"][1].as_f64().unwrap_or(1.0),
             ),
             place: four(&data["place"]),
+            screen: data["screen"].as_u64().unwrap_or(0),
             ..View::default()
         };
         for part in content {
@@ -77,15 +94,50 @@ impl View {
                 at: t["at"][0].as_f64().zip(t["at"][1].as_f64()),
             })
             .collect();
+        let windows = data["windows"].as_array().into_iter().flatten();
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+        view.windows = windows.map(|w| (text(&w[0]), text(&w[1]))).collect();
         view
+    }
+
+    /// Nothing in the list is called this, so it may still have to appear.
+    pub fn lacks(&self, target: &Target) -> bool {
+        !target.name.trim().is_empty() && self.called(&target.name).is_empty()
+    }
+
+    /// Something in the list or a window is called this.
+    pub fn has(&self, name: &str) -> bool {
+        let part = plain(name);
+        let of = |t: &str| t.to_lowercase().contains(&part);
+        !self.called(name).is_empty()
+            || (!part.is_empty() && self.windows.iter().any(|(t, p)| of(t) || of(p)))
+    }
+
+    pub fn is_unseen(&self) -> bool {
+        self.unseen
+    }
+
+    /// The numbers of what is called `name`, or else of what starts with it.
+    fn called(&self, name: &str) -> Vec<usize> {
+        let name = plain(name);
+        let those = |same: &dyn Fn(&str) -> bool| -> Vec<usize> {
+            let names = self.things.iter().map(|t| plain(&t.name));
+            let found = names.enumerate().filter(|(_, n)| same(n));
+            found.map(|(i, _)| i + 1).collect()
+        };
+        let mut found = those(&|n| n == name);
+        if found.is_empty() && name.chars().count() >= 4 {
+            found = those(&|n| n.starts_with(&name));
+        }
+        found
     }
 
     /// Finds what the model means: the name decides, the number helps where names are the same.
     pub fn find(&self, target: &Target) -> Result<usize, String> {
-        let plain = |t: &str| t.trim().trim_end_matches('…').to_lowercase();
         let name = plain(&target.name);
         let numbered = target
             .number
+            .filter(|_| !self.unseen)
             .and_then(|n| Some((n, plain(&self.thing(n)?.name))));
         if let Some((n, its)) = &numbered {
             if *its == name {
@@ -98,16 +150,7 @@ impl View {
         if name.is_empty() {
             return Err("there is no such number".into());
         }
-        let called = |same: &dyn Fn(&str) -> bool| -> Vec<usize> {
-            let names = self.things.iter().map(|t| plain(&t.name));
-            let found = names.enumerate().filter(|(_, n)| same(n));
-            found.map(|(i, _)| i + 1).collect()
-        };
-        let mut found = called(&|n| n == name);
-        if found.is_empty() && name.chars().count() >= 4 {
-            found = called(&|n| n.starts_with(&name));
-        }
-        match found[..] {
+        match self.called(&name)[..] {
             [one] => Ok(one),
             [] => Err(format!("nothing in the list is called \"{}\"", target.name)),
             _ => Err(format!(
@@ -234,10 +277,38 @@ impl Driver {
         Ok(View::read(&result))
     }
 
+    /// Only the list, without a picture: for finding things by name.
+    pub async fn list(&mut self, window: Option<&str>) -> Result<View, String> {
+        let args = json!({ "window": window, "picture": false });
+        let result = self.call("look", args).await?;
+        Ok(View {
+            unseen: true,
+            ..View::read(&result)
+        })
+    }
+
+    /// Waits until the screen has reacted to the last action, or until the window of what was
+    /// `opened` is there; an error when none came.
+    pub async fn settle(&mut self, opened: Option<&str>) -> Result<(), String> {
+        let most = if opened.is_some() { START } else { MOST };
+        let (least, most) = (LEAST.as_millis() as u64, most.as_millis() as u64);
+        let args = json!({ "least": least, "most": most, "opened": opened });
+        self.call("settle", args).await.map(drop)
+    }
+
     /// Part of the screen, enlarged: JPEG, base64.
-    pub async fn zoom(&mut self, [x, y, width, height]: [f64; 4]) -> Result<String, String> {
+    pub async fn zoom(
+        &mut self,
+        view: &View,
+        [x, y, width, height]: [f64; 4],
+    ) -> Result<String, String> {
         let region = json!({ "x": x, "y": y, "width": width, "height": height });
-        let result = self.call("screenshot", json!({ "region": region })).await?;
+        let result = self
+            .call(
+                "screenshot",
+                json!({ "region": region, "screen": view.screen }),
+            )
+            .await?;
         let picture = result["content"][1]["data"].as_str();
         Ok(picture.unwrap_or_default().to_string())
     }
@@ -276,6 +347,9 @@ impl Driver {
             _ => return Err("that does not touch the computer".into()),
         };
         args["quick"] = json!(true);
+        if command.uses_picture() {
+            args["screen"] = json!(view.screen);
+        }
         let result = self.call(tool, args).await?;
         let text = result["content"][0]["text"].as_str();
         Ok(text.unwrap_or_default().to_string())
@@ -329,6 +403,33 @@ mod tests {
         assert_eq!(view.middle(&place("Send")), Some((20., 15.)));
         assert_eq!(view.middle(&place("Hidden")), None);
         assert_eq!(view.spot(&press("Hidden", Some(3))), None);
+    }
+
+    #[test]
+    fn numbers_only_count_on_what_the_model_saw() {
+        let thing = |name: &str| Thing {
+            kind: "button".into(),
+            name: name.into(),
+            area: None,
+            at: None,
+        };
+        let target = |name: &str, number| Target {
+            name: name.into(),
+            number,
+        };
+        let mut view = View {
+            things: vec![thing("Reply"), thing("Reply"), thing("Search mail")],
+            windows: vec![("Inbox - Mail".into(), "thunderbird".into())],
+            ..View::default()
+        };
+        assert_eq!(view.find(&target("Reply", Some(2))), Ok(2));
+        view.unseen = true;
+        assert!(view.find(&target("Reply", Some(2))).is_err());
+        assert_eq!(view.find(&target("Search mail", Some(1))), Ok(3));
+        assert!(!view.lacks(&target("Reply", None)) && !view.lacks(&target("", Some(9))));
+        assert!(view.lacks(&target("Send", None)));
+        assert!(view.has("inbox") && view.has("Search") && view.has("Thunderbird"));
+        assert!(!view.has("Drafts") && !view.has(""));
     }
 
     #[test]

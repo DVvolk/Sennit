@@ -12,12 +12,14 @@ mod linux;
 mod native;
 mod picture;
 mod server;
+mod still;
 
 pub use server::run_server;
 
 use image::RgbImage;
 use keys::Key;
 use std::path::Path;
+use still::Motion;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -48,6 +50,12 @@ trait Desktop {
     }
     /// Left, top, width and height of a screen on the desktop.
     fn place(&mut self, screen: usize) -> Option<[i32; 4]>;
+    /// The last movement on a screen, where a live picture of it can be followed.
+    fn motion(&mut self, _screen: usize) -> Option<Option<Motion>> {
+        None
+    }
+    /// Nothing is asked for a while: stop what costs power.
+    fn rest(&mut self) {}
 }
 
 #[cfg(target_os = "linux")]

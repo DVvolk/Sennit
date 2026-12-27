@@ -1,4 +1,5 @@
 pub mod apps;
+mod feed;
 pub mod outputs;
 pub mod portal;
 pub mod shortcut;

@@ -496,9 +496,15 @@ coordinates are pixels of the last screenshot (longest side at most 1568); the b
 screen, so display scaling stays in one place.
 
 - Wayland (`linux/portal.rs`): one RemoteDesktop + ScreenCast session gives input and the screens'
-  places; the video itself is never read. Pictures come from the Screenshot portal (the whole desktop, cut
-  to the screen; the file it leaves in Pictures is deleted at once). The system asks twice on first
+  places. Pictures come from its live video (`linux/feed.rs`): PipeWire, loaded while running, so the app also
+  starts without it. Only the last picture is kept, in memory, and the video rests after 10 s without requests.
+  It is asked for in the screen's exact pixels: KWin fits its picture into any other size, with borders, and clicks
+  would miss. Without it, or when the size is off, pictures come from the Screenshot portal (the whole desktop, cut
+  to the screen; the file it leaves in Pictures is deleted at once), which takes up to half a second. The system asks twice on first
   use: remote control (remembered with a token in `<data>/computer/`) and screenshots (remembered by the system).
+- After an action the server waits until the screen is still (`still.rs`, tool `settle`, not listed for Claude):
+  at least 0.3 s, then until nothing larger than a blinking cursor changed for 0.2 s, at most 2.5 s. A video that
+  played already before the action is not waited for. Without live video it is a fixed time.
 - X11 (`linux/x11.rs`), macOS and Windows (`native.rs`): `enigo` for input, the X server or `xcap` for
   pictures. macOS needs Accessibility and Screen Recording for Sennit.
 
@@ -531,7 +537,10 @@ can move one; the bubble measures itself and resizes its window, so nothing next
 - Quick way of working (`agents::pilot`, setting `assistant_quick`): one CLI is kept running (5 minutes after
   the last request) with its own short system prompt and no tools. It writes one command per line
   (`pilot/lines.rs`), and each is done the moment the line is complete, through the app's own
-  `--computer-server` (`pilot/driver.rs`); after at most 8 it gets a new look at the screen. `instant.rs` does
+  `--computer-server` (`pilot/driver.rs`); after at most 8 it gets a new look at the screen. Looks are what takes long, so it is told
+  to work ahead: `press`, `fill` and `until` wait up to 5 s for a name that is not there yet, and the step after `open`
+  waits for the new window (keys would end up in the old one). Such steps have a name and no number; numbers and pixels only
+  count on the picture the model saw (`View::unseen`). `instant.rs` does
   "scroll down", "new tab" or "open X" without a model. `agent "..."` hands the task to the full agent, which
   gets the conversation. For the rest of the app it is a `Run` like any other.
 - Buttons by name (`desktop::apps`, tool `look`): on Linux programs tell their buttons and fields over the

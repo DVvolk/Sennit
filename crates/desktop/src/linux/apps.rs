@@ -349,6 +349,15 @@ fn front(windows: &[Placed], wanted: impl Fn(&str, &str) -> bool) -> Option<&Pla
     Some(all.find(|w| w.active).unwrap_or(topmost))
 }
 
+fn as_window(w: &Placed, looked_into: bool) -> Window {
+    Window {
+        title: one_line(&w.title, 80),
+        program: one_line(&w.program, 40),
+        looked_into,
+        place: Some(w.place),
+    }
+}
+
 impl Atspi {
     fn look_once(&mut self, window: Option<&str>) -> Result<Look> {
         self.parts.clear();
@@ -407,12 +416,7 @@ impl Atspi {
             look.windows = placed_windows
                 .iter()
                 .filter(|w| w.normal)
-                .map(|w| Window {
-                    title: one_line(&w.title, 80),
-                    program: one_line(&w.program, 40),
-                    looked_into: front.as_ref() == Some(w),
-                    place: Some(w.place),
-                })
+                .map(|w| as_window(w, front.as_ref() == Some(w)))
                 .collect();
         }
 
@@ -499,6 +503,12 @@ impl Apps for Atspi {
 
     fn raise(&mut self, window: &str) -> Result<bool> {
         windows::raise(&self.session, &self.script, window)
+    }
+
+    fn front(&mut self) -> Option<Option<Window>> {
+        let mut windows = windows::list(&self.session, &self.script).ok()?;
+        windows.retain(|w| !is_ours(w.pid) || w.normal);
+        Some(front(&windows, |_, _| true).map(|w| as_window(w, true)))
     }
 
     fn take_keyboard(&mut self) {

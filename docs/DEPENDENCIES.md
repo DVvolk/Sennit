@@ -9,7 +9,7 @@ another dependency pulls it in anyway, so it costs no extra build time or size.
 
 ## Computer use
 
-`enigo` (mouse and keyboard on macOS, Windows and X11), `xcap` (screenshots on macOS and Windows only; on Linux it would link PipeWire), `ashpd` (the Wayland portals; already in the tree through gpui, keep its `async-io` feature: `tokio` would change it for gpui too), `wayland-client`/`wayland-protocols` (size of the whole desktop), `x11rb` (X11 screenshots), `global-hotkey` (the assistant's shortcut on macOS, Windows and X11: small, and three system APIs we would otherwise write by hand), `async-io`, `futures-lite`, `windows-sys`, `image`, `base64` (all already in the tree).
+`enigo` (mouse and keyboard on macOS, Windows and X11), `xcap` (screenshots on macOS and Windows only; on Linux it would link PipeWire), `ashpd` (the Wayland portals; already in the tree through gpui, keep its `async-io` feature: `tokio` would change it for gpui too), `wayland-client`/`wayland-protocols` (size of the whole desktop), `x11rb` (X11 screenshots), `global-hotkey` (the assistant's shortcut on macOS, Windows and X11: small, and three system APIs we would otherwise write by hand), `libloading` (loads PipeWire for the live picture of a screen, so it is not linked), `async-io`, `futures-lite`, `windows-sys`, `image`, `base64` (all already in the tree).
 
 ## Extensions
 

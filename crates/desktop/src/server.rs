@@ -1,5 +1,5 @@
 //! The MCP server: JSON-RPC, one message per line, over stdin and stdout.
-use crate::apps::{Apps, Look};
+use crate::apps::{is_called, Apps, Look, Window};
 use crate::picture::{self, Region};
 use crate::{keys, launch, Button, Desktop, Result};
 use serde_json::{json, Value};
@@ -16,6 +16,17 @@ const KNOWN_VERSIONS: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "20
 
 /// How long windows get to react before the screenshot that follows an action.
 const SETTLE: Duration = Duration::from_millis(500);
+/// The same where the screen can be followed: at least this long, then until it is still.
+const LEAST: Duration = Duration::from_millis(300);
+const MOST: Duration = Duration::from_millis(2500);
+/// A screen without movement for this long is still.
+const QUIET: Duration = Duration::from_millis(200);
+/// Programs draw their first window bit by bit.
+const QUIET_OPENED: Duration = Duration::from_millis(400);
+/// What a program that was just started gets where windows cannot be followed.
+const START: Duration = Duration::from_millis(1600);
+/// Without requests for this long the live picture rests.
+const IDLE: Duration = Duration::from_secs(10);
 /// Between the parts of a click or a key combination.
 const STEP: Duration = Duration::from_millis(25);
 const MAX_TEXT: usize = 10_000;
@@ -59,8 +70,21 @@ pub fn run_server(state_dir: &Path) {
         spots: Vec::new(),
         shown: Shown::new(),
         left_at: None,
+        looked_at: 0,
+        acted: None,
+        front: None,
     };
-    for line in rx {
+    loop {
+        let line = match rx.recv_timeout(IDLE) {
+            Ok(line) => line,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if let Some(desktop) = &mut server.desktop {
+                    desktop.rest();
+                }
+                continue;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
         if STOP.load(Ordering::SeqCst) {
             break;
         }
@@ -91,6 +115,12 @@ struct Server {
     shown: Shown,
     /// Where the pointer was after the last action, to notice the user taking the mouse.
     left_at: Option<(i32, i32)>,
+    /// The screen of the last look.
+    looked_at: usize,
+    /// When the last action was done, and whether the screen moved by itself before it.
+    acted: Option<(Instant, bool)>,
+    /// The window in front before something was opened, if that is known.
+    front: Option<Option<Window>>,
 }
 
 /// The pointer has to be this far off before it counts as the user's hand.
@@ -160,6 +190,11 @@ impl Server {
     fn call(&mut self, tool: &str, args: &Value) -> Result<Value> {
         if tool == "open" {
             let what = args["name"].as_str().unwrap_or_default();
+            self.front = match &mut self.apps {
+                Some(Some(apps)) => apps.front(),
+                _ => None,
+            };
+            self.acted = Some((Instant::now(), false));
             return match launch::open(what)? {
                 Some(name) => Ok(said(&format!("Opening {name}."))),
                 None => Err(format!(
@@ -191,7 +226,11 @@ impl Server {
                     height: number(r, "height")?,
                 }),
             };
+            self.looked_at = screen;
             return show(desktop.as_mut(), &mut self.shown, screen, count, region);
+        }
+        if tool == "settle" {
+            return self.settle(args).map(|()| said("Done."));
         }
         let apps = self
             .apps
@@ -201,8 +240,9 @@ impl Server {
                 Some(apps) => apps.look(args["window"].as_str())?,
                 None => Look::default(),
             };
-            let (answer, spots) = look(desktop.as_mut(), &mut self.shown, told, args)?;
+            let (answer, spots, screen) = look(desktop.as_mut(), &mut self.shown, told, args)?;
             self.spots = spots;
+            self.looked_at = screen;
             return Ok(answer);
         }
         if let Some((was, now)) = self.left_at.take().zip(desktop.pointer()) {
@@ -214,6 +254,7 @@ impl Server {
                 );
             }
         }
+        let restless = is_restless(desktop.as_mut(), self.looked_at);
         let done = match tool {
             "press_element" | "fill_element" | "raise_window" => {
                 element(desktop.as_mut(), apps, &self.spots, tool, args)
@@ -226,13 +267,109 @@ impl Server {
             }
         };
         self.left_at = desktop.pointer();
+        self.acted = Some((Instant::now(), restless));
         done?;
         if args["quick"] == true {
             return Ok(said("Done."));
         }
-        pause(SETTLE)?;
+        self.settle(&json!({}))?;
+        let desktop = self.desktop.as_mut().ok_or("no desktop")?;
         show(desktop.as_mut(), &mut self.shown, screen, count, None)
     }
+
+    /// Waits until the screen has reacted to the last action and is still again. With `opened`,
+    /// the name of what was opened, that is once its window is there: an error when none came.
+    /// `least` and `most` are in milliseconds; `least` is also what the wait is where the screen
+    /// cannot be followed.
+    fn settle(&mut self, args: &Value) -> Result<()> {
+        let time = |name: &str| args[name].as_u64().map(Duration::from_millis);
+        let most = time("most").unwrap_or(MOST);
+        let (began, restless) = self.acted.unwrap_or((Instant::now(), false));
+        let desktop = self.desktop.as_mut().ok_or("no desktop")?;
+        let left = |least: Duration| (began + least).saturating_duration_since(Instant::now());
+        let mut screen = self.looked_at;
+        let mut quiet = QUIET;
+        if let Some(name) = args["opened"].as_str() {
+            let (Some(Some(apps)), Some(before)) = (&mut self.apps, self.front.take()) else {
+                return pause(left(START));
+            };
+            quiet = QUIET_OPENED;
+            loop {
+                let window = match apps.front() {
+                    Some(window) => window,
+                    None => return pause(left(START)),
+                };
+                if let Some(window) = window.filter(|w| is_opened(w, before.as_ref(), name)) {
+                    if let Some((x, y)) = window.place.map(middle) {
+                        let places = places(desktop.as_mut())?;
+                        screen = on_screen(&places, x, y).map_or(screen, |s| s.0);
+                    }
+                    break;
+                }
+                if left(most).is_zero() {
+                    return Err(format!(
+                        "no new window came to the front after opening \u{201c}{name}\u{201d}"
+                    ));
+                }
+                pause(Duration::from_millis(100))?;
+            }
+        }
+        let shown = Instant::now();
+        if desktop.motion(screen).is_none() {
+            let rest = time("least").unwrap_or(SETTLE);
+            return pause(left(rest).max(if quiet == QUIET {
+                Duration::ZERO
+            } else {
+                quiet
+            }));
+        }
+        pause(left(time("least").unwrap_or(LEAST)))?;
+        // A program that opened its window gets some time to fill it, however long that took.
+        let end = if quiet == QUIET { began } else { shown } + MOST.min(most);
+        while !restless && Instant::now() < end {
+            let now = Instant::now();
+            // Where nothing moved, a new window may still be about to be drawn.
+            let from = if quiet == QUIET { None } else { Some(shown) };
+            let last = desktop.motion(screen).flatten().map(|m| m.last).max(from);
+            if last.is_none_or(|last| now.saturating_duration_since(last) >= quiet) {
+                break;
+            }
+            pause(STEP)?;
+        }
+        Ok(())
+    }
+}
+
+fn is_restless(desktop: &mut dyn Desktop, screen: usize) -> bool {
+    let motion = desktop.motion(screen).flatten();
+    motion.is_some_and(|m| m.restless(Instant::now()))
+}
+
+/// This window in front is what opening `name` led to: another one than before, or the program
+/// was in front already.
+fn is_opened(window: &Window, before: Option<&Window>, name: &str) -> bool {
+    let changed = before.is_none_or(|b| (&b.title, &b.program) != (&window.title, &window.program));
+    changed || is_called(&window.title, &window.program, name)
+}
+
+/// Where each screen is on the desktop.
+fn places(desktop: &mut dyn Desktop) -> Result<Vec<Option<[i32; 4]>>> {
+    let count = desktop.screen_count()?;
+    Ok((0..count).map(|i| desktop.place(i)).collect())
+}
+
+/// The screen a point of the desktop is on, and where on it.
+fn on_screen(places: &[Option<[i32; 4]>], x: i32, y: i32) -> Option<Spot> {
+    places.iter().enumerate().find_map(|(i, p)| {
+        let [left, top, w, h] = (*p)?;
+        let inside = x >= left && y >= top && x < left + w && y < top + h;
+        let part = |v: i32, from: i32, size: i32| f64::from(v - from) / f64::from(size);
+        inside.then(|| (i, part(x, left, w), part(y, top, h)))
+    })
+}
+
+fn middle([x, y, w, h]: [i32; 4]) -> (i32, i32) {
+    (x + w / 2, y + h / 2)
 }
 
 fn said(text: &str) -> Value {
@@ -240,25 +377,16 @@ fn said(text: &str) -> Value {
 }
 
 /// The screen, the windows, and what can be used in the one in front: as text and picture, and as
-/// data for the app's own assistant.
+/// data for the app's own assistant. With `picture` false it is only the list.
 fn look(
     desktop: &mut dyn Desktop,
     shown: &mut Shown,
     told: Look,
     args: &Value,
-) -> Result<(Value, Vec<Option<Spot>>)> {
+) -> Result<(Value, Vec<Option<Spot>>, usize)> {
     let count = desktop.screen_count()?;
-    let places: Vec<_> = (0..count).map(|i| desktop.place(i)).collect();
-    // The screen a point of the desktop is on, and where on it.
-    let on_screen = |x: i32, y: i32| {
-        places.iter().enumerate().find_map(|(i, p)| {
-            let [left, top, w, h] = (*p)?;
-            let inside = x >= left && y >= top && x < left + w && y < top + h;
-            let part = |v: i32, from: i32, size: i32| f64::from(v - from) / f64::from(size);
-            inside.then(|| (i, part(x, left, w), part(y, top, h)))
-        })
-    };
-    let middle = |[x, y, w, h]: [i32; 4]| (x + w / 2, y + h / 2);
+    let places = places(desktop)?;
+    let on_screen = |x: i32, y: i32| on_screen(&places, x, y);
     let window = told.windows.iter().find(|w| w.looked_into);
     let screen = match args["screen"].as_u64() {
         Some(i) => i as usize,
@@ -268,10 +396,15 @@ fn look(
             .and_then(|(x, y)| on_screen(x, y))
             .map_or(0, |s| s.0),
     };
-    let full = desktop.capture(screen)?;
-    let (w, h) = picture::shown_size(full.width(), full.height());
-    shown.insert(screen, (w, h));
-    let picture = picture::encode(&picture::prepare(&full, None)?)?;
+    let mut picture = None;
+    if args["picture"] != false {
+        let full = desktop.capture(screen)?;
+        let size = picture::shown_size(full.width(), full.height());
+        shown.insert(screen, size);
+        picture = Some(picture::encode(&picture::prepare(&full, None)?)?);
+    }
+    // Zero on a screen that was never shown: nothing on it can be pointed at then.
+    let (w, h) = shown.get(&screen).copied().unwrap_or_default();
 
     let mut text = format!("Screen {screen} of {count} (numbered from 0), {w}x{h}.");
     if !told.windows.is_empty() {
@@ -301,7 +434,7 @@ fn look(
         let size = [f64::from(w), f64::from(h)];
         let mut area = Value::Null;
         if let (Some((_, x, y)), Some([_, _, tw, th]), Some([_, _, sw, sh])) = (
-            spot.filter(|s| s.0 == screen),
+            spot.filter(|s| s.0 == screen && w > 0),
             t.place,
             places.get(screen).copied().flatten(),
         ) {
@@ -322,19 +455,26 @@ fn look(
     if told.more {
         text.push_str("\n(There is more in it than this.)");
     }
+    let mut content = vec![json!({ "type": "text", "text": text })];
+    if let Some(data) = picture {
+        content.push(json!({ "type": "image", "data": data, "mimeType": "image/jpeg" }));
+    }
+    let windows: Vec<_> = told
+        .windows
+        .iter()
+        .map(|w| [&w.title, &w.program])
+        .collect();
     let answer = json!({
-        "content": [
-            { "type": "text", "text": text },
-            { "type": "image", "data": picture, "mimeType": "image/jpeg" },
-        ],
+        "content": content,
         "structuredContent": {
             "screen": screen,
             "size": [w, h],
             "place": places.get(screen).copied().flatten(),
             "things": things,
+            "windows": windows,
         },
     });
-    Ok((answer, spots))
+    Ok((answer, spots, screen))
 }
 
 /// Uses something of the last look by its number, with the mouse only when there is no other way.
@@ -704,6 +844,7 @@ mod tests {
     use super::*;
     use crate::apps::Thing;
     use crate::keys::Key;
+    use crate::still::Motion;
     use image::RgbImage;
     use std::cell::RefCell;
 
@@ -837,7 +978,101 @@ mod tests {
             spots: vec![Some((0, 0.5, 0.25)), None],
             shown: Shown::from([(0, (1568, 882))]),
             left_at: None,
+            looked_at: 0,
+            acted: None,
+            front: None,
         }
+    }
+
+    #[test]
+    fn a_list_alone_has_no_picture() {
+        let (answer, _) = call("look", json!({ "picture": false }));
+        assert_eq!(answer["content"].as_array().unwrap().len(), 1);
+        assert_eq!(answer["structuredContent"]["size"], json!([1568, 882]));
+        let mut s = server();
+        s.shown.clear();
+        let answer = s.call("look", &json!({ "picture": false })).unwrap();
+        let thing = &answer["structuredContent"]["things"][0];
+        assert!(thing["area"].is_null() && thing["at"].is_array(), "{thing}");
+    }
+
+    #[test]
+    fn knows_what_opening_led_to() {
+        let window = |title: &str, program: &str| Window {
+            title: title.into(),
+            program: program.into(),
+            looked_into: true,
+            place: None,
+        };
+        let (mail, web) = (window("Inbox", "mail"), window("News", "firefox"));
+        assert!(is_opened(&web, Some(&mail), "Firefox") && is_opened(&web, None, "x"));
+        assert!(
+            is_opened(&web, Some(&web), "firefox"),
+            "it was in front already"
+        );
+        assert!(!is_opened(&mail, Some(&mail), "firefox"));
+    }
+
+    /// Moves for 0.6 s after it is made, or all the time.
+    struct Moving(Instant, bool);
+
+    impl Desktop for Moving {
+        fn screen_count(&mut self) -> Result<usize> {
+            Ok(1)
+        }
+        fn capture(&mut self, _: usize) -> Result<RgbImage> {
+            Err("not needed".into())
+        }
+        fn move_to(&mut self, _: usize, _: f64, _: f64) -> Result<()> {
+            Ok(())
+        }
+        fn button(&mut self, _: Button, _: bool) -> Result<()> {
+            Ok(())
+        }
+        fn scroll(&mut self, _: i32, _: i32) -> Result<()> {
+            Ok(())
+        }
+        fn key(&mut self, _: Key, _: bool) -> Result<()> {
+            Ok(())
+        }
+        fn type_char(&mut self, _: char) -> Result<()> {
+            Ok(())
+        }
+        fn place(&mut self, _: usize) -> Option<[i32; 4]> {
+            None
+        }
+        fn motion(&mut self, _: usize) -> Option<Option<Motion>> {
+            let end = self.0 + Duration::from_millis(600);
+            let last = if self.1 {
+                Instant::now()
+            } else {
+                Instant::now().min(end)
+            };
+            Some(Some(Motion {
+                since: self.0,
+                last,
+            }))
+        }
+    }
+
+    #[test]
+    fn waits_until_the_screen_is_still() {
+        let settle = |always, restless, most: u64| {
+            let mut s = server();
+            let start = Instant::now();
+            s.desktop = Some(Box::new(Moving(start, always)));
+            s.acted = Some((start, restless));
+            s.call("settle", &json!({ "least": 100, "most": most }))
+                .unwrap();
+            start.elapsed().as_millis()
+        };
+        let took = settle(false, false, 5000);
+        assert!((780..1500).contains(&took), "{took}");
+        // It does not wait for a video to end, nor longer than it may.
+        let took = settle(true, true, 5000);
+        assert!((100..500).contains(&took), "{took}");
+        let took = settle(true, false, 400);
+        assert!((400..900).contains(&took), "{took}");
     }
 
     #[test]

@@ -45,6 +45,11 @@ pub trait Apps {
     fn fill(&mut self, i: usize, text: &str) -> Result<bool>;
     /// Brings a window to the front. `Ok(false)`: there is none like it, or no way to.
     fn raise(&mut self, window: &str) -> Result<bool>;
+    /// The window in front, without what is in it: `Some(None)` when there is none, `None` when
+    /// that cannot be told quickly.
+    fn front(&mut self) -> Option<Option<Window>> {
+        None
+    }
     /// Gives the keyboard to the window in front when the assistant's own bubble has it, so keys
     /// do not end up there.
     fn take_keyboard(&mut self) {}
@@ -68,7 +73,6 @@ pub fn open(state_dir: &std::path::Path) -> Option<Box<dyn Apps>> {
 }
 
 /// `what` names this window: part of its title or program, whatever the case.
-#[cfg(any(target_os = "linux", test))]
 pub fn is_called(title: &str, program: &str, what: &str) -> bool {
     let what = plain(what);
     !what.is_empty() && (plain(title).contains(&what) || plain(program).contains(&what))

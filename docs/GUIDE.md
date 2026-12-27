@@ -86,7 +86,7 @@ every account.
 
 Press the robot in the left bar and a round button floats above all
 your programs until you close it or Sennit; it never appears by itself at startup. Press it and talk, or hold Ctrl+Alt+Space in any program while you talk. It does each step as
-soon as it thinks of it, shows with a pointer of its own where it works, and answers in a bubble. Ask it to show
+soon as it thinks of it, works ahead while a page or program is still opening, shows with a pointer of its own where it works, and answers in a bubble. Ask it to show
 you how, and it points without clicking. It asks before it presses something that sends, deletes or
 pays. It only listens when you ask it to; a setting lets it listen again after each reply.
 Settings also has its place on the screen (top middle, left or right) and its Claude model. Stop, Escape in the bubble, or the same shortcut ends it at

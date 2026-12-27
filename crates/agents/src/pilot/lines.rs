@@ -23,6 +23,8 @@ pub enum Command {
     Window(String),
     Raise(String),
     Wait(f64),
+    /// Go on once something or some window with this name is there.
+    Until(String),
     Zoom([f64; 4]),
     /// Point at it for the user, without touching it.
     Show(Place, String),
@@ -68,6 +70,25 @@ impl Target {
             }
         }
         (named || target.number.is_some()).then_some((target, rest))
+    }
+}
+
+impl Command {
+    /// What it needs from the list.
+    pub fn target(&self) -> Option<&Target> {
+        match self {
+            Self::Press(t) | Self::Fill(t, _) | Self::Show(Place::Thing(t), _) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// It names a place on the picture.
+    pub fn uses_picture(&self) -> bool {
+        use Command::*;
+        matches!(
+            self,
+            Click { .. } | Move(..) | Drag(_) | Scroll(..) | Show(Place::At(..), _)
+        )
     }
 }
 
@@ -159,6 +180,7 @@ pub fn parse(line: &str) -> Result<Option<Command>, String> {
         "window" => Command::Window(text(rest)?),
         "raise" => Command::Raise(text(rest)?),
         "wait" => Command::Wait((numbers(1)?[0] / 1000.0).clamp(0.0, 20.0)),
+        "until" => Command::Until(text(rest)?),
         "zoom" => Command::Zoom(four()?),
         "say" => Command::Say(text(rest)?),
         "ask" => Command::Ask(text(rest)?),
@@ -374,6 +396,7 @@ mod tests {
             Command::Show(Place::At(40., 50.), "Here.".into())
         );
         assert_eq!(one("wait 1500"), Command::Wait(1.5));
+        assert_eq!(one("until \"Inbox\""), Command::Until("Inbox".into()));
         assert_eq!(one("- `done`"), Command::Done(String::new()));
         assert_eq!(parse("  ").unwrap(), None);
         assert_eq!(parse("```").unwrap(), None);

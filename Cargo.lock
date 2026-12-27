@@ -1433,6 +1433,7 @@ dependencies = [
  "futures-lite",
  "global-hotkey",
  "image",
+ "libloading",
  "serde",
  "serde_json",
  "wayland-client",
