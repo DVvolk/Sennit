@@ -33,6 +33,8 @@ pub enum Command {
     Done(String),
     /// Hand the task to the full agent.
     Agent(String),
+    /// The same request can be done with the same steps another time.
+    Repeatable,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -187,6 +189,7 @@ pub fn parse(line: &str) -> Result<Option<Command>, String> {
         "done" if rest.is_empty() => Command::Done(String::new()),
         "done" => Command::Done(text(rest)?),
         "agent" => Command::Agent(text(rest)?),
+        "repeatable" => Command::Repeatable,
         _ => return Err(wrong()),
     };
     Ok(Some(command))
@@ -334,14 +337,23 @@ pub fn is_risky_key(keys: &str) -> bool {
     }
 }
 
+const NO: [&str; 10] = [
+    "no", "not", "don", "nee", "niet", "stop", "wait", "wacht", "nein", "non",
+];
+
+/// The user does not want what was done just before.
+pub fn is_no(text: &str) -> bool {
+    let text = text.to_lowercase();
+    let mut words = text.split(|c: char| !c.is_alphanumeric());
+    let first = words.find(|w| !w.is_empty());
+    first.is_some_and(|w| NO.contains(&w) || ["wrong", "undo", "fout", "verkeerd"].contains(&w))
+}
+
 /// The user agreed to what was asked just before.
 pub fn is_yes(text: &str) -> bool {
     const YES: [&str; 22] = [
         "yes", "yeah", "yep", "yup", "ok", "okay", "sure", "go", "do", "please", "correct", "ja",
         "jazeker", "jawel", "prima", "doe", "graag", "oui", "si", "sí", "klar", "sim",
-    ];
-    const NO: [&str; 10] = [
-        "no", "not", "don", "nee", "niet", "stop", "wait", "wacht", "nein", "non",
     ];
     let text = text.to_lowercase();
     let words: Vec<&str> = text
@@ -473,5 +485,7 @@ mod tests {
         ] {
             assert!(!is_yes(no), "{no}");
         }
+        assert!(is_no("No, the other one") && is_no("Wrong tab.") && is_no("nee"));
+        assert!(!is_no("open my notes") && !is_no(""));
     }
 }

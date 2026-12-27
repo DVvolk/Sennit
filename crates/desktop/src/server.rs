@@ -477,7 +477,7 @@ fn look(
     let windows: Vec<_> = told
         .windows
         .iter()
-        .map(|w| [&w.title, &w.program])
+        .map(|w| json!([w.title, w.program, w.looked_into]))
         .collect();
     let answer = json!({
         "content": content,

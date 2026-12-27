@@ -35,6 +35,8 @@ pub struct View {
     pub things: Vec<Thing>,
     /// Title and program of each window.
     windows: Vec<(String, String)>,
+    /// The window that is looked into, of those.
+    front: Option<usize>,
     /// The model has not seen this one: it was only listed to find something by its name. Its
     /// numbers and places say nothing about what the model wrote.
     unseen: bool,
@@ -96,7 +98,9 @@ impl View {
             .collect();
         let windows = data["windows"].as_array().into_iter().flatten();
         let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
-        view.windows = windows.map(|w| (text(&w[0]), text(&w[1]))).collect();
+        let windows: Vec<&Value> = windows.collect();
+        view.front = windows.iter().position(|w| w[2] == true);
+        view.windows = windows.iter().map(|w| (text(&w[0]), text(&w[1]))).collect();
         view
     }
 
@@ -111,6 +115,19 @@ impl View {
         let of = |t: &str| t.to_lowercase().contains(&part);
         !self.called(name).is_empty()
             || (!part.is_empty() && self.windows.iter().any(|(t, p)| of(t) || of(p)))
+    }
+
+    /// Title and program of the window that is looked into.
+    pub fn front(&self) -> Option<(&str, &str)> {
+        let (title, program) = self.windows.get(self.front?)?;
+        Some((title, program))
+    }
+
+    /// What the thing a command is about is called, if it is the only one with that name.
+    pub fn only(&self, command: &Command) -> Option<&str> {
+        let name = &self.thing(self.find(command.target()?).ok()?)?.name;
+        let same = self.things.iter().filter(|t| plain(&t.name) == plain(name));
+        (same.count() == 1).then_some(name)
     }
 
     pub fn is_unseen(&self) -> bool {
@@ -365,7 +382,8 @@ mod tests {
     fn knows_what_is_where() {
         let view = View::read(&json!({
             "content": [{ "type": "text", "text": "list" }, { "type": "image", "data": "abc" }],
-            "structuredContent": { "size": [100, 50], "place": [1000, 0, 200, 100], "things": [
+            "structuredContent": { "size": [100, 50], "place": [1000, 0, 200, 100],
+              "windows": [["Bubble", "x", false], ["Inbox", "mail", true]], "things": [
                 { "kind": "cell", "name": "Row", "area": [0, 0, 100, 50], "at": [1100, 50] },
                 { "kind": "button", "name": "Send", "area": [10, 10, 20, 10], "at": [1040, 30] },
                 { "kind": "button", "name": "Hidden", "area": null, "at": null },
@@ -391,6 +409,8 @@ mod tests {
         for wrong in [press("", Some(2)), press("Other", Some(2)), press("", None)] {
             assert_eq!(view.pressed(&wrong), None);
         }
+        assert_eq!(view.only(&press("send", None)), Some("Send"));
+        assert_eq!(view.front(), Some(("Inbox", "mail")));
         assert_eq!(view.pressed(&click(15., 15.)), Some("Send"));
         assert_eq!(view.pressed(&click(90., 40.)), Some("Row"));
         assert_eq!(view.spot(&press("Send", Some(2))), Some((1040., 30.)));
@@ -452,6 +472,13 @@ mod tests {
             })
         };
         assert_eq!(find("Close", Some(2)), Ok(2));
+        let press = |name: &str, number| {
+            Command::Press(Target {
+                name: name.into(),
+                number,
+            })
+        };
+        assert_eq!(view.only(&press("Close", Some(2))), None);
         assert!(find("Close", None).is_err() && find("Close", Some(3)).is_err());
         assert_eq!(find("Close all", None), Ok(3));
         assert!(find("Clo", None).is_err());

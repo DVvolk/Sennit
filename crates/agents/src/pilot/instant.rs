@@ -71,7 +71,7 @@ fn program(said: &str) -> Option<String> {
 }
 
 /// In small letters, without politeness and without the marks speech recognition adds.
-fn tidy(text: &str) -> String {
+pub fn tidy(text: &str) -> String {
     let small = text.trim().to_lowercase();
     // A comma or a full stop inside means more than one thing was said.
     let mut said = small

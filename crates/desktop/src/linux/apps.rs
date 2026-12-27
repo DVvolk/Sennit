@@ -72,9 +72,11 @@ pub struct Atspi {
     turned_on: bool,
     /// Programs may still have to start telling.
     fresh: bool,
-    /// Programs built on Chromium that were asked to tell what is in their windows.
-    woken: HashSet<Part>,
+    /// The windows that were looked into before.
+    known: HashSet<Part>,
     script: PathBuf,
+    /// The last look was the first into one of its windows.
+    first: bool,
     /// A program was woken in the last look, so it is not telling everything yet.
     waking: bool,
     /// Something in the last look was still being made: an empty page, or a button without a place.
@@ -136,8 +138,9 @@ impl Atspi {
             session,
             turned_on: on == Some(false),
             fresh: on != Some(true),
-            woken: HashSet::new(),
+            known: HashSet::new(),
             script: state_dir.join("windows.js"),
+            first: false,
             waking: false,
             unfinished: false,
             parts: Vec::new(),
@@ -243,15 +246,11 @@ impl Atspi {
     /// Chromium, and with it Chrome, Discord, VS Code and many more, only tells that it has a
     /// window until someone asks for the attributes of one. True: this one starts telling now.
     fn wake(&mut self, frame: &Part) -> bool {
-        if self.woken.contains(frame) {
-            return false;
-        }
         let app = Part {
             bus: frame.bus.clone(),
             path: ROOT.into(),
         };
         let toolkit: Option<String> = self.property(&app, APPLICATION, "ToolkitName");
-        self.woken.insert(frame.clone());
         if toolkit.as_deref() != Some("Chromium") {
             return false;
         }
@@ -401,6 +400,7 @@ impl Atspi {
     fn look_once(&mut self, window: Option<&str>) -> Result<Look> {
         self.parts.clear();
         self.unfinished = false;
+        self.first = false;
         self.waking = false;
         // The topmost first; empty on desktops that do not tell.
         let mut placed_windows = windows::list(&self.session, &self.script).unwrap_or_default();
@@ -469,7 +469,10 @@ impl Atspi {
                 .collect();
             order.push(target);
             for frame in order {
-                self.waking |= self.wake(&frame.part);
+                if self.known.insert(frame.part.clone()) {
+                    self.first = true;
+                    self.waking |= self.wake(&frame.part);
+                }
                 let size = self.extents(&frame.part, false);
                 let origin = placed(frame, size, &placed_windows).map(|w| origin(w, size));
                 let part = frame.part.clone();
@@ -484,7 +487,7 @@ impl Apps for Atspi {
     fn look(&mut self, window: Option<&str>) -> Result<Look> {
         let fresh = self.fresh;
         let mut look = self.look_once(window)?;
-        let fresh = fresh || self.waking;
+        let fresh = fresh || self.waking || (self.first && self.unfinished);
         // Programs that just started telling do so bit by bit, web pages last. Settled is the same
         // thing three times, with nothing unfinished in it.
         let mut same = 0;

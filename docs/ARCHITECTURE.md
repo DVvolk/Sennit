@@ -544,6 +544,13 @@ can move one; the bubble measures itself and resizes its window, so nothing next
   count on the picture the model saw (`View::unseen`). `instant.rs` does
   "scroll down", "new tab" or "open X" without a model. `agent "..."` hands the task to the full agent, which
   gets the conversation. For the rest of the app it is a `Run` like any other.
+- What worked is done again without the model (`pilot/recall.rs`, setting `assistant_remember`): when the model writes
+  `repeatable` before `done`, the steps are kept in `<data>/computer/steps.json` under the words of the request.
+  Only steps by name, keys and typing are kept, each with the program it was meant for; a click at a pixel, a failed
+  step or a question spoils it, and what sends, deletes or pays is never kept or repeated. Repeating checks the
+  program and the name before each step and the title at the end. When something is different, the model goes on
+  from there and is told what was done. An entry is taken out while it is used, so Stop or a failure forgets it, as
+  does a "no" right after it.
 - Buttons by name (`desktop::apps`, tool `look`): on Linux programs tell their buttons and fields over the
   accessibility bus (AT-SPI), and a KWin script tells where windows are and which is in front. Pressing works in
   covered windows and leaves the mouse alone. The name decides what is pressed, not the number. The bus is

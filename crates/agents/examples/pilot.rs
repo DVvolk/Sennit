@@ -39,6 +39,7 @@ async fn main() {
             prior: i * 2,
             about: String::new(),
             model: Some(model.clone()),
+            memory: std::env::var_os("MEMORY").map(Into::into),
             server: McpServer {
                 name: "computer".into(),
                 transport: Transport::Stdio {

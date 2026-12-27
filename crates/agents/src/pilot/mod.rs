@@ -5,6 +5,7 @@
 mod driver;
 mod instant;
 mod lines;
+mod recall;
 
 use crate::backend::{AgentBackend, Run};
 use crate::claude::{parse_line, ClaudeBackend};
@@ -12,7 +13,9 @@ use crate::event::{AgentEvent, RunRequest};
 use crate::mcp::McpServer;
 use driver::{Driver, View};
 use lines::{short, Command};
+use recall::{goes_to_the_front, plain_title, Record, Task};
 use serde_json::{json, Value};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -60,6 +63,7 @@ show "name" #N "text"     point at it for the user without touching it, and tell
 say "text"                tell the user something and go on
 ask "question"            ask the user something and stop until they answer
 done "text"               the task is finished; one short sentence for the user
+repeatable                on the line before done: the app may do these same steps by itself when the user asks this again
 agent "task"              give the task to a slower assistant that can read and change files, run commands and search the web
 
 How to work:
@@ -72,6 +76,7 @@ How to work:
 - Do not wait after ordinary steps: the next picture is taken once the screen has reacted.
 - To open a program or a website use open, never the start menu or the address bar.
 - When the picture shows that the task is finished, write done. Do not say done in the same answer as the last action unless its result is certain.
+- Write repeatable when the same words, said another day, would mean exactly the same steps and the same reply. Not when a step or your reply came from what you read on the screen, from the date, or from what was said before.
 - A question that needs no action: answer it with done "...", in one to three plain sentences.
 - When the user asks how to do something, where something is, or to be shown or taught, do not do it for them: use show for each step that is on the screen now, then done with what comes after.
 - Speak the user's language in say, ask and done. They often speak to you, so words may be misheard: go by what makes sense.
@@ -94,6 +99,8 @@ struct Shared {
     uses: Mutex<u64>,
     /// What the user was asked about last.
     asked: Mutex<Option<Asked>>,
+    /// The request that was just done the way it was done before.
+    repeated: Mutex<Option<String>>,
     spot: watch::Sender<Option<Spot>>,
     /// When the user last moved the mouse over the assistant.
     touched: Mutex<Option<Instant>>,
@@ -147,6 +154,9 @@ pub struct Request {
     pub model: Option<String>,
     /// The app's screen control server.
     pub server: McpServer,
+    /// Where to remember the steps of requests that can be done again without the model; `None`:
+    /// do not.
+    pub memory: Option<PathBuf>,
 }
 
 fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -160,6 +170,7 @@ impl Default for Pilot {
                 warm: Mutex::new(None),
                 uses: Mutex::new(0),
                 asked: Mutex::new(None),
+                repeated: Mutex::new(None),
                 spot: watch::channel(None).0,
                 touched: Mutex::new(None),
             }),
@@ -312,6 +323,42 @@ impl Pilot {
             driver = Some(at_hand);
         }
 
+        let words = instant::tidy(&request.message);
+        let memory = request.memory.as_deref();
+        let repeated = locked(&self.shared.repeated).take();
+        if let Some((memory, before)) = memory.zip(repeated) {
+            if lines::is_no(&request.message) {
+                drop(recall::take(memory, &before));
+            }
+        }
+        // What the model has to know when it takes over.
+        let mut so_far = None;
+        // Taken out until it went well: when it fails or the user stops it, it is forgotten.
+        let known = memory
+            .filter(|_| asked.is_none())
+            .and_then(|m| recall::take(m, &words));
+        if let Some((memory, task)) = memory.zip(known) {
+            let mut at_hand = match driver.take() {
+                Some(d) => d,
+                None => Driver::start(&request.server)?,
+            };
+            match turn.repeat(&mut at_hand, &task).await {
+                Ok(()) => {
+                    let text = turn.finish(task.reply.clone()).await;
+                    recall::keep(memory, task);
+                    *locked(&self.shared.repeated) = Some(words);
+                    // One that has not been told anything yet can still be used.
+                    self.keep(cli.filter(|_| knows == 0), at_hand, setup, 0);
+                    return Ok(Some(text));
+                }
+                // Nothing was done, so it may still be right another time.
+                Err(None) => recall::keep(memory, task),
+                Err(note) => so_far = note,
+            }
+            driver = Some(at_hand);
+        }
+        let mut record = Record::new(memory.is_some() && asked.is_none() && so_far.is_none());
+
         // Both take a moment; neither waits for the other.
         let looking = async {
             let mut driver = match driver.take() {
@@ -344,7 +391,7 @@ impl Pilot {
             Some(Asked::Question) if agreed => Some(Allowed::One),
             _ => None,
         };
-        let mut notes: Vec<String> = not_pressed.into_iter().collect();
+        let mut notes: Vec<String> = not_pressed.into_iter().chain(so_far).collect();
         let mut message = if fresh {
             request.full.prompt.clone()
         } else {
@@ -405,26 +452,35 @@ impl Pilot {
                     )
                     .await;
                 if let Err(e) = waited {
+                    record.spoil();
                     notes.push(e);
                     acted = true;
                     skip = true;
                     continue;
                 }
                 match command {
-                    Command::Until(_) => acted = true,
+                    Command::Until(_) => {
+                        record.add(&command, None, None);
+                        acted = true;
+                    }
+                    Command::Repeatable => record.repeatable = true,
                     Command::Say(text) => turn.say(&text).await,
-                    Command::Show(..) => match turn.show(&mut driver, &command, &view).await {
-                        Ok(()) => done_something = true,
-                        Err(e) => {
-                            notes.push(format!("show: {e}"));
-                            acted = true;
-                            skip = true;
+                    Command::Show(..) => {
+                        record.spoil();
+                        match turn.show(&mut driver, &command, &view).await {
+                            Ok(()) => done_something = true,
+                            Err(e) => {
+                                notes.push(format!("show: {e}"));
+                                acted = true;
+                                skip = true;
+                            }
                         }
-                    },
+                    }
                     Command::Done(text) => end = Some(End::Done(text)),
                     Command::Ask(text) => end = Some(End::Ask(text, Asked::Question)),
                     Command::Agent(task) => end = Some(End::Agent(task)),
                     Command::Window(name) => {
+                        record.spoil();
                         window = Some(name);
                         acted = true;
                         skip = true;
@@ -438,6 +494,7 @@ impl Pilot {
                         skip = true;
                     }
                     command => {
+                        record.add(&command, view.only(&command), view.front().map(|f| f.1));
                         let name = view.pressed(&command).map(str::to_owned);
                         if let Some(name) = needs_a_yes(&command, name.as_deref(), &mut allowed) {
                             let question = format!("Shall I press \u{201c}{name}\u{201d}?");
@@ -446,10 +503,7 @@ impl Pilot {
                         }
                         acted = true;
                         done_something = true;
-                        expect = matches!(
-                            command,
-                            Command::Press(_) | Command::Click { .. } | Command::Key(_)
-                        );
+                        expect = is_a_press(&command);
                         match turn.act(&mut driver, &command, Some(&view)).await {
                             Ok(_) => {
                                 if let Command::Open(name) = command {
@@ -459,6 +513,7 @@ impl Pilot {
                                 }
                             }
                             Err(e) => {
+                                record.spoil();
                                 notes.push(format!("{} failed: {e}", describe(&command, &view)));
                                 skip = true;
                             }
@@ -468,6 +523,12 @@ impl Pilot {
             }
             match end {
                 Some(End::Done(text)) => {
+                    // Only a picture that came after the last step shows how it ended.
+                    let end = view.front().filter(|_| !acted).map(|f| plain_title(f.0));
+                    let task = record.finish(words, &text, end);
+                    if let Some((memory, task)) = memory.zip(task) {
+                        recall::keep(memory, task);
+                    }
                     let text = turn.finish(text).await;
                     self.keep(Some(cli), driver, setup, request.prior + 2);
                     return Ok(Some(text));
@@ -627,6 +688,12 @@ fn uses_mouse(command: &Command) -> bool {
     matches!(command, Click { .. } | Move(..) | Drag(_) | Scroll(..))
 }
 
+/// It mostly leads to something.
+fn is_a_press(command: &Command) -> bool {
+    use Command::*;
+    matches!(command, Press(_) | Click { .. } | Key(_))
+}
+
 /// Written about something that is not on the picture yet: it has a name but no number.
 fn is_ahead(command: &Command) -> bool {
     matches!(command, Command::Until(_)) || command.target().is_some_and(|t| t.number.is_none())
@@ -662,7 +729,7 @@ impl Turn<'_> {
         use Command::*;
         if matches!(
             command,
-            Say(_) | Ask(_) | Done(_) | Agent(_) | Window(_) | Wait(_)
+            Say(_) | Ask(_) | Done(_) | Agent(_) | Window(_) | Wait(_) | Repeatable
         ) {
             return Ok(());
         }
@@ -709,6 +776,84 @@ impl Turn<'_> {
             }
             tokio::time::sleep(AGAIN).await;
         }
+    }
+
+    /// Does a request again the way it was done before. An error when the screen is not as it was
+    /// then: with a note for the model if something was done already, so it goes on from there.
+    async fn repeat(&mut self, driver: &mut Driver, task: &Task) -> Result<(), Option<String>> {
+        let mut done = Vec::new();
+        let result = self.steps_of(driver, task, &mut done).await;
+        result.map_err(|e| {
+            (!done.is_empty()).then(|| {
+                format!(
+                    "The app began to do this by itself, the way it was done before. Done so far: \
+                     {}. Then it stopped, because {e}. Look at the screen and finish the task from \
+                     there; do not repeat what was done.",
+                    done.join("; ")
+                )
+            })
+        })
+    }
+
+    async fn steps_of(
+        &mut self,
+        driver: &mut Driver,
+        task: &Task,
+        done: &mut Vec<String>,
+    ) -> Result<(), String> {
+        let mut view = View::default();
+        let mut opened = None;
+        let mut acted = false;
+        let mut expect = false;
+        for step in &task.steps {
+            let command = &step.command;
+            let front = goes_to_the_front(command);
+            if front && !acted {
+                view = driver.list(None).await?;
+            }
+            // Keys go wherever the keyboard is, so the last step has to have had its effect.
+            let blind = front && acted && opened.is_none() && command.target().is_none();
+            self.get_ready(driver, command, &mut view, &mut opened, None, acted)
+                .await?;
+            if blind {
+                driver.settle(None, expect).await?;
+                view = driver.list(None).await?;
+            }
+            if front {
+                let program = view.front().map(|f| f.1);
+                if program != step.program.as_deref() {
+                    return Err("another program is in front than then".into());
+                }
+                if command.target().is_some() && view.only(command).is_none() {
+                    return Err(format!("{} is not clear now", describe(command, &view)));
+                }
+                if needs_a_yes(command, view.pressed(command), &mut None).is_some() {
+                    return Err("the user has to be asked about the next step".into());
+                }
+            }
+            let does = describe(command, &view);
+            if !matches!(command, Command::Until(_)) {
+                done.push(does);
+                self.act(driver, command, Some(&view))
+                    .await
+                    .map_err(|e| format!("the last of these failed: {e}"))?;
+            }
+            acted = true;
+            expect = is_a_press(command);
+            if let Command::Open(name) = command {
+                opened = Some(name.clone());
+            }
+        }
+        if opened.is_some() || task.end.is_some() {
+            driver.settle(opened.as_deref(), expect).await?;
+        }
+        if let Some(end) = &task.end {
+            let view = driver.list(None).await?;
+            if view.front().map(|f| plain_title(f.0)).as_ref() != Some(end) {
+                return Err("the window in front at the end is not the one it was then".into());
+            }
+        }
+        Ok(())
     }
 
     async fn act(

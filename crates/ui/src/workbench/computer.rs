@@ -53,6 +53,11 @@ pub(crate) fn server() -> Option<McpServer> {
     server_from(std::path::Path::new("/.flatpak-info").exists())
 }
 
+/// Where the quick assistant keeps the steps of requests it can do again.
+pub(crate) fn remembered() -> PathBuf {
+    super::data_root().join("computer").join("steps.json")
+}
+
 /// How the app itself starts the server, for the quick assistant.
 pub(crate) fn own_server() -> Option<McpServer> {
     server_from(false)

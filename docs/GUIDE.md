@@ -88,7 +88,9 @@ Press the robot in the left bar and a round button floats above all
 your programs until you close it or Sennit; it never appears by itself at startup. Press it and talk, or hold Ctrl+Alt+Space in any program while you talk. It does each step as
 soon as it thinks of it, works ahead while a page or program is still opening, shows with a pointer of its own where it works, and answers in a bubble. Ask it to show
 you how, and it points without clicking. It asks before it presses something that sends, deletes or
-pays. It only listens when you ask it to; a setting lets it listen again after each reply.
+pays. Ask for the same thing in the same words again, and it repeats the steps that worked
+at once, without Claude; if the screen looks different, Claude takes over (a setting switches this off and forgets
+the steps). It only listens when you ask it to; a setting lets it listen again after each reply.
 Settings also has its place on the screen (top middle, left or right) and its Claude model. Stop, Escape in the bubble, or the same shortcut ends it at
 once; on macOS, Windows and X11 moving your mouse does too. You can also type. It asks for permission each time you start Sennit.
 `sennit --talk` does the same as the shortcut. On Linux it presses buttons by name in

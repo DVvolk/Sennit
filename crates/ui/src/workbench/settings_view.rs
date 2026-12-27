@@ -76,6 +76,9 @@ impl Workbench {
         );
         let edits = s.bool("allow_edits");
         self.allow_edits = edits;
+        if !s.bool("assistant_remember") {
+            let _ = std::fs::remove_file(super::computer::remembered());
+        }
         self.refresh_look(cx);
         // Language servers follow their switch.
         self.lsp_sync(window, cx);

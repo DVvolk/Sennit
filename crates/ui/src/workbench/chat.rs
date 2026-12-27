@@ -695,7 +695,9 @@ impl Workbench {
                 let about = instructions.clone();
                 let model = self.assistant_model().or_else(|| choice.model.clone());
                 let pilot = self.assistant.pilot.clone();
-                (pilot, message, prior, server, about, model)
+                let memory =
+                    (self.settings.bool("assistant_remember")).then(super::computer::remembered);
+                (pilot, message, prior, server, about, model, memory)
             });
         if assistant {
             instructions = format!("{instructions}\n\n{}", super::assistant::NOTE);
@@ -735,7 +737,7 @@ impl Workbench {
             let started = {
                 let _guard = bridge::enter();
                 match quick {
-                    Some((pilot, message, prior, server, about, model)) => {
+                    Some((pilot, message, prior, server, about, model, memory)) => {
                         Ok(pilot.start(agents::pilot::Request {
                             full: req,
                             message,
@@ -743,6 +745,7 @@ impl Workbench {
                             about,
                             model,
                             server,
+                            memory,
                         }))
                     }
                     None => crate::provider::start(provider, req),
