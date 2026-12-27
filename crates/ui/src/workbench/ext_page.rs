@@ -500,7 +500,7 @@ impl Workbench {
         let excess = logs.len().saturating_sub(50);
         logs.drain(..excess);
         if let Some(msg) = fx.notifications.last() {
-            self.editor_notice = format!("{name}: {msg}");
+            self.info_notice = format!("{name}: {msg}");
         }
         if !fx.inserts.is_empty() {
             if let Some(tab) = self.tabs.get(self.active) {
