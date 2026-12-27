@@ -213,6 +213,14 @@ pub static COMMANDS: &[Command] = &[
         wb::DeleteEntry
     ),
     cmd!(
+        "remote_trash",
+        "Trash on the server",
+        "Files",
+        "",
+        false,
+        wb::ShowRemoteTrash
+    ),
+    cmd!(
         "find_in_files",
         "Find in files",
         "Search",

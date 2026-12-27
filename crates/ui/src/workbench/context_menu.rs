@@ -176,6 +176,13 @@ pub(crate) fn build_menu(
                 w.collapse_all(cx)
             }));
     }
+    if t.remote {
+        menu = menu.item(item(
+            "Trash on the Server…",
+            IconName::Trash,
+            |w, _, win, cx| w.show_remote_trash(win, cx),
+        ));
+    }
     if !t.is_root {
         menu = menu
             .separator()

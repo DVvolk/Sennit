@@ -492,6 +492,14 @@ passphrase, host key) happens in a real terminal pane. For the AI on a remote fo
 is mounted with `sshfs` and the local CLI runs inside the mount; agent paths are translated
 back to server paths at the boundary.
 
+Deleting in the tree, and undoing a file the agent created, moves it to a trash on the server
+(`remote::trash`, panel in `workbench/remote_trash.rs`): the freedesktop.org layout, in the home
+folder's trash, or in `.Trash-<uid>` at the top of the disk when that is another one. It is always a
+rename, never a copy across disks. Where neither works the answer is `RemoteError::NoTrash`, and
+the tree asks before it deletes for good. The panel lists what came from inside the open folder;
+putting back never overwrites. What the agent itself deletes through the `sshfs` mount does not go
+through the trash.
+
 ## Extensions
 
 A package is a folder with `extension.toml` (themes, snippets, commands, completions, an

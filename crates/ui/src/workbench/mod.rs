@@ -67,6 +67,7 @@ mod proof_view;
 mod recover;
 mod remote_ai;
 mod remote_dialog;
+mod remote_trash;
 mod restore;
 pub(crate) use restore::saved_window_bounds;
 mod scm;
@@ -173,6 +174,7 @@ actions!(
         CloneRepository,
         NewFile,
         NewFolder,
+        ShowRemoteTrash,
         RenameEntry,
         DeleteEntry,
     ]
@@ -210,10 +212,22 @@ pub enum Status {
 /// A pending file operation in the tree, shown as a small inline prompt.
 #[derive(Clone)]
 pub enum FsPrompt {
-    NewFile { dir: PathBuf },
-    NewFolder { dir: PathBuf },
-    Rename { path: PathBuf },
-    Delete { path: PathBuf },
+    NewFile {
+        dir: PathBuf,
+    },
+    NewFolder {
+        dir: PathBuf,
+    },
+    Rename {
+        path: PathBuf,
+    },
+    Delete {
+        path: PathBuf,
+    },
+    /// Asked when the server has no trash for this place.
+    DeleteForever {
+        path: PathBuf,
+    },
 }
 
 pub struct AccountRow {
@@ -573,6 +587,7 @@ pub struct Workbench {
     // tree operations
     pub(crate) tree_selected: Option<PathBuf>,
     pub(crate) fs_prompt: Option<FsPrompt>,
+    pub(crate) remote_trash: Option<remote_trash::RemoteTrash>,
     /// The explorer's file clipboard: the path and whether it was cut (moved on paste).
     pub(crate) file_clip: Option<(PathBuf, bool)>,
     /// Folder the project search is limited to ("Find in Folder").
@@ -1136,6 +1151,7 @@ impl Workbench {
             editor_notice: String::new(),
             tree_selected: None,
             fs_prompt: None,
+            remote_trash: None,
             file_clip: None,
             search_scope: None,
             pending_cwd: None,
@@ -1696,6 +1712,9 @@ impl Render for Workbench {
         )
         .on_action(
             cx.listener(|this, _: &NewFile, window, cx| this.begin_fs(FsKind::NewFile, window, cx)),
+        )
+        .on_action(
+            cx.listener(|this, _: &ShowRemoteTrash, window, cx| this.show_remote_trash(window, cx)),
         )
         .on_action(cx.listener(|this, _: &NewFolder, window, cx| {
             this.begin_fs(FsKind::NewFolder, window, cx)

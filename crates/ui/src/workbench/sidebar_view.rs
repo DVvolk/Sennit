@@ -509,7 +509,7 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn sidebar_files(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar_files(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let Some(root) = self.workspace.clone() else {
             return div()
@@ -570,6 +570,7 @@ impl Workbench {
         let row_count = flat.len();
         self.tree_flat = flat;
         let prompt = self.view_fs_prompt(cx);
+        let trash = self.view_remote_trash(window, cx);
         let actions = div()
             .flex()
             .items_center()
@@ -589,16 +590,7 @@ impl Workbench {
                 ),
             )
             .child(
-                icon_button(
-                    "t-delete",
-                    IconName::Trash,
-                    if self.remote.is_some() {
-                        "Delete selected on the server"
-                    } else {
-                        "Move selected to trash"
-                    },
-                )
-                .on_click(
+                icon_button("t-delete", IconName::Trash, "Move selected to trash").on_click(
                     cx.listener(|this, _, window, cx| this.begin_fs(FsKind::Delete, window, cx)),
                 ),
             );
@@ -678,6 +670,7 @@ impl Workbench {
                     )
             }))
             .children(prompt.map(|p| div().px_3().pb_2().child(p)))
+            .children(trash.map(|p| div().px_3().pb_2().child(p)))
             .child(
                 div()
                     .id("file-tree")

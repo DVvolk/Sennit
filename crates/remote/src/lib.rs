@@ -10,6 +10,7 @@ use tokio::process::Command;
 mod files;
 mod mount;
 mod options;
+mod trash;
 pub use files::{FileStamp, RemoteEntry, RemoteError, SearchHit, SearchOptions, Session};
 
 /// Keeps `ssh` from flashing a console window on Windows (no effect elsewhere).
@@ -25,6 +26,7 @@ pub fn posix_path(p: &Path) -> String {
 }
 pub use mount::{is_mounted, mount, mount_point, sshfs_available, unmount};
 pub use options::{connect_timeout_secs, persist_hours, set_options, sshfs_cache_seconds};
+pub use trash::TrashEntry;
 
 /// A host entry parsed from `~/.ssh/config` (patterns like `*` are skipped).
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -42,6 +42,15 @@ pub(crate) async fn name_taken(dest: &Path) -> bool {
     false
 }
 
+/// How something was deleted.
+enum Deleted {
+    LocalTrash,
+    ServerTrash,
+    /// Not deleted: the server has no trash for this place.
+    NoTrash,
+    Forever,
+}
+
 /// What is being dragged in the file tree.
 #[derive(Clone)]
 pub(crate) struct DraggedPath {
@@ -320,7 +329,9 @@ impl Workbench {
                     },
                 );
             }
-            FsPrompt::Delete { path } => {
+            FsPrompt::Delete { ref path } | FsPrompt::DeleteForever { ref path } => {
+                let path = path.clone();
+                let forever = matches!(prompt, FsPrompt::DeleteForever { .. });
                 if path == root || !path.starts_with(&root) {
                     return fail(self, "Refusing to delete that.".into(), cx);
                 }
@@ -337,24 +348,49 @@ impl Workbench {
                 }
                 let p = path.clone();
                 let remote = self.remote.clone();
-                self.run_fs_op(
+                self.run_fs_op_with(
                     window,
                     cx,
                     async move {
                         if let Some(r) = remote {
-                            return r
-                                .delete(&p.to_string_lossy())
-                                .await
-                                .map_err(|e| format!("Could not delete: {e}"));
+                            let ps = p.to_string_lossy();
+                            if forever {
+                                return r
+                                    .delete(&ps)
+                                    .await
+                                    .map(|_| Deleted::Forever)
+                                    .map_err(|e| format!("Could not delete: {e}"));
+                            }
+                            return match r.trash(&ps).await {
+                                Ok(()) => Ok(Deleted::ServerTrash),
+                                Err(remote::RemoteError::NoTrash) => Ok(Deleted::NoTrash),
+                                Err(e) => Err(format!("Could not move to the trash: {e}")),
+                            };
                         }
                         tokio::task::spawn_blocking(move || {
-                            trash::delete(&p).map_err(|e| format!("Could not move to trash: {e}"))
+                            trash::delete(&p)
+                                .map(|_| Deleted::LocalTrash)
+                                .map_err(|e| format!("Could not move to trash: {e}"))
                         })
                         .await
                         .map_err(|e| e.to_string())
                         .and_then(|r| r)
                     },
-                    move |this, window, cx| {
+                    move |this, how, window, cx| {
+                        match how {
+                            Deleted::NoTrash => {
+                                this.fs_prompt = Some(FsPrompt::DeleteForever { path });
+                                return;
+                            }
+                            Deleted::ServerTrash => {
+                                this.info_notice = format!(
+                                    "Moved “{}” to the trash on the server. To put it back, right-click in the file tree and choose “Trash on the Server…”.",
+                                    file_name(&path)
+                                );
+                                this.load_remote_trash(window, cx);
+                            }
+                            Deleted::LocalTrash | Deleted::Forever => {}
+                        }
                         let removed: Vec<usize> = (0..this.tabs.len())
                             .filter(|&i| this.tabs[i].path.starts_with(&path))
                             .collect();
@@ -382,14 +418,27 @@ impl Workbench {
         op: impl std::future::Future<Output = Result<(), String>> + Send + 'static,
         done: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        self.run_fs_op_with(window, cx, op, move |this, (), window, cx| {
+            done(this, window, cx)
+        });
+    }
+
+    /// `run_fs_op` for an operation with a result.
+    fn run_fs_op_with<T: Send + 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        op: impl std::future::Future<Output = Result<T, String>> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         cx.spawn_in(window, async move |this, cx| {
             let res = bridge::run(op).await.and_then(|r| r);
             this.update_in(cx, |this, window, cx| {
                 match res {
-                    Ok(()) => {
+                    Ok(v) => {
                         this.fs_prompt = None;
                         this.editor_notice.clear();
-                        done(this, window, cx);
+                        done(this, v, window, cx);
                     }
                     Err(e) => {
                         this.flag_if_lost(&e);
@@ -416,8 +465,16 @@ impl Workbench {
             }
             FsPrompt::Rename { path } => (format!("Rename {}", file_name(path)), "Rename", true),
             FsPrompt::Delete { path } if self.remote.is_some() => (
-                format!("Permanently delete “{}” on the server?", file_name(path)),
-                "Delete",
+                format!("Move “{}” to the trash on the server?", file_name(path)),
+                "Move to trash",
+                false,
+            ),
+            FsPrompt::DeleteForever { path } => (
+                format!(
+                    "The server has no trash for this place. Delete “{}” for good? It cannot be put back.",
+                    file_name(path)
+                ),
+                "Delete for good",
                 false,
             ),
             FsPrompt::Delete { path } => (

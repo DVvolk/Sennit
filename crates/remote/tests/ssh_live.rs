@@ -72,6 +72,15 @@ async fn full_cycle_over_ssh() {
     s.rename(&f, &format!("{d}/it's a dir/renamed.txt"))
         .await
         .unwrap();
+    // To the trash and back. With REMOTE_TEST_DIR on another disk than the home folder this
+    // goes through `.Trash-<uid>` there.
+    s.trash(&format!("{d}/it's a dir")).await.unwrap();
+    assert!(!work.join("it's a dir").exists());
+    let gone = s.trash_list(&d).await.unwrap();
+    assert!(gone.len() == 1 && gone[0].is_dir, "{gone:?}");
+    s.trash_restore(&gone[0]).await.unwrap();
+    assert!(work.join("it's a dir/renamed.txt").exists());
+    assert!(s.trash_list(&d).await.unwrap().is_empty());
     s.delete(&format!("{d}/it's a dir")).await.unwrap();
     assert!(!work.join("it's a dir").exists());
     let err = s.resolve_dir("/nonexistent/x").await.unwrap_err();

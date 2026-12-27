@@ -57,15 +57,19 @@ pub enum RemoteError {
     Conflict,
     #[error("the file is too large to edit")]
     TooLarge,
+    #[error("the server has no trash for this place")]
+    NoTrash,
 }
 
-type Result<T> = std::result::Result<T, RemoteError>;
+pub(crate) type Result<T> = std::result::Result<T, RemoteError>;
 
 enum Transport {
     Ssh,
     /// Runs the script in a local `sh` (tests only).
     #[cfg(all(test, unix))]
-    Local,
+    Local {
+        data_home: Option<PathBuf>,
+    },
 }
 
 /// A connection to one host (shares the user's ssh multiplexing). Cheap to clone.
@@ -135,8 +139,19 @@ impl Session {
         Self {
             target: Target::alias("localhost").unwrap(),
             control_dir: PathBuf::new(),
-            transport: Transport::Local,
+            transport: Transport::Local { data_home: None },
             extra_args: Vec::new(),
+        }
+    }
+
+    /// Like `local`, with a trash of its own.
+    #[cfg(all(test, unix))]
+    pub(crate) fn local_with_data_home(dir: &std::path::Path) -> Self {
+        Self {
+            transport: Transport::Local {
+                data_home: Some(dir.into()),
+            },
+            ..Self::local()
         }
     }
 
@@ -208,8 +223,8 @@ impl Session {
     }
 
     /// Runs a script; returns stdout, or the error mapped from its exit code.
-    async fn run(&self, script: &str) -> Result<Vec<u8>> {
-        let mut cmd = match self.transport {
+    pub(crate) async fn run(&self, script: &str) -> Result<Vec<u8>> {
+        let mut cmd = match &self.transport {
             Transport::Ssh => {
                 let mut c = Command::new("ssh");
                 c.args(["-o", "BatchMode=yes", "-o"])
@@ -220,9 +235,12 @@ impl Session {
                 c
             }
             #[cfg(all(test, unix))]
-            Transport::Local => {
+            Transport::Local { data_home } => {
                 let mut c = Command::new("sh");
                 c.arg("-s");
+                if let Some(d) = data_home {
+                    c.env("XDG_DATA_HOME", d);
+                }
                 c
             }
         };
@@ -256,6 +274,7 @@ impl Session {
             Some(3) => Err(RemoteError::TooLarge),
             Some(4) => Err(RemoteError::Conflict),
             Some(7) => Err(RemoteError::Exists),
+            Some(9) => Err(RemoteError::NoTrash),
             // 255 is ssh's own failure (no connection, auth needed).
             Some(255) => match classify(&err) {
                 Check::NeedsTerminal(m) | Check::Unreachable(m) => {
@@ -435,7 +454,7 @@ st "$p""#,
         .map(|_| ())
     }
 
-    /// Permanently deletes a file or folder (no trash on the server).
+    /// Permanently deletes a file or folder. See `trash` for the way back.
     pub async fn delete(&self, path: &str) -> Result<()> {
         self.run(&format!(
             "p={}\ncase \"$p\" in /|'') echo 'refusing' >&2; exit 8;; esac\nrm -rf -- \"$p\"",

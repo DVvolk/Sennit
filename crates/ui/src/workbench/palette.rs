@@ -178,6 +178,11 @@ impl Workbench {
                 DisconnectRemote,
             ),
             item(
+                "Trash on the server",
+                &["ssh", "remote", "deleted", "restore", "undelete"],
+                ShowRemoteTrash,
+            ),
+            item(
                 "Settings",
                 &["preferences", "options", "config"],
                 ShowSettings,

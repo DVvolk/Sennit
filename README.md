@@ -126,8 +126,9 @@ history** across all of them, switching explicitly whenever you like.
 - **Skills**: a built-in library of short, practical skills (languages, code review, tests,
   debugging...) installed into each account's own config, plus import from a folder or git.
 - **Remote work over SSH**: browse and edit files on a server, search it, open a terminal in
-  it, and let the AI work on remote folders (via `sshfs`). Uses your system `ssh`, keys and
-  `~/.ssh/config`; the app never sees passwords or keys.
+  it, and let the AI work on remote folders (via `sshfs`). Deleted files go to a trash
+  on the server and can be put back. Uses your system `ssh`, keys and `~/.ssh/config`; the app
+  never sees passwords or keys.
 - **Your own look**: Settings > Appearance lets you pick every color yourself (window, side bar, code,
   terminal...), put a picture behind the whole window, and choose the fonts. Changes show at once, each
   color has a reset arrow, and "Reset all colors and the background" in the command palette brings the default back.

@@ -1524,7 +1524,12 @@ impl Workbench {
                     let ps = p.to_string_lossy().into_owned();
                     return match original {
                         Some(text) => r.write_file(&ps, text.as_bytes(), None).await.map(|_| ()),
-                        None => r.delete(&ps).await,
+                        None => match r.trash(&ps).await {
+                            Err(remote::RemoteError::NoTrash) => {
+                                return Err("the server has no trash for this place. Delete it in the file tree instead".into());
+                            }
+                            done => done,
+                        },
                     }
                     .map_err(|e| e.to_string());
                 }
