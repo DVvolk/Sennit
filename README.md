@@ -46,6 +46,9 @@ history** across all of them, switching explicitly whenever you like.
   regular expression, and skips what `.gitignore` lists. Each file keeps its own indentation
   (from `.editorconfig`, or as the file already has it). Unsaved edits come back after a crash.
   Start it with `sennit folder` or `sennit file:line`, or use "Open with".
+- **Source Control**: stage files or single parts, commit, pull and push, branches, merges, stashes,
+  remotes, tags and history. Rebase a branch and resolve its conflicts in the panel, or abort. A force
+  push first shows what it would replace, and stops if the remote changed in the meantime.
 - **Projects**: open or switch folders from the File menu or the folder name in the title bar
   (Ctrl+click a recent one for a new window; Ctrl+Shift+N opens an empty one). Each folder keeps
   its own open files and its own chats; chats from other folders are one click away in the list.

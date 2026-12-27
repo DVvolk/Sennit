@@ -503,6 +503,7 @@ pub struct Workbench {
     pub(crate) scm_branches: Vec<crate::git::Branch>,
     pub(crate) scm_remotes: Vec<crate::git::Remote>,
     pub(crate) scm_stashes: Vec<crate::git::Stash>,
+    pub(crate) scm_tags: Vec<crate::git::Tag>,
     pub(crate) scm_history: Vec<crate::git::Commit>,
     pub(crate) scm_open: scm_ops::ScmOpen,
     /// An inline form (new branch, add remote, ...) and its two text boxes.
@@ -1093,6 +1094,7 @@ impl Workbench {
             scm_branches: Vec::new(),
             scm_remotes: Vec::new(),
             scm_stashes: Vec::new(),
+            scm_tags: Vec::new(),
             scm_history: Vec::new(),
             scm_open: Default::default(),
             scm_prompt: None,

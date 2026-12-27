@@ -5,6 +5,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod rewrite;
+mod tags;
+pub use rewrite::*;
+pub use tags::*;
+
 /// How git sees one path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileState {
@@ -65,6 +70,8 @@ pub struct GitStatus {
     pub head: String,
     /// A merge is in progress (conflicts to resolve, then commit).
     pub merging: bool,
+    /// A rebase is in progress; HEAD is detached until it ends.
+    pub rebasing: Option<Rebase>,
     /// Every change, in git's order.
     pub changes: Vec<Change>,
     /// Branch name, or `detached`.
@@ -128,6 +135,9 @@ pub fn read_status(dir: &Path) -> Option<GitStatus> {
         .map(|h| h.trim().to_string())
         .unwrap_or_default();
     st.merging = git(dir, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_some();
+    if st.branch == "detached" {
+        st.rebasing = rebase_in_progress(dir);
+    }
     Some(st)
 }
 
@@ -217,6 +227,8 @@ fn run_raw(dir: &Path, args: &[&str]) -> Result<String, String> {
         // Never wait for a password: credentials are handled by the user's own git setup.
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
+        // Never wait for an editor either (rebase opens one); `:` keeps the text as it is.
+        .env("GIT_EDITOR", ":")
         .stdin(std::process::Stdio::null());
     if std::env::var_os("GIT_SSH_COMMAND").is_none() {
         cmd.env(
@@ -479,7 +491,8 @@ pub fn explain_push_error(e: String) -> String {
         return format!(
             "{first_line}\nThe remote has commits you do not have here (a new GitHub repository \
              often starts with a README). Fetch, then merge the remote branch from the branch \
-             menu (Merge origin/…), then push again."
+             menu (Merge origin/…), then push again. If you rebased or amended commits that \
+             were already pushed, use Force push… in the ⋯ menu instead."
         );
     }
     e
@@ -980,8 +993,8 @@ pub fn merge_branch(root: &Path, name: &str) -> Result<String, String> {
             "You are not on a branch (detached HEAD), so there is nothing to merge into.".into(),
         );
     }
-    if merge_in_progress(root) {
-        return Err("A merge is already in progress. Finish or abort it first.".into());
+    if merge_in_progress(root) || rebase_in_progress(root).is_some() {
+        return Err("A merge or rebase is already in progress. Finish or abort it first.".into());
     }
     let mut result = run(root, &["merge", "--no-edit", name]);
     // A project that started here and a repository created elsewhere (for example with a
@@ -1080,8 +1093,10 @@ pub fn clone_checked(url: &str, dest: &Path) -> Result<String, GitFailure> {
 
 // ---- conflicts, init -----------------------------------------------------------------
 
-/// Resolves a merge conflict in `rel` by taking our version or theirs, and stages it.
-pub fn resolve_conflict(root: &Path, rel: &str, ours: bool) -> Result<String, String> {
+/// Resolves a conflict in `rel` by taking the user's version or the other one, and stages it.
+pub fn resolve_conflict(root: &Path, rel: &str, mine: bool) -> Result<String, String> {
+    // A rebase replays the user's commits on the other branch, so there "ours" is the other one.
+    let ours = mine != rebase_in_progress(root).is_some();
     let side = if ours { "--ours" } else { "--theirs" };
     run(root, &["checkout", side, "--", rel])?;
     run(root, &["add", "--", rel])

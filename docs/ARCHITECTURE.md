@@ -159,6 +159,19 @@ word) is used line by line for searching, marking and replacing, so they always 
 walked with the `ignore` crate. On a server it is `grep` with the same switches (`-E` syntax), the
 fixed list of skipped folders and no `.gitignore`.
 
+### Source control
+
+`ui/git.rs` (with `git/tags.rs` and `git/rewrite.rs`) wraps the system `git`, UI-free; the panel is
+`workbench/scm*.rs`. What deletes or overwrites asks first through `ScmConfirm`. Git never waits for a
+password or an editor: logins go to the terminal, and `GIT_EDITOR=:` keeps messages as they are.
+
+- Rebase: HEAD is detached until it ends, so `GitStatus.rebasing` is only looked up then. Committing,
+  pushing and switching are off meanwhile. Git swaps "ours" and "theirs" during a rebase;
+  `resolve_conflict` takes "mine" and turns it around, so the buttons mean the same as in a merge.
+- Force push: `plan_force_push` notes the remote branch's commit and which changes there are missing
+  here. The question shows them, and the push carries exactly that commit as its lease, so a fetch in
+  between cannot widen what the user agreed to. It never pushes to a branch with another name.
+
 ### Language servers
 
 Language servers (`workbench/lsp_glue.rs`): one per language family (`lsp::servers::server_key`),

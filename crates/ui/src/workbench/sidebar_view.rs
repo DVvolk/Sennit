@@ -1128,7 +1128,10 @@ impl Workbench {
             .filter(|t| t.image.is_none())
             .map(|t| indent_menu(t.applied.hard_tabs, t.applied.tab_size, cx));
         let branch = self.git.as_ref().map(|g| {
-            let mut s = format!("⎇ {}", g.branch);
+            let mut s = match &g.rebasing {
+                Some(r) => format!("⎇ {} (rebasing)", r.branch),
+                None => format!("⎇ {}", g.branch),
+            };
             if g.ahead > 0 {
                 s.push_str(&format!(" ↑{}", g.ahead));
             }

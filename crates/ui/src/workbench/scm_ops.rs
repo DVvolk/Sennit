@@ -1,5 +1,5 @@
 //! What the Source Control panel can do beyond staging and committing: branches, remotes,
-//! stashes, history, discarding, amending, conflicts and single hunks. Everything that
+//! stashes, tags, history, discarding, amending, rebasing, conflicts and single hunks. Everything that
 //! deletes or overwrites goes through `ScmConfirm` first, and discarded changes are kept in
 //! the stash so they can be brought back.
 use super::scm::ScmDiff;
@@ -14,6 +14,7 @@ use std::path::PathBuf;
 pub struct ScmOpen {
     pub stashes: bool,
     pub remotes: bool,
+    pub tags: bool,
     pub history: bool,
 }
 
@@ -26,6 +27,8 @@ pub enum ScmPrompt {
     AddRemote,
     EditRemote(String),
     StashSave,
+    /// Tag the current commit: name and an optional message.
+    NewTag,
 }
 
 /// Something that needs an explicit yes before it happens.
@@ -48,6 +51,16 @@ pub enum ScmConfirm {
     DropStash(String),
     /// Amending a commit that is already on the remote rewrites published history.
     AmendPublished,
+    /// Replay this branch's commits on top of another one.
+    Rebase {
+        branch: String,
+        onto: String,
+    },
+    AbortRebase,
+    /// Leave out the commit the rebase stopped at.
+    SkipCommit,
+    DeleteTag(String),
+    ForcePush(git::ForcePush),
 }
 
 impl ScmConfirm {
@@ -104,12 +117,64 @@ impl ScmConfirm {
             ),
             Self::AmendPublished => (
                 "This commit is already on the remote. Amending it rewrites history there, and \
-                 the next push will be refused unless it is forced."
+                 the next push will be refused unless you use Force push… in the ⋯ menu."
                     .into(),
                 "Amend anyway",
             ),
+            Self::Rebase { branch, onto } => (
+                format!(
+                    "Rebase “{branch}” onto “{onto}”? Its own commits are made again on top of \
+                     “{onto}”, and merge commits in between are dropped. If “{branch}” was \
+                     already pushed, it needs a force push afterwards. If a commit conflicts, \
+                     the rebase stops so you can resolve it here."
+                ),
+                "Rebase",
+            ),
+            Self::AbortRebase => (
+                "Abort the rebase? The branch goes back to how it was before it started, and any \
+                 conflict fixes you made are lost."
+                    .into(),
+                "Abort rebase",
+            ),
+            Self::SkipCommit => (
+                "Skip this commit? Its changes will not be in the rebased branch.".into(),
+                "Skip commit",
+            ),
+            Self::DeleteTag(t) => (
+                format!("Delete the tag “{t}” here? The commit stays, and so does a copy of the tag on a remote."),
+                "Delete tag",
+            ),
+            Self::ForcePush(p) => (force_push_question(p), "Force push"),
         }
     }
+}
+
+/// Names what a force push replaces: commits that also exist here are not a loss.
+fn force_push_question(p: &git::ForcePush) -> String {
+    const SHOWN: usize = 5;
+    let mut text = format!(
+        "Overwrite “{}/{}” with your version of the branch?",
+        p.remote, p.branch
+    );
+    if matches!(p.branch.as_str(), "main" | "master") {
+        text.push_str(" Others usually build on this branch.");
+    }
+    if p.lost.is_empty() {
+        text.push_str(" Every change there is also in your version.");
+    } else {
+        text.push_str(
+            " Not in your version in the same form (older versions of commits you changed, or \
+             someone else's work):",
+        );
+        for s in p.lost.iter().take(SHOWN) {
+            text.push_str(&format!("\n• {s}"));
+        }
+        if p.lost.len() > SHOWN {
+            text.push_str(&format!("\n… and {} more", p.lost.len() - SHOWN));
+        }
+    }
+    text.push_str("\nIf the remote changed since your last fetch, nothing is overwritten.");
+    text
 }
 
 type Op = Box<dyn FnOnce(PathBuf) -> Result<String, GitFailure> + Send>;
@@ -140,6 +205,7 @@ impl Workbench {
                         git::remotes(&root),
                         git::stashes(&root),
                         git::log(&root, 30),
+                        git::tags(&root),
                     )
                 })
                 .await
@@ -148,19 +214,21 @@ impl Workbench {
             .await
             .unwrap_or_default();
             this.update(cx, |this, cx| {
-                let (b, r, s, h) = data;
-                if (&b, &r, &s, &h)
+                let (b, r, s, h, t) = data;
+                if (&b, &r, &s, &h, &t)
                     != (
                         &this.scm_branches,
                         &this.scm_remotes,
                         &this.scm_stashes,
                         &this.scm_history,
+                        &this.scm_tags,
                     )
                 {
                     this.scm_branches = b;
                     this.scm_remotes = r;
                     this.scm_stashes = s;
                     this.scm_history = h;
+                    this.scm_tags = t;
                     cx.notify();
                 }
             })
@@ -183,7 +251,9 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let (a, b) = match &prompt {
-            ScmPrompt::NewBranch | ScmPrompt::StashSave => (String::new(), String::new()),
+            ScmPrompt::NewBranch | ScmPrompt::StashSave | ScmPrompt::NewTag => {
+                (String::new(), String::new())
+            }
             ScmPrompt::Clone => (String::new(), default_clone_parent()),
             ScmPrompt::AddRemote => (
                 if self.scm_remotes.iter().any(|r| r.name == "origin") {
@@ -280,6 +350,12 @@ impl Workbench {
                 cx,
                 Box::new(move |root| git::stash_save(&root, &a).map_err(Into::into)),
             ),
+            ScmPrompt::NewTag => self.scm_do(
+                "Tag created.",
+                window,
+                cx,
+                Box::new(move |root| git::create_tag(&root, &a, &b).map_err(Into::into)),
+            ),
         }
     }
 
@@ -345,6 +421,36 @@ impl Workbench {
                 Box::new(move |root| git::stash_drop(&root, &id).map_err(Into::into)),
             ),
             ScmConfirm::AmendPublished => self.scm_amend_now(window, cx),
+            ScmConfirm::Rebase { onto, .. } => self.scm_do(
+                "Rebase:",
+                window,
+                cx,
+                Box::new(move |root| git::rebase_onto(&root, &onto).map_err(Into::into)),
+            ),
+            ScmConfirm::AbortRebase => self.scm_do(
+                "Rebase aborted.",
+                window,
+                cx,
+                Box::new(move |root| git::rebase_abort(&root).map_err(Into::into)),
+            ),
+            ScmConfirm::SkipCommit => self.scm_do(
+                "Rebase:",
+                window,
+                cx,
+                Box::new(move |root| git::rebase_skip(&root).map_err(Into::into)),
+            ),
+            ScmConfirm::DeleteTag(name) => self.scm_do(
+                "",
+                window,
+                cx,
+                Box::new(move |root| git::delete_tag(&root, &name).map_err(Into::into)),
+            ),
+            ScmConfirm::ForcePush(plan) => self.scm_do(
+                "Force pushed",
+                window,
+                cx,
+                Box::new(move |root| git::force_push(&root, &plan)),
+            ),
         }
     }
 
@@ -428,7 +534,7 @@ impl Workbench {
     pub(crate) fn scm_resolve(
         &mut self,
         rel: String,
-        ours: bool,
+        mine: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -436,7 +542,7 @@ impl Workbench {
             "Conflict resolved.",
             window,
             cx,
-            Box::new(move |root| git::resolve_conflict(&root, &rel, ours).map_err(Into::into)),
+            Box::new(move |root| git::resolve_conflict(&root, &rel, mine).map_err(Into::into)),
         );
     }
 
@@ -578,6 +684,51 @@ impl Workbench {
             return;
         };
         self.scm_ask(ScmConfirm::Merge { branch, into }, cx);
+    }
+
+    // ---- rebase and force push ----
+
+    /// Asks before rebasing the current branch onto `onto`.
+    pub(crate) fn scm_rebase(&mut self, onto: String, cx: &mut Context<Self>) {
+        let Some(branch) = self.git.as_ref().map(|g| g.branch.clone()) else {
+            return;
+        };
+        self.scm_ask(ScmConfirm::Rebase { branch, onto }, cx);
+    }
+
+    pub(crate) fn scm_rebase_continue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scm_do(
+            "Rebase:",
+            window,
+            cx,
+            Box::new(|root| git::rebase_continue(&root).map_err(Into::into)),
+        );
+    }
+
+    /// Looks up what a force push would replace, then asks.
+    pub(crate) fn scm_force_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.git.as_ref().map(|g| g.root.clone()) else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let plan = bridge::run(async move {
+                tokio::task::spawn_blocking(move || git::plan_force_push(&root))
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r)
+            })
+            .await
+            .and_then(|r| r);
+            this.update(cx, |this, cx| {
+                match plan {
+                    Ok(p) => this.scm_ask(ScmConfirm::ForcePush(p), cx),
+                    Err(e) => this.notice = e,
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// While a merge is open, puts git's prepared message in the empty message box (once).
@@ -801,5 +952,28 @@ pub fn describe_check(name: &str, check: &git::RemoteCheck) -> (String, bool) {
             ),
             true,
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn a_force_push_names_what_it_replaces() {
+        let mut plan = git::ForcePush {
+            branch: "topic".into(),
+            remote: "origin".into(),
+            expected: String::new(),
+            lost: Vec::new(),
+        };
+        let text = force_push_question(&plan);
+        assert!(text.contains("origin/topic") && text.contains("Every change"));
+        assert!(!text.contains("Others usually"));
+        plan.branch = "main".into();
+        plan.lost = (1..=7).map(|n| format!("commit {n}")).collect();
+        let text = force_push_question(&plan);
+        assert!(text.contains("Others usually"));
+        assert!(text.contains("• commit 5\n… and 2 more"), "{text}");
     }
 }

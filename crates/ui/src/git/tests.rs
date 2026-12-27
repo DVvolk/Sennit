@@ -882,3 +882,171 @@ fn suggested_messages_are_short_and_name_the_files() {
         .collect();
     assert_eq!(suggest_message(&many), "Update a, b and 3 other files");
 }
+
+// ---- tags -------------------------------------------------------------------------------
+
+#[test]
+fn tags_can_be_created_pushed_and_deleted() {
+    let Some((d, bare)) = with_remote("tags") else {
+        return;
+    };
+    create_tag(&d, "plain", "").unwrap();
+    create_tag(&d, "v1.0", "First release").unwrap();
+    let list = tags(&d);
+    let head = read_status(&d).unwrap().head;
+    assert_eq!(list.len(), 2);
+    assert!(list.iter().all(|t| t.hash == head), "{list:?}");
+    let subject = |n: &str| list.iter().find(|t| t.name == n).unwrap().subject.clone();
+    assert_eq!(subject("v1.0"), "First release");
+    assert_eq!(subject("plain"), "init");
+
+    for bad in ["", "-d", "a b", "a..b", "v1.0"] {
+        assert!(create_tag(&d, bad, "").is_err(), "{bad:?}");
+    }
+
+    // Only the chosen tag goes to the remote, also from a branch that was never pushed.
+    push_tag(&d, "v1.0").unwrap();
+    assert_eq!(run(&bare, &["tag"]).unwrap(), "v1.0");
+
+    // A tag that was moved here does not replace the one there.
+    delete_tag(&d, "v1.0").unwrap();
+    commit_file(&d, "b.txt", "b\n", "second");
+    create_tag(&d, "v1.0", "").unwrap();
+    let f = push_tag(&d, "v1.0").unwrap_err();
+    assert!(f.message.contains("already has a tag"), "{}", f.message);
+    assert_eq!(run(&bare, &["rev-parse", "v1.0^{commit}"]).unwrap(), head);
+    cleanup(&[&d, &bare]);
+}
+
+// ---- rebase and force push --------------------------------------------------------------
+
+/// `feature` (two commits, the first one clashing with `main`) checked out.
+fn clashing_branches(d: &Path) -> String {
+    commit_file(d, "a.txt", "base\n", "init");
+    let main = current_branch(d).unwrap();
+    create_branch(d, "feature").unwrap();
+    commit_file(d, "a.txt", "mine\n", "my edit");
+    commit_file(d, "f.txt", "f\n", "my file");
+    switch_branch(d, &main).unwrap();
+    commit_file(d, "a.txt", "other\n", "other edit");
+    switch_branch(d, "feature").unwrap();
+    main
+}
+
+fn subjects(d: &Path) -> Vec<String> {
+    log(d, 9).into_iter().map(|c| c.subject).collect()
+}
+
+fn read(d: &Path, name: &str) -> String {
+    std::fs::read_to_string(d.join(name)).unwrap()
+}
+
+#[test]
+fn a_rebase_stops_on_a_conflict_and_can_be_finished() {
+    let Some(d) = repo("rebase") else { return };
+    let main = clashing_branches(&d);
+    let out = rebase_onto(&d, &main).unwrap();
+    assert!(out.contains("stopped"), "{out}");
+    let r = read_status(&d).unwrap().rebasing.unwrap();
+    assert_eq!((r.branch.as_str(), r.step, r.total), ("feature", 1, 2));
+    // Also seen from a folder inside the repository.
+    std::fs::create_dir(d.join("sub")).unwrap();
+    assert!(read_status(&d.join("sub")).unwrap().rebasing.is_some());
+
+    assert!(rebase_continue(&d).is_err(), "the conflict is still open");
+    assert!(rebase_onto(&d, &main).is_err() && merge_branch(&d, &main).is_err());
+    // "Mine" is the branch being rebased, although git calls that side "theirs" here.
+    resolve_conflict(&d, "a.txt", true).unwrap();
+    assert_eq!(read(&d, "a.txt"), "mine\n");
+    assert_eq!(rebase_continue(&d).unwrap(), "done.");
+    assert!(read_status(&d).unwrap().rebasing.is_none());
+    assert_eq!(current_branch(&d).unwrap(), "feature");
+    assert_eq!(subjects(&d), ["my file", "my edit", "other edit", "init"]);
+    cleanup(&[&d]);
+}
+
+#[test]
+fn a_rebase_can_be_aborted_or_skip_a_commit() {
+    let Some(d) = repo("rebase-abort") else {
+        return;
+    };
+    let main = clashing_branches(&d);
+    let before = read_status(&d).unwrap().head;
+    rebase_onto(&d, &main).unwrap();
+    rebase_abort(&d).unwrap();
+    let st = read_status(&d).unwrap();
+    assert_eq!((st.head, st.branch.as_str()), (before, "feature"));
+    assert_eq!(read(&d, "a.txt"), "mine\n");
+
+    rebase_onto(&d, &main).unwrap();
+    assert_eq!(rebase_skip(&d).unwrap(), "done.");
+    assert_eq!(subjects(&d), ["my file", "other edit", "init"]);
+
+    // Taking the other version of everything leaves an empty commit, which is dropped.
+    run(&d, &["reset", "--hard", "ORIG_HEAD"]).unwrap();
+    rebase_onto(&d, &main).unwrap();
+    resolve_conflict(&d, "a.txt", false).unwrap();
+    assert_eq!(read(&d, "a.txt"), "other\n");
+    assert_eq!(rebase_continue(&d).unwrap(), "done.");
+    assert_eq!(subjects(&d), ["my file", "other edit", "init"]);
+
+    std::fs::write(d.join("a.txt"), "unsaved work\n").unwrap();
+    let e = rebase_onto(&d, &main).unwrap_err();
+    assert!(e.contains("Commit or stash"), "{e}");
+    assert_eq!(read(&d, "a.txt"), "unsaved work\n");
+    assert!(rebase_onto(&d, "--exec=x").is_err());
+    cleanup(&[&d]);
+}
+
+#[test]
+fn a_force_push_replaces_only_what_was_shown() {
+    let Some((d, bare)) = with_remote("force") else {
+        return;
+    };
+    assert!(plan_force_push(&d).is_err(), "never pushed");
+    push(&d).unwrap();
+    assert!(plan_force_push(&d).is_err(), "nothing to overwrite");
+
+    amend(&d, Some("better message")).unwrap();
+    assert!(push(&d).is_err());
+    // The same change under another message is not listed as lost.
+    let plan = plan_force_push(&d).unwrap();
+    assert!(plan.lost.is_empty(), "{plan:?}");
+
+    // Someone else pushes after the question was shown. Even fetching that does not let the
+    // old answer overwrite it.
+    let other = std::env::temp_dir().join(format!("sennit-git-force-o-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&other);
+    clone_checked(&bare.to_string_lossy(), &other).unwrap();
+    for (k, v) in [("user.email", "o@example.com"), ("user.name", "o")] {
+        run(&other, &["config", k, v]).unwrap();
+    }
+    run(&other, &["config", "commit.gpgsign", "false"]).unwrap();
+    commit_file(&other, "o.txt", "o\n", "their work");
+    push(&other).unwrap();
+    let theirs = read_status(&other).unwrap().head;
+    let remote_head = || {
+        run(
+            &bare,
+            &["rev-parse", &format!("refs/heads/{}", plan.branch)],
+        )
+    };
+    for _ in 0..2 {
+        let f = force_push(&d, &plan).unwrap_err();
+        assert!(f.message.contains("Nothing was overwritten"), "{f:?}");
+        assert_eq!(remote_head().unwrap(), theirs);
+        fetch_checked(&d).unwrap();
+    }
+
+    let plan = plan_force_push(&d).unwrap();
+    assert_eq!(plan.lost, ["their work"]);
+    force_push(&d, &plan).unwrap();
+    assert_eq!(remote_head().unwrap(), read_status(&d).unwrap().head);
+
+    // A branch that follows one with another name must not overwrite that one.
+    let upstream = format!("origin/{}", plan.branch);
+    run(&d, &["switch", "-c", "mine", "--track", &upstream]).unwrap();
+    let e = plan_force_push(&d).unwrap_err();
+    assert!(e.contains("another name"), "{e}");
+    cleanup(&[&d, &bare, &other]);
+}

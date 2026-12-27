@@ -1,5 +1,5 @@
 //! The extra parts of the Source Control panel: branch bar and menus, the inline form, the
-//! confirmation bar, merge conflicts, and the Stashes / Remotes / History sections.
+//! confirmation bar, merge and rebase, and the Stashes / Remotes / Tags / History sections.
 use super::scm_ops::{ScmConfirm, ScmPrompt};
 use super::Workbench;
 use crate::git::{self, Change, GitStatus};
@@ -23,7 +23,11 @@ impl Workbench {
         let me = cx.entity().downgrade();
         let branches = self.scm_branches.clone();
         let current_branch = g.branch.clone();
-        let mut label = g.branch.clone();
+        let rebasing = g.rebasing.is_some();
+        let mut label = match &g.rebasing {
+            Some(r) => format!("{} (rebasing)", r.branch),
+            None => g.branch.clone(),
+        };
         if g.ahead > 0 {
             label.push_str(&format!(" ↑{}", g.ahead));
         }
@@ -36,7 +40,7 @@ impl Workbench {
             .icon(Icon::new(IconName::GitBranch))
             .label(label)
             .tooltip("Switch branch")
-            .disabled(busy)
+            .disabled(busy || rebasing)
             .dropdown_menu({
                 let me = me.clone();
                 move |mut menu, _w, _cx| {
@@ -117,6 +121,30 @@ impl Workbench {
                             );
                         }
                     }
+                    let current_name = current_branch.as_str();
+                    let bases: Vec<_> = local
+                        .iter()
+                        .copied()
+                        .filter(|b| !b.current)
+                        .take(10)
+                        .chain(branches.iter().filter(|b| b.remote).take(10))
+                        .collect();
+                    if current_name != "detached" && !bases.is_empty() {
+                        menu = menu
+                            .separator()
+                            .item(PopupMenuItem::label(format!("Rebase {current_name} onto")));
+                        for b in bases {
+                            let (me, name) = (me.clone(), b.name.clone());
+                            menu = menu.item(
+                                PopupMenuItem::new(format!("Onto {}…", b.name))
+                                    .icon(Icon::new(IconName::GitPullRequestArrow))
+                                    .on_click(move |_, _window, cx| {
+                                        let n = name.clone();
+                                        me.update(cx, |this, cx| this.scm_rebase(n, cx)).ok();
+                                    }),
+                            );
+                        }
+                    }
                     let deletable: Vec<_> = local.iter().filter(|b| !b.current).take(10).collect();
                     if !deletable.is_empty() {
                         menu = menu
@@ -164,6 +192,14 @@ impl Workbench {
                         .item(item("Add remote…", IconName::Plus, |t, w, cx| {
                             t.scm_open.remotes = true;
                             t.scm_open_prompt(ScmPrompt::AddRemote, w, cx)
+                        }))
+                        .item(item("New tag…", IconName::Tag, |t, w, cx| {
+                            t.scm_open.tags = true;
+                            t.scm_open_prompt(ScmPrompt::NewTag, w, cx)
+                        }))
+                        .separator()
+                        .item(item("Force push…", IconName::ArrowUp, |t, w, cx| {
+                            t.scm_force_push(w, cx)
                         }))
                 }
             });
@@ -230,6 +266,74 @@ impl Workbench {
         )
     }
 
+    /// Shown while a rebase waits: where it is, and continue, skip or abort.
+    pub(crate) fn scm_rebase_banner(
+        &self,
+        g: &GitStatus,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let r = g.rebasing.as_ref()?;
+        let theme = cx.theme().clone();
+        let busy = self.scm_busy;
+        let open_conflicts = g.changes.iter().filter(|c| c.is_conflict()).count();
+        let next = if open_conflicts > 0 {
+            format!("{open_conflicts} file(s) have conflicts. Resolve them below, then continue.")
+        } else {
+            "No conflicts are left. Continue with the next commit.".into()
+        };
+        let text = format!(
+            "Rebasing {}, commit {} of {}: {next}",
+            r.branch, r.step, r.total
+        );
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .p_2()
+                .rounded_lg()
+                .border_1()
+                .border_color(theme.warning.opacity(0.5))
+                .bg(theme.warning.opacity(0.1))
+                .child(div().text_sm().text_color(theme.warning).child(text))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1p5()
+                        .child(
+                            Button::new("scm-rebase-continue")
+                                .primary()
+                                .xsmall()
+                                .label("Continue")
+                                .disabled(busy || open_conflicts > 0)
+                                .on_click(
+                                    cx.listener(|this, _, w, cx| this.scm_rebase_continue(w, cx)),
+                                ),
+                        )
+                        .child(
+                            Button::new("scm-rebase-skip")
+                                .xsmall()
+                                .label("Skip commit…")
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, _w, cx| {
+                                    this.scm_ask(ScmConfirm::SkipCommit, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("scm-rebase-abort")
+                                .xsmall()
+                                .label("Abort rebase…")
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, _w, cx| {
+                                    this.scm_ask(ScmConfirm::AbortRebase, cx)
+                                })),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// The inline form (new branch, add remote, ...), if one is open.
     pub(crate) fn scm_prompt_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let prompt = self.scm_prompt.as_ref()?;
@@ -252,6 +356,12 @@ impl Workbench {
                 ("Change remote address", "Save", None, Some("New address"))
             }
             ScmPrompt::StashSave => ("Stash changes", "Stash", Some("Note (optional)"), None),
+            ScmPrompt::NewTag => (
+                "Tag the current commit",
+                "Create tag",
+                Some("Name (for example v1.0)"),
+                Some("Message (optional)"),
+            ),
         };
         let title = match prompt {
             ScmPrompt::EditRemote(n) => format!("Change address of {n}"),
@@ -375,7 +485,7 @@ impl Workbench {
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.danger)
-                .child(format!("Merge conflicts ({})", conflicts.len())),
+                .child(format!("Conflicts ({})", conflicts.len())),
         );
         for (i, c) in conflicts.iter().enumerate() {
             let open_path = g.root.join(c.rel.trim_end_matches('/'));
@@ -404,7 +514,7 @@ impl Workbench {
                                 Button::new(("cf-ours", i))
                                     .xsmall()
                                     .label("Keep mine")
-                                    .tooltip("Use this branch's version of the file")
+                                    .tooltip("Use your version of the file")
                                     .disabled(busy)
                                     .on_click(cx.listener(move |this, _, w, cx| {
                                         this.scm_resolve(r1.clone(), true, w, cx)
@@ -484,7 +594,7 @@ impl Workbench {
             .into_any_element()
     }
 
-    /// Stashes, remotes and history.
+    /// Stashes, remotes, tags and history.
     pub(crate) fn scm_extras_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let busy = self.scm_busy;
@@ -690,6 +800,84 @@ impl Workbench {
                                 })),
                         ),
                 );
+            }
+        }
+
+        // -- tags
+        let open = self.scm_open.tags;
+        col = col.child(
+            self.scm_section_head(
+                "Tags",
+                self.scm_tags.len(),
+                open,
+                |w| w.scm_open.tags = !w.scm_open.tags,
+                Some(
+                    icon_button("tag-new", IconName::Plus, "Tag the current commit…")
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.scm_open.tags = true;
+                            this.scm_open_prompt(ScmPrompt::NewTag, w, cx)
+                        }))
+                        .into_any_element(),
+                ),
+                cx,
+            ),
+        );
+        if open {
+            if self.scm_tags.is_empty() {
+                col = col.child(muted_line("No tags yet.", &theme));
+            }
+            for (i, t) in self.scm_tags.iter().enumerate() {
+                let (hash, title) = (t.hash.clone(), format!("{} {}", t.name, t.subject));
+                let (n_push, n_drop) = (t.name.clone(), t.name.clone());
+                col = col.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_1()
+                        .py_0p5()
+                        .child(
+                            div()
+                                .id(("tag", i))
+                                .flex_1()
+                                .min_w_0()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .hover(|d| d.bg(theme.list_hover))
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    this.scm_show_commit(hash.clone(), title.clone(), w, cx)
+                                }))
+                                .child(div().text_sm().truncate().child(t.name.clone()))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .truncate()
+                                        .text_color(theme.muted_foreground)
+                                        .child(format!("{} · {}", t.when, t.subject)),
+                                ),
+                        )
+                        .child(
+                            icon_button(("tag-push", i), IconName::ArrowUp, "Push this tag")
+                                .disabled(busy)
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    let n = n_push.clone();
+                                    this.scm_run("Pushed tag", w, cx, move |root| {
+                                        git::push_tag(&root, &n)
+                                    })
+                                })),
+                        )
+                        .child(
+                            icon_button(("tag-rm", i), IconName::Trash, "Delete this tag…")
+                                .disabled(busy)
+                                .on_click(cx.listener(move |this, _, _w, cx| {
+                                    this.scm_ask(ScmConfirm::DeleteTag(n_drop.clone()), cx)
+                                })),
+                        ),
+                );
+            }
+            if self.scm_tags.len() == git::TAGS_MAX {
+                col = col.child(muted_line("Only the newest tags are shown.", &theme));
             }
         }
 

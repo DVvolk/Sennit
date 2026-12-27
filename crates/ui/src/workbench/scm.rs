@@ -232,6 +232,10 @@ impl Workbench {
     }
 
     pub(crate) fn scm_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A rebase makes its own commits; one more here would end up in the middle of it.
+        if self.git.as_ref().is_some_and(|g| g.rebasing.is_some()) {
+            return;
+        }
         if self.scm_amend {
             return self.scm_amend_commit(window, cx);
         }
@@ -470,7 +474,9 @@ impl Workbench {
         // A merge can be finished without staged changes (git makes the merge commit).
         let stage_all = staged.is_empty() && !g.merging && !unstaged.is_empty();
         // Without a typed message a short one is made automatically (but amending needs one).
+        let rebasing = g.rebasing.is_some();
         let can_commit = !busy
+            && !rebasing
             && (has_message || (!amend && !g.merging))
             && (amend || g.merging || !staged.is_empty() || stage_all);
 
@@ -490,6 +496,8 @@ impl Workbench {
                     })
                     .tooltip(if busy {
                         "Another git operation is still running"
+                    } else if rebasing {
+                        "Finish the rebase first: use Continue above"
                     } else if !has_message {
                         "No message typed: a short one is made from the file names"
                     } else {
@@ -508,7 +516,7 @@ impl Workbench {
                         "Pull".into()
                     })
                     .tooltip("Fast-forward pull")
-                    .disabled(busy)
+                    .disabled(busy || rebasing)
                     .on_click(cx.listener(|this, _, w, cx| this.scm_pull(w, cx))),
             )
             .child(
@@ -524,7 +532,7 @@ impl Workbench {
                         Some(u) => format!("Push to {u}"),
                         None => "Push (sets up the remote branch)".to_string(),
                     })
-                    .disabled(busy)
+                    .disabled(busy || rebasing)
                     .on_click(cx.listener(|this, _, w, cx| this.scm_push(w, cx))),
             );
 
@@ -562,6 +570,7 @@ impl Workbench {
                 .gap_2()
                 .child(self.scm_branch_bar(&g, cx))
                 .children(self.scm_merge_banner(&g, cx))
+                .children(self.scm_rebase_banner(&g, cx))
                 .children(self.scm_confirm_view(cx))
                 .children(self.scm_prompt_view(cx))
                 .child(Textarea::new(&self.scm_input))
@@ -582,7 +591,7 @@ impl Workbench {
                                 .tooltip(
                                     "Sends the staged changes to Claude to draft a commit message",
                                 )
-                                .disabled(busy || self.scm_ai_busy || staged.is_empty())
+                                .disabled(busy || rebasing || self.scm_ai_busy || staged.is_empty())
                                 .on_click(
                                     cx.listener(|this, _, w, cx| this.scm_write_message(w, cx)),
                                 ),
@@ -598,7 +607,7 @@ impl Workbench {
                                 }))
                                 .label("Amend last commit")
                                 .tooltip("Replace the last commit with what is staged now")
-                                .disabled(busy)
+                                .disabled(busy || rebasing)
                                 .on_click(
                                     cx.listener(|this, _, w, cx| this.scm_toggle_amend(w, cx)),
                                 ),
