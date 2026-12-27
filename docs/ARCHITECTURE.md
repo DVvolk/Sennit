@@ -528,7 +528,15 @@ can move one; the bubble measures itself and resizes its window, so nothing next
   normal window. X11 gives a `PopUp` no keyboard, so the text box is hidden.
 - Listening ends by itself: `voice::Hearing` follows the loudness against that of the room; 0.9 s of quiet
   after speech sends it, 12 s without speech closes the microphone and ends the conversation. After a reply
-  it listens again only with `assistant_listen` on (off by default), never while it works or speaks: it would hear itself.
+  it listens again only with `assistant_listen` on (off by default), never while it works.
+- Interrupting by talking (`assistant_interrupt`, off by default; `listen_beside` in `voice_view.rs`): while a reply is read
+  aloud, `Recorder::beside_voice` records through PipeWire's echo canceller, which takes out what the speakers play. It
+  runs in a `pw-cli` of our own, under a shell that ends it when the app is gone, crashed or not. It gets no
+  `priority.session`: with one it became the default microphone and listened to itself. What is left is transcribed after 0.6 s of
+  sound or a pause, and `voice::Echo` lays the words along the reply: a word that is neither in it nor a "yes" is an interruption. Then the
+  voice stops and the same recording goes on as the sentence. Words said over the voice are often garbled, so when
+  nothing follows them they are not sent: it listens afresh. Comparing words without the canceller was tried and is not enough: the
+  speech model does not understand espeak's Dutch, so every reply seemed to be a stranger.
 - Quick way of working (`agents::pilot`, setting `assistant_quick`): one CLI is kept running (5 minutes after
   the last request) with its own short system prompt and no tools. It writes one command per line
   (`pilot/lines.rs`), and each is done the moment the line is complete, through the app's own

@@ -89,6 +89,8 @@ your programs until you close it or Sennit; it never appears by itself at startu
 soon as it thinks of it, shows with a pointer of its own where it works, and answers in a bubble. Ask it to show
 you how, and it points without clicking. It asks before it presses something that sends, deletes or
 pays. It only listens when you ask it to; a setting lets it listen again after each reply.
+Another one, "Interrupt the assistant by talking", keeps the microphone open while it reads a reply aloud: start talking and
+it goes silent and listens (Linux with PipeWire for now; short words like "stop" are sometimes missed over its voice). A "yes" or "okay" in between does not stop it. The bubble shows it whenever the microphone is open.
 Settings also has its place on the screen (top middle, left or right) and its Claude model. Stop, Escape in the bubble, or the same shortcut ends it at
 once; on macOS, Windows and X11 moving your mouse does too. You can also type. It asks for permission each time you start Sennit.
 `sennit --talk` does the same as the shortcut. On Linux it presses buttons by name in

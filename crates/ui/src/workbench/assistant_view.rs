@@ -305,6 +305,7 @@ impl Bubble {
         let run = a.chat.and_then(|id| wb.runs.get(&id));
         let shows = wb.voice.shows().filter(|_| wb.voice.assistant);
         let level = wb.voice.level().filter(|_| wb.voice.assistant);
+        let listening = wb.voice.assistant && wb.voice.is_listening();
         let refused = a.chat.is_some_and(|id| wb.approvals.contains_key(&id));
         let keys = a.keys.clone();
         let asks = !working && a.pilot.asks();
@@ -404,7 +405,7 @@ impl Bubble {
                 )
                 .into_any_element()
         } else {
-            let listening = level.is_some();
+            // While it speaks the microphone may be open too, but then this starts a new sentence.
             let button = Button::new("a-mic").icon(Icon::new(if listening {
                 IconName::Check
             } else {

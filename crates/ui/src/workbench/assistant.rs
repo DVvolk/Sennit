@@ -60,6 +60,11 @@ impl Assistant {
         self.window.is_some()
     }
 
+    /// A spoken conversation is going on in the open bubble.
+    pub fn talks(&self) -> bool {
+        self.open && self.allowed && self.talking && self.shown()
+    }
+
     /// A problem in its chat, which is shown in the bubble.
     pub fn failed(&mut self, chat_id: i64, text: &str) {
         if self.chat == Some(chat_id) {
