@@ -53,6 +53,7 @@ mod focus;
 mod found_changes;
 mod fs_ops;
 mod gutter;
+mod halves;
 mod hosts;
 mod idle;
 mod image_tab;
@@ -287,6 +288,11 @@ pub struct EditorConfig {
 pub struct Tab {
     pub path: PathBuf,
     pub editor: Entity<gpui_kit::component::input::EditorState>,
+    /// A second editor while both halves of a split show this file.
+    pub(crate) mirror: Option<halves::Mirror>,
+    /// Shown in the right half only, and where the half it left was in the text.
+    pub(crate) on_right: bool,
+    pub(crate) other_half: Option<halves::View>,
     pub dirty: bool,
     /// Number of lines when the file was opened, and the editor options applied to it
     /// (these depend on the size, see `Workbench::editor_config`).

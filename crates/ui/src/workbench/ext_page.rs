@@ -202,7 +202,7 @@ impl Workbench {
         let editors: Vec<_> = self
             .tabs
             .iter()
-            .map(|t| (t.editor.clone(), t.path.clone()))
+            .flat_map(|t| t.editors().map(|e| (e.clone(), t.path.clone())))
             .collect();
         for (editor, path) in editors {
             self.install_completions(&editor, &path, cx);
@@ -532,7 +532,7 @@ impl Workbench {
         if !fx.inserts.is_empty() {
             if let Some(tab) = self.tabs.get(self.active) {
                 let text = fx.inserts.concat();
-                tab.editor.update(cx, |e, cx| e.insert(text, window, cx));
+                tab.in_use().update(cx, |e, cx| e.insert(text, window, cx));
             }
         }
         if !fx.writes.is_empty() {

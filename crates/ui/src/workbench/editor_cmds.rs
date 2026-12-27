@@ -37,7 +37,7 @@ impl Workbench {
         let Some(t) = self.tabs.get(i) else {
             return;
         };
-        let (path, editor) = (t.path.clone(), t.editor.clone());
+        let (path, editor) = (t.path.clone(), t.in_use().clone());
         let local = self.remote.is_none();
         let project = self.workspace.clone().filter(|_| local);
         let Some(formatter) = crate::format::find(&path, project.as_deref()) else {
@@ -67,7 +67,7 @@ impl Workbench {
                 };
                 match res {
                     Ok(new) => {
-                        let editor = this.tabs[i].editor.clone();
+                        let editor = this.tabs[i].in_use().clone();
                         if editor.read(cx).value().as_ref() != text.as_str() {
                             this.info_notice =
                                 "The file changed while it was being formatted, so the result was dropped.".into();
@@ -97,7 +97,7 @@ impl Workbench {
     pub(crate) fn focused_tab(&self, window: &Window, cx: &App) -> Option<usize> {
         self.tabs
             .iter()
-            .position(|t| t.editor.focus_handle(cx).contains_focused(window, cx))
+            .position(|t| t.has_focus(window, cx))
             .or_else(|| (self.active < self.tabs.len()).then_some(self.active))
             // Commands never change a file that is not on screen.
             .filter(|_| !self.agent_view.active)
@@ -121,7 +121,7 @@ impl Workbench {
             return;
         };
         let lang = super::super::workspace::language_name(&self.tabs[i].path);
-        let editor = self.tabs[i].editor.clone();
+        let editor = self.tabs[i].in_use().clone();
         let (text, sels) = {
             let s = editor.read(cx);
             (s.value().to_string(), s.selections())
@@ -148,7 +148,7 @@ impl Workbench {
         let Some(i) = self.focused_text_tab(window, cx) else {
             return;
         };
-        let editor = self.tabs[i].editor.clone();
+        let editor = self.tabs[i].in_use().clone();
         let (text, sels) = {
             let s = editor.read(cx);
             (s.value().to_string(), s.selections())
@@ -203,7 +203,7 @@ impl Workbench {
         let Some(t) = self.tabs.get(self.active) else {
             return;
         };
-        let editor = t.editor.clone();
+        let editor = t.in_use().clone();
         editor.update(cx, |s, cx| {
             s.set_cursor_position(Position::new(line, col), window, cx);
             s.focus(window, cx);

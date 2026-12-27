@@ -191,8 +191,7 @@ impl Workbench {
                 // Edited again already.
                 Some(i) if self.tabs[i].dirty => continue,
                 Some(i) => {
-                    let editor = self.tabs[i].editor.clone();
-                    editor.update(cx, |e, cx| e.set_value(b.text.clone(), window, cx));
+                    self.set_tab_text(i, b.text.clone(), window, cx);
                 }
                 None => self.add_tab(
                     b.path.clone(),

@@ -2,7 +2,7 @@ use super::files::file_name;
 use super::{Tab, Workbench};
 use crate::widgets::{file_icon, icon_button};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::Editor;
+use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::Size;
 use gpui_kit::component::*;
@@ -12,9 +12,10 @@ use gpui_kit::*;
 impl Workbench {
     pub(crate) fn view_editor(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        self.settle_halves(window, cx);
         let theme = cx.theme().clone();
         self.settle_tab_drags(cx);
         let me = cx.entity().downgrade();
@@ -100,13 +101,13 @@ impl Workbench {
                             this.move_editor_tab(d.from, i, cx)
                         }),
                     )
-                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, _w, cx| {
                         if ev.click_count() >= 2 {
                             if let Some(t) = this.tabs.get_mut(i) {
                                 t.preview = false;
                             }
                         }
-                        this.click_tab(i, window, cx)
+                        this.activate_tab(i, cx)
                     }))
                     // Middle click closes, as in browsers and most editors.
                     .on_mouse_up(
@@ -228,7 +229,7 @@ impl Workbench {
                         .min_w_0()
                         .h_full()
                         .relative()
-                        .child(tab_body(tab, code_size, cx))
+                        .child(self.view_half(tab, true, code_size, cx))
                         .child(zoom_wheel_catcher(cx.entity().downgrade())),
                 )
                 .children(side)
@@ -245,10 +246,15 @@ impl Workbench {
 }
 
 /// What a tab shows: its editor, or the picture of an image file.
-pub(crate) fn tab_body(tab: &Tab, code_size: Pixels, cx: &App) -> AnyElement {
+pub(crate) fn tab_body(
+    tab: &Tab,
+    editor: &Entity<EditorState>,
+    code_size: Pixels,
+    cx: &App,
+) -> AnyElement {
     match &tab.image {
         Some(f) => super::image_tab::view(f, cx),
-        None => Editor::new(&tab.editor)
+        None => Editor::new(editor)
             .h(relative(1.))
             .bordered(false)
             .text_size(code_size)

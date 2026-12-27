@@ -592,19 +592,24 @@ impl Workbench {
     /// Called whenever an editor changes. When its find bar's text changed, jump to the
     /// nearest match right away (the find bar itself only moves on Enter). Cheap otherwise:
     /// one string comparison.
-    fn find_as_you_type(&mut self, editor: &Entity<EditorState>, cx: &mut Context<Self>) {
+    pub(super) fn find_as_you_type(
+        &mut self,
+        editor: &Entity<EditorState>,
+        cx: &mut Context<Self>,
+    ) {
         let (query, active) = {
             let s = editor.read(cx).search_session();
             (s.query.clone(), s.is_active())
         };
         let id = editor.entity_id();
-        let Some(tab) = self.tabs.iter_mut().find(|t| t.editor.entity_id() == id) else {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.has_editor(id)) else {
             return;
         };
-        if !active || query == tab.find_query {
+        let last = tab.find_query_of(id);
+        if !active || query == *last {
             return;
         }
-        tab.find_query = query.clone();
+        *last = query.clone();
         if query.is_empty() {
             return;
         }
@@ -625,16 +630,17 @@ impl Workbench {
     pub(crate) fn sync_search_highlights(&mut self, query: Option<&str>, cx: &mut Context<Self>) {
         let query = query.filter(|q| !q.is_empty());
         let opts = self.search_opts;
-        for t in &mut self.tabs {
-            let s = t.editor.read(cx).search_session();
+        let editors = |(i, t): (usize, &Tab)| t.editors().map(|e| (i, e.clone())).collect();
+        let editors: Vec<Vec<_>> = self.tabs.iter().enumerate().map(editors).collect();
+        for (i, editor) in editors.into_iter().flatten() {
+            let s = editor.read(cx).search_session();
             if !s.is_active() || s.open {
                 continue;
             }
-            let editor = t.editor.clone();
             match query {
                 Some(q) => {
                     // No find-as-you-type jump: the user is in the search panel, not here.
-                    t.find_query = q.to_string();
+                    *self.tabs[i].find_query_of(editor.entity_id()) = q.to_string();
                     let q = q.to_string();
                     editor.update(cx, |s, cx| {
                         s.set_search_query(q, !opts.case, cx);
@@ -662,8 +668,8 @@ impl Workbench {
             return;
         }
         // The cursor is already on the hit's line: no find-as-you-type jump for this query.
-        t.find_query = query.clone();
-        let editor = t.editor.clone();
+        let editor = t.in_use().clone();
+        *t.find_query_of(editor.entity_id()) = query.clone();
         self.pending_highlight = None;
         let opts = self.search_opts;
         editor.update(cx, |s, cx| {
@@ -683,7 +689,7 @@ impl Workbench {
     ) {
         if let Some(t) = self.tabs.iter_mut().find(|t| t.path == path) {
             t.preview = false;
-            let editor = t.editor.clone();
+            let editor = t.in_use().clone();
             if let Some(line) = line {
                 editor.update(cx, |s, cx| {
                     s.set_cursor_position(Position::new(line as u32, 0), window, cx)
@@ -772,40 +778,20 @@ impl Workbench {
             Opened::Text(text, enc, style) => (text, enc, style, None),
             Opened::Image(f) => (String::new(), Encoding::Utf8, FileStyle::default(), Some(f)),
         };
-        let lang = if image.is_some() {
-            "text"
-        } else {
-            workspace::language_name(&path)
-        };
-        let editor = cx.new(|cx| EditorState::new(window, cx).language(lang).searchable(true));
-        // Configure the empty editor first: changing wrapping or folding after the text is in
-        // makes the editor lay the whole document out again.
         let lines = text.bytes().filter(|b| *b == b'\n').count() + 1;
         let config = self.editor_config(lines, &style);
-        let _p = crate::perf::timer("  configure_editor", 1);
-        self.configure_editor(&editor, None, &config, window, cx);
-        drop(_p);
         if self.settings.bool("soft_wrap") && !config.wrap && image.is_none() {
             self.info_notice = format!(
                 "“{}” has {lines} lines, so word wrap is off for it to keep it fast.",
                 file_name(&path)
             );
         }
-        let _p = crate::perf::timer("  set_value", 1);
-        editor.update(cx, |s, cx| s.set_value(text, window, cx));
-        drop(_p);
+        let marks = super::gutter::SharedMarks::default();
+        let editor = self.new_editor(&path, text, &config, &marks, window, cx);
         if image.is_none() {
             let _p = crate::perf::timer("  install_completions", 1);
             self.install_completions(&editor, &path, cx);
         }
-        self.watch_snippets(&editor, window, cx);
-        let marks = super::gutter::SharedMarks::default();
-        editor.update(cx, |s, cx| {
-            s.create_line_decorations_collection(
-                std::rc::Rc::new(super::gutter::GitMarks(marks.clone())),
-                cx,
-            );
-        });
         let id = editor.entity_id();
         // `set_value` emits no Change, so only real edits mark the tab dirty.
         let sub =
@@ -813,9 +799,14 @@ impl Workbench {
                 &editor,
                 window,
                 move |this, _, ev: &InputEvent, window, cx| {
+                    if matches!(ev, InputEvent::Focus) {
+                        this.half_focused(id, cx);
+                    }
                     if matches!(ev, InputEvent::Change) {
                         this.lsp_edited(id, window, cx);
-                        this.hint_while_typing(id, window, cx);
+                        if this.owner_edited(id, window, cx) {
+                            this.hint_while_typing(id, window, cx);
+                        }
                         // A Markdown preview follows the text as it is typed.
                         if matches!(this.side_pane, Some(super::SidePane::Preview(_))) {
                             cx.notify();
@@ -852,6 +843,9 @@ impl Workbench {
         let new_tab = Tab {
             path,
             editor,
+            mirror: None,
+            on_right: false,
+            other_half: None,
             dirty: false,
             preview,
             edit_gen: 0,
@@ -899,9 +893,45 @@ impl Workbench {
         cx.notify();
     }
 
+    /// An editor for the file at `path` with everything in it but the hooks of
+    /// `install_completions`.
+    pub(super) fn new_editor(
+        &self,
+        path: &Path,
+        text: String,
+        config: &EditorConfig,
+        marks: &super::gutter::SharedMarks,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<EditorState> {
+        let lang = if image_tab::is_image(path) {
+            "text"
+        } else {
+            workspace::language_name(path)
+        };
+        let editor = cx.new(|cx| EditorState::new(window, cx).language(lang).searchable(true));
+        // Configure the empty editor first: changing wrapping or folding after the text is in
+        // makes the editor lay the whole document out again.
+        let _p = crate::perf::timer("  configure_editor", 1);
+        self.configure_editor(&editor, None, config, window, cx);
+        drop(_p);
+        let _p = crate::perf::timer("  set_value", 1);
+        editor.update(cx, |s, cx| s.set_value(text, window, cx));
+        drop(_p);
+        self.watch_snippets(&editor, window, cx);
+        editor.update(cx, |s, cx| {
+            s.create_line_decorations_collection(
+                std::rc::Rc::new(super::gutter::GitMarks(marks.clone())),
+                cx,
+            );
+        });
+        editor
+    }
+
     fn jump_to(&mut self, tab: usize, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.settle_halves(window, cx);
         if let Some(t) = self.tabs.get(tab).filter(|t| t.image.is_none()) {
-            let editor = t.editor.clone();
+            let editor = t.in_use().clone();
             editor.update(cx, |s, cx| {
                 s.set_cursor_position(Position::new(line as u32, 0), window, cx)
             });
@@ -952,7 +982,7 @@ impl Workbench {
     /// Notes a tab the user closes, for Ctrl+Shift+T.
     fn remember_closed(&mut self, i: usize, cx: &App) {
         let Some(t) = self.tabs.get(i) else { return };
-        let line = t.editor.read(cx).cursor_position().line as usize;
+        let line = t.in_use().read(cx).cursor_position().line as usize;
         let path = t.path.clone();
         self.closed_tabs.retain(|(p, _)| p != &path);
         self.closed_tabs.push((path, line));
@@ -1041,7 +1071,7 @@ impl Workbench {
                 t.style = style;
                 let ed = t.editor.clone();
                 if ed.read(cx).value().as_ref() != text.as_str() {
-                    ed.update(cx, |s, cx| s.set_value(text, window, cx));
+                    self.set_tab_text(i, text, window, cx);
                 }
             }
         }
@@ -1181,8 +1211,11 @@ impl Workbench {
     fn reconfigure_tab(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let cfg = self.editor_config(self.tabs[i].lines, &self.tabs[i].style);
         if cfg != self.tabs[i].applied {
-            let (editor, prev) = (self.tabs[i].editor.clone(), self.tabs[i].applied.clone());
-            self.configure_editor(&editor, Some(&prev), &cfg, window, cx);
+            let editors: Vec<_> = self.tabs[i].editors().cloned().collect();
+            let prev = self.tabs[i].applied.clone();
+            for editor in editors {
+                self.configure_editor(&editor, Some(&prev), &cfg, window, cx);
+            }
             self.tabs[i].applied = cfg;
         }
     }
@@ -1288,11 +1321,15 @@ impl Workbench {
         if text != original {
             // Show what is saved, keeping the cursor where it was.
             let shown = text.clone();
-            editor.update(cx, |e, cx| {
-                let pos = e.cursor_position();
-                e.set_value(shown, window, cx);
-                e.set_cursor_position(pos, window, cx);
-            });
+            if self.tabs[index].mirror.is_some() {
+                self.set_tab_text(index, shown, window, cx);
+            } else {
+                editor.update(cx, |e, cx| {
+                    let pos = e.cursor_position();
+                    e.set_value(shown, window, cx);
+                    e.set_cursor_position(pos, window, cx);
+                });
+            }
         }
         let remote = self.remote.clone();
         // After a conflict the user saves again to overwrite: drop the stamp check.

@@ -51,7 +51,7 @@ impl Workbench {
                 .iter()
                 .take(MAX_TABS)
                 .map(|t| {
-                    let pos = t.editor.read(cx).cursor_position();
+                    let pos = t.in_use().read(cx).cursor_position();
                     SavedTab {
                         path: t.path.to_string_lossy().into_owned(),
                         line: pos.line,

@@ -101,7 +101,11 @@ impl Workbench {
                 &["go to symbol", "workspace", "function", "class", "type"],
                 FindSymbol,
             ),
-            item("Split editor", &["side by side", "two files"], SplitEditor),
+            item(
+                "Split editor",
+                &["side by side", "two files", "same file"],
+                SplitEditor,
+            ),
             item("Markdown preview", &["md", "render"], ToggleMarkdownPreview),
             item(
                 "Format document",

@@ -110,7 +110,9 @@ impl Workbench {
                     .any(|t| t.path == path && t.gutter_key.as_ref() == Some(&key))
                 {
                     *marks.borrow_mut() = result;
-                    editor.update(cx, |_, cx| cx.notify());
+                    for e in this.editors_of(&path) {
+                        e.update(cx, |_, cx| cx.notify());
+                    }
                 }
             })
             .ok();

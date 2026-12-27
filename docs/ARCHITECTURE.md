@@ -39,8 +39,18 @@
 Line commands (comment, duplicate, move, delete, Ctrl+D) are plain text functions in
 `workbench/edit_ops.rs`, applied by `workbench/editor_cmds.rs` as one minimal replacement (one undo
 step). They are bound in the `Input && mode == editor` key context only. The side pane
-(`workbench/side_pane.rs`) shows a second open tab or a live Markdown preview; one editor state is
-never drawn twice. Format document (`format.rs`) pipes the text through an installed formatter.
+(`workbench/side_pane.rs`) shows an open tab or a live Markdown preview. Format document (`format.rs`) pipes the text through an installed formatter.
+
+### The same file in both halves
+An editor state can be drawn only once, so `workbench/halves.rs` gives a file that both halves show a second editor, the mirror, for as long as they do.
+`Tab.editor` stays the document: it alone is saved, copied for crash recovery and sent to the language server, and it holds the undo history.
+
+- An edit in the mirror is repeated in `Tab.editor` as typed text, so that a word stays one undo step, and from there takes the usual way. A change of `Tab.editor` is
+  shown in the mirror as one replacement. Both compare the texts first, so an echo ends there.
+- Undo and redo in the mirror are sent to `Tab.editor`; the cursor they bring back goes to the mirror. Deleting in the mirror is undone one key press at a time.
+- Moving a cursor ends an undo step, so `Tab.editor`'s own cursor is lent to the edits made in the mirror and put back a second later, or when that half is clicked.
+- When one half goes to another file or closes, `Tab.editor` takes over the place of the half that stays. Code that works for the user asks `Tab::in_use()`,
+  what feeds an editor (problems, options, hooks) goes through `Tab::editors()`.
 
 ### Keyboard focus
 gpui sends shortcuts and dispatched actions to the focused element and its parents, and to the window's outermost element when nothing has the focus. That one is above the workbench, so its handlers would not run. `workbench/focus.rs` therefore keeps an invisible element that takes the focus at startup and whenever the focused field goes off screen. It remembers those fields and gives the focus back when a screen or panel change shows one again (back from Settings, for example). Do not make the workbench itself focusable: every click on a button would then take the cursor out of the text field in use.

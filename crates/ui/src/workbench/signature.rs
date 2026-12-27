@@ -38,14 +38,14 @@ impl Workbench {
         }
         let Some(i) = self
             .editor_with_focus(window, cx)
-            .filter(|&i| self.tabs[i].editor.entity_id() == editor_id)
+            .filter(|&i| self.tabs[i].in_use().entity_id() == editor_id)
         else {
             return;
         };
         let Some(server) = self.server_for(&self.tabs[i].path) else {
             return;
         };
-        let e = self.tabs[i].editor.read(cx);
+        let e = self.tabs[i].in_use().read(cx);
         let typed = e.cursor().checked_sub(1).and_then(|i| e.text().char_at(i));
         if typed.is_some_and(|c| server.signature_triggers().contains(&c)) {
             self.open_hints(i, window, cx);
@@ -59,7 +59,7 @@ impl Workbench {
         });
         match able {
             Some(i) => {
-                let editor = self.tabs[i].editor.clone();
+                let editor = self.tabs[i].in_use().clone();
                 editor.update(cx, |e, cx| e.focus(window, cx));
                 self.open_hints(i, window, cx);
             }
@@ -68,7 +68,7 @@ impl Workbench {
     }
 
     fn open_hints(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let editor = self.tabs[i].editor.clone();
+        let editor = self.tabs[i].in_use().clone();
         let follow = cx.observe_in(&editor, window, |this, _, window, cx| {
             this.follow_hints(window, cx)
         });
@@ -86,7 +86,10 @@ impl Workbench {
     /// Asks again when the cursor or the text changed. No signature means the call is done.
     fn follow_hints(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(h) = &self.hints else { return };
-        let tab = self.tabs.iter().find(|t| t.editor == h.editor);
+        let tab = self
+            .tabs
+            .iter()
+            .find(|t| t.has_editor(h.editor.entity_id()));
         let Some((path, gen)) = tab.map(|t| (t.path.clone(), t.edit_gen)) else {
             self.hints = None;
             return;

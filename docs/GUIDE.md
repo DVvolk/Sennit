@@ -19,7 +19,7 @@ mouse support), an extensive settings page, and keyboard shortcuts you can chang
 Language servers you have installed (rust-analyzer, clangd, pyright, typescript-language-server,
 gopls and others) give problems, completion, hover, go to definition, find references, rename,
 quick fixes (Ctrl+.), parameter hints while you type a call, an outline of the file (Ctrl+Shift+O)
-and a search for any function or type in the project (Ctrl+T). Also: split editor, Markdown preview, format document (rustfmt, prettier, ruff...),
+and a search for any function or type in the project (Ctrl+T). Also: split editor (Ctrl+\: the file shows in both halves, each with its own cursor and scroll position; click another tab for another file on the left), Markdown preview, format document (rustfmt, prettier, ruff...),
 multiple cursors with Ctrl+D, go to line, toggle comment, and move, duplicate or delete lines.
 Tabs have a right-click menu (close others, to the right, saved, all) and Ctrl+Shift+T reopens
 the last closed one. Images open in a viewer tab, and Latin-1 (Windows-1252) and UTF-16 files

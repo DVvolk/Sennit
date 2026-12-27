@@ -1,6 +1,5 @@
 //! The pane to the right of the editor: a second open file (split editor) or a live preview
-//! of a Markdown file. One editor state can only be shown once, so the split shows another
-//! open tab, never the same one twice.
+//! of a Markdown file. The second file may be the active one again (see `halves`).
 use super::files::file_name;
 use super::Workbench;
 use crate::widgets::icon_button;
@@ -13,7 +12,7 @@ use std::path::PathBuf;
 
 #[derive(Clone, PartialEq)]
 pub enum SidePane {
-    /// Another open tab, by path.
+    /// An open tab, by path.
     Tab(PathBuf),
     /// A rendered preview of this Markdown tab.
     Preview(PathBuf),
@@ -32,39 +31,36 @@ impl Workbench {
         }
     }
 
-    /// Drops a side pane whose tab was closed, or whose file became the active one.
+    /// Drops a side pane whose tab was closed.
     pub(crate) fn settle_side_pane(&mut self) {
-        let active = self.tabs.get(self.active).map(|t| t.path.clone());
         let keep = match &self.side_pane {
             None => return,
-            Some(SidePane::Tab(p)) => {
-                Some(p) != active.as_ref() && self.tabs.iter().any(|t| &t.path == p)
-            }
-            Some(SidePane::Preview(p)) => self.tabs.iter().any(|t| &t.path == p),
+            Some(SidePane::Tab(p) | SidePane::Preview(p)) => self.tabs.iter().any(|t| &t.path == p),
         };
         if !keep {
             self.side_pane = None;
         }
     }
 
-    /// Ctrl+\: shows the active file on the right and the previous tab on the left, or
-    /// closes the split.
+    /// Ctrl+\: shows the active file on the right as well, or closes the split.
     pub(crate) fn toggle_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.side_pane, Some(SidePane::Tab(_))) {
             self.side_pane = None;
             cx.notify();
             return;
         }
-        if self.tabs.len() < 2 {
-            self.info_notice = "Open a second file to show two side by side.".into();
+        let Some(t) = self.tabs.get_mut(self.active) else {
+            self.info_notice = "Open a file to split the editor.".into();
             cx.notify();
             return;
-        }
-        let right = self.active.min(self.tabs.len() - 1);
-        self.side_pane = Some(SidePane::Tab(self.tabs[right].path.clone()));
-        self.active = if right > 0 { right - 1 } else { 1 };
-        if self.tabs[right].image.is_none() {
-            let editor = self.tabs[right].editor.clone();
+        };
+        // The new half starts at the same place.
+        t.other_half = None;
+        self.side_pane = Some(SidePane::Tab(t.path.clone()));
+        self.settle_halves(window, cx);
+        let t = &self.tabs[self.active];
+        if t.image.is_none() {
+            let editor = t.in_use().clone();
             editor.update(cx, |s, cx| s.focus(window, cx));
         }
         cx.notify();
@@ -92,31 +88,16 @@ impl Workbench {
         cx.notify();
     }
 
-    /// A tab click: the file shown in the split gets the focus there instead of also
-    /// opening on the left.
-    pub(crate) fn click_tab(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.side_tab() == Some(i) {
-            if self.tabs[i].image.is_some() {
-                return;
-            }
-            let editor = self.tabs[i].editor.clone();
-            editor.update(cx, |s, cx| s.focus(window, cx));
-            return;
-        }
-        self.activate_tab(i, cx);
-    }
-
     pub(crate) fn view_side_pane(
         &mut self,
         code_size: Pixels,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        self.settle_side_pane();
         let theme = cx.theme().clone();
         let (path, body): (PathBuf, AnyElement) = match self.side_pane.clone()? {
             SidePane::Tab(p) => {
                 let tab = self.tabs.iter().find(|t| t.path == p)?;
-                (p, super::editor_view::tab_body(tab, code_size, cx))
+                (p, self.view_half(tab, false, code_size, cx))
             }
             SidePane::Preview(p) => {
                 let tab = self.tabs.iter().find(|t| t.path == p)?;

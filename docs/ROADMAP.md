@@ -21,8 +21,7 @@ Working notes on where the project is going. Not a promise.
 - Computer use and the assistant on screen: run them on macOS and Windows; interrupt a reply by talking; buttons by
   name on Windows (UI Automation) and macOS; the pointer there; a live screen stream instead of screenshots; keeping the bubble out of Claude's screenshots (macOS and Windows can); a better voice than
   espeak-ng on Linux.
-- Editor: git blame; untitled files and Save As; terminal splits beyond two side by side; the same file in both
-  halves of a split editor.
+- Editor: git blame; untitled files and Save As; terminal splits beyond two side by side.
 - Extension API v2, next steps: language servers, state between calls, a gallery with signatures.
   Snippets: a menu for choices, and lines indented like the line they are inserted at.
 - Remote: agent shell commands on the server.

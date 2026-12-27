@@ -90,21 +90,25 @@ impl Workbench {
             .collect();
         for t in &self.tabs {
             if self.lsp.attached.remove(&t.editor.entity_id()) {
-                t.editor.update(cx, |e, cx| {
-                    let l = e.lsp_mut();
-                    l.code_action_providers.clear();
-                    if let Some(d) = e.diagnostics_mut() {
-                        d.clear();
-                    }
-                    cx.notify();
-                });
+                for editor in t.editors() {
+                    editor.update(cx, |e, cx| {
+                        let l = e.lsp_mut();
+                        l.code_action_providers.clear();
+                        if let Some(d) = e.diagnostics_mut() {
+                            d.clear();
+                        }
+                        cx.notify();
+                    });
+                }
             }
         }
         self.lsp = LspState::default();
         // Leaves only what the extensions answer.
         for i in 0..self.tabs.len() {
-            let (editor, path) = (self.tabs[i].editor.clone(), self.tabs[i].path.clone());
-            self.install_completions(&editor, &path, cx);
+            let path = self.tabs[i].path.clone();
+            for editor in self.editors_of(&path) {
+                self.install_completions(&editor, &path, cx);
+            }
         }
         if !old.is_empty() {
             cx.background_spawn(async move {
@@ -222,19 +226,32 @@ impl Workbench {
         let text = editor.read(cx).value().to_string();
         server.open(&path, lsp::servers::language_id(lang_of(&path)), &text);
         self.lsp.attached.insert(editor.entity_id());
-        let doc = Doc {
-            server: server.clone(),
-            path: path.clone(),
-        };
-        let wb = cx.entity().downgrade();
-        editor.update(cx, |e, _| {
-            let l = e.lsp_mut();
-            if server.supports("codeActionProvider") {
-                l.code_action_providers = vec![Rc::new(LspCodeActions { doc, wb })];
-            }
-        });
-        self.install_completions(&editor, &path, cx);
+        self.hook_fixes(i, cx);
+        for editor in self.editors_of(&path) {
+            self.install_completions(&editor, &path, cx);
+        }
         self.show_diagnostics(&path, cx);
+    }
+
+    /// Points the quick fix menu of tab `i`'s editors at its server, if one runs.
+    pub(crate) fn hook_fixes(&self, i: usize, cx: &mut Context<Self>) {
+        let t = &self.tabs[i];
+        let Some(server) = self
+            .server_for(&t.path)
+            .filter(|s| self.lsp_enabled() && s.supports("codeActionProvider"))
+        else {
+            return;
+        };
+        for editor in t.editors() {
+            let doc = Doc {
+                server: server.clone(),
+                path: t.path.clone(),
+            };
+            let wb = cx.entity().downgrade();
+            editor.update(cx, |e, _| {
+                e.lsp_mut().code_action_providers = vec![Rc::new(LspCodeActions { doc, wb })];
+            });
+        }
     }
 
     /// Points an editor's hover and "Go to definition" at the server (if running) and the
@@ -389,19 +406,19 @@ impl Workbench {
     }
 
     /// Puts a file's current problems into its editor (squiggles and hover text).
-    fn show_diagnostics(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let Some(t) = self.tabs.iter().find(|t| t.path == path) else {
-            return;
-        };
+    pub(crate) fn show_diagnostics(&mut self, path: &Path, cx: &mut Context<Self>) {
         let list = self.lsp.diagnostics.get(path).cloned().unwrap_or_default();
-        t.editor.update(cx, |e, cx| {
-            let rope = e.text().clone();
-            if let Some(set) = e.diagnostics_mut() {
-                set.reset(&rope);
-                set.extend(list);
-            }
-            cx.notify();
-        });
+        for editor in self.editors_of(path) {
+            let list = list.clone();
+            editor.update(cx, |e, cx| {
+                let rope = e.text().clone();
+                if let Some(set) = e.diagnostics_mut() {
+                    set.reset(&rope);
+                    set.extend(list);
+                }
+                cx.notify();
+            });
+        }
     }
 
     /// After an edit: sends the new text a moment later (requests send it themselves too).
@@ -527,7 +544,7 @@ impl Workbench {
         let Some(i) = self.focused_tab(window, cx) else {
             return;
         };
-        let (path, editor) = (self.tabs[i].path.clone(), self.tabs[i].editor.clone());
+        let (path, editor) = (self.tabs[i].path.clone(), self.tabs[i].in_use().clone());
         let Some(server) = self.server_for(&path) else {
             self.info_notice = "Find references needs a language server for this file.".into();
             cx.notify();
@@ -587,7 +604,7 @@ impl Workbench {
         let able = tab
             .and_then(|t| self.server_for(&t.path))
             .is_some_and(|s| s.supports("codeActionProvider"));
-        let Some(editor) = tab.filter(|_| able).map(|t| t.editor.clone()) else {
+        let Some(editor) = tab.filter(|_| able).map(|t| t.in_use().clone()) else {
             self.info_notice = "Quick fixes need a language server for this file.".into();
             cx.notify();
             return;
@@ -662,9 +679,7 @@ impl Workbench {
 
     /// The tab whose editor really has the keyboard focus (no fallback to the active tab).
     pub(crate) fn editor_with_focus(&self, window: &Window, cx: &App) -> Option<usize> {
-        self.tabs
-            .iter()
-            .position(|t| t.editor.focus_handle(cx).contains_focused(window, cx))
+        self.tabs.iter().position(|t| t.has_focus(window, cx))
     }
 
     /// F2 in a code editor with a server, or the Rename symbol command: asks for the new
@@ -677,7 +692,7 @@ impl Workbench {
         let Some(i) = self.focused_tab(window, cx) else {
             return false;
         };
-        let (path, editor) = (self.tabs[i].path.clone(), self.tabs[i].editor.clone());
+        let (path, editor) = (self.tabs[i].path.clone(), self.tabs[i].in_use().clone());
         if self.server_for(&path).is_none() {
             return false;
         }
