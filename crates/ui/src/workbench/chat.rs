@@ -1379,16 +1379,33 @@ impl Workbench {
         change.path = self.agent_to_workspace(&change.path);
         let path = change.path.clone();
         // So that each function can be undone, and is judged by Proof view, on its own.
-        if !crate::proof::is_prose(&path) {
+        if change.created {
+            let hunks = change.hunks.into_iter();
+            change.hunks = hunks
+                .flat_map(|h| crate::proof::pieces_of_new(&path, h))
+                .collect();
+        } else if !crate::proof::is_prose(&path) {
             change.hunks = change
                 .hunks
                 .into_iter()
                 .flat_map(agents::Hunk::split)
                 .collect();
         }
+        let earlier_reply = self.changed_before(chat_id, &path);
         let rows = self.changes.entry(chat_id).or_default();
         match rows.iter_mut().find(|c| c.path == path) {
             Some(row) => {
+                // A file made in this reply stays a new one, with what it holds now.
+                let untouched = row.created && !row.reverted && !row.hunks.iter().any(|h| h.1);
+                if untouched && !earlier_reply {
+                    let hunks: Vec<_> = row.hunks.iter().map(|(h, _)| h.clone()).collect();
+                    if let Some(now) = crate::proof::edited_new(&path, &hunks, &change.hunks) {
+                        row.hunks.clear();
+                        row.diff.clear();
+                        change.diff = now.iter().flat_map(|h| h.lines.clone()).collect();
+                        change.hunks = now;
+                    }
+                }
                 row.diff.extend(change.diff);
                 row.hunks
                     .extend(change.hunks.into_iter().map(|h| (h, false)));

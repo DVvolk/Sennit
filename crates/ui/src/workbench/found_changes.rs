@@ -220,6 +220,13 @@ impl Workbench {
         }
     }
 
+    /// Whether the chat's list had this file already when the reply began.
+    pub(super) fn changed_before(&self, chat_id: i64, path: &Path) -> bool {
+        self.watches
+            .get(&chat_id)
+            .is_some_and(|w| w.kept.contains_key(path))
+    }
+
     /// The chat's list of changed files changed.
     pub(super) fn changes_touched(&mut self, chat_id: i64) {
         if let Some(w) = self.watches.get_mut(&chat_id) {
@@ -229,6 +236,7 @@ impl Workbench {
 
     /// The user, or the chat `by`, just wrote this file: it is not the other running agents'.
     pub(super) fn wrote_file(&mut self, path: &Path, by: Option<i64>, cx: &mut Context<Self>) {
+        self.proof_file_written(path, by, cx);
         let mut waiting = Vec::new();
         for (id, w) in &mut self.watches {
             if Some(*id) == by || !path.starts_with(&w.folder) {
@@ -538,6 +546,14 @@ fn merge(
             seen,
             note,
         } = f;
+        let hunks: Vec<_> = if kind == Kind::New {
+            let hunks = hunks.into_iter();
+            hunks
+                .flat_map(|h| crate::proof::pieces_of_new(&path, h))
+                .collect()
+        } else {
+            hunks
+        };
         let at = rows.iter().position(|r| r.path == path);
         let mut found = FoundRow {
             kind,

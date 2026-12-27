@@ -11,10 +11,13 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+use std::time::SystemTime;
 
 pub(crate) struct Proofs {
     chats: HashMap<i64, Proof>,
@@ -32,8 +35,12 @@ struct Proof {
     error: Option<String>,
     /// Which of the undecided loose parts the card shows.
     at: usize,
-    /// Something was taken out since the marks were made.
-    outdated: bool,
+    /// What happened to the project since the marks were made.
+    outdated: Option<Outdated>,
+    /// The files with parts, as they were last seen.
+    seen: HashMap<PathBuf, Seen>,
+    /// Tells this check from a later one of the chat.
+    id: Arc<()>,
     /// The part the agent is writing a test for, and whether its turn has begun.
     proving: Option<(Part, bool)>,
 }
@@ -45,6 +52,97 @@ struct Item {
     fine: bool,
     /// The agent was asked for a test already.
     tried: bool,
+    /// Its place in the file was edited since it was judged.
+    edited: bool,
+}
+
+impl Item {
+    fn mark(&self) -> &Mark {
+        static EDITED: LazyLock<Mark> =
+            LazyLock::new(|| Mark::Unknown("It was edited since the check.".into()));
+        match &self.mark {
+            m @ (Mark::Waiting | Mark::Checking) => m,
+            _ if self.edited => &EDITED,
+            m => m,
+        }
+    }
+}
+
+/// Why marks may not hold any more.
+#[derive(Debug, Clone, PartialEq)]
+enum Outdated {
+    TakenOut,
+    /// This file was edited, by the user, another chat or another program.
+    Edited(String),
+    Moved,
+}
+
+impl Outdated {
+    fn text(&self) -> String {
+        match self {
+            Self::TakenOut => "Something was taken out since this was checked. Check again \
+                               before taking out more."
+                .into(),
+            Self::Edited(name) => format!(
+                "{name} was edited since this was checked, so the marks may not hold any more."
+            ),
+            Self::Moved => "Files were added, moved or deleted since this was checked, so the \
+                            marks may not hold any more."
+                .into(),
+        }
+    }
+}
+
+/// A file as it was last seen: when and how long, and what it held (`None`: gone).
+#[derive(Debug, Clone, PartialEq)]
+struct Seen {
+    meta: Option<(SystemTime, u64)>,
+    content: Option<u64>,
+}
+
+/// A file to look at, with what is known of it and its parts by their index.
+struct Look {
+    path: PathBuf,
+    before: Option<Seen>,
+    parts: Vec<(usize, Option<agents::Hunk>)>,
+}
+
+/// What a look showed.
+struct Looked {
+    path: PathBuf,
+    now: Seen,
+    /// It holds something else than before, and these parts cannot be found in it any more.
+    changed: Option<Vec<usize>>,
+}
+
+impl Look {
+    /// `None`: as it was.
+    fn look(self) -> Option<Looked> {
+        let meta = std::fs::metadata(&self.path)
+            .ok()
+            .and_then(|m| Some((m.modified().ok()?, m.len())));
+        if self.before.as_ref().is_some_and(|b| b.meta == meta) {
+            return None;
+        }
+        let bytes = std::fs::read(&self.path).ok();
+        let content = bytes.as_ref().map(|b| {
+            let mut h = DefaultHasher::new();
+            b.hash(&mut h);
+            h.finish()
+        });
+        let changed = self.before.is_some_and(|b| b.content != content);
+        let text = bytes.and_then(|b| String::from_utf8(b).ok());
+        let gone = |h: &Option<agents::Hunk>| match (h, &text) {
+            (Some(h), Some(t)) => h.revert_in(t).is_err(),
+            _ => true,
+        };
+        let edited = self.parts.iter().filter(|(_, h)| gone(h));
+        Some(Looked {
+            changed: changed.then(|| edited.map(|(i, _)| *i).collect()),
+            path: self.path,
+            now: Seen { meta, content },
+        })
+    }
 }
 
 impl Drop for Proof {
@@ -54,6 +152,22 @@ impl Drop for Proof {
 }
 
 impl Proof {
+    fn looked(&mut self, looked: Vec<Looked>) {
+        for l in looked {
+            // Two looks can overlap: only the first one tells what changed.
+            let known = self.seen.insert(l.path.clone(), l.now.clone());
+            let Some(edited) = l.changed.filter(|_| known.as_ref() != Some(&l.now)) else {
+                continue;
+            };
+            for i in edited {
+                self.items[i].edited = true;
+            }
+            let rel = l.path.strip_prefix(&self.folder).unwrap_or(&l.path);
+            let name = rel.display().to_string();
+            self.outdated.get_or_insert(Outdated::Edited(name));
+        }
+    }
+
     fn halt(&mut self) {
         if let Some(s) = self.stop.take() {
             s.store(true, Ordering::Relaxed);
@@ -118,7 +232,8 @@ impl Proofs {
     }
 }
 
-/// What can be taken out alone. A new file counts as one part, whatever was edited in it since.
+/// What can be taken out alone. A new file counts as one part if it has no separate pieces, or
+/// if it was edited in a way that does not show what its pieces are now.
 fn parts_of(rows: &[ChangeRow]) -> Vec<Part> {
     rows.iter()
         .filter(|r| !r.reverted)
@@ -127,7 +242,8 @@ fn parts_of(rows: &[ChangeRow]) -> Vec<Part> {
                 path: r.path.clone(),
                 hunk,
             };
-            if r.created {
+            if r.created && !(r.hunks.len() > 1 && r.hunks.iter().all(|(h, _)| proof::adds_only(h)))
+            {
                 vec![part(None)]
             } else if r.hunks.is_empty() && r.found.is_some() {
                 // Listed as not checked.
@@ -171,7 +287,7 @@ pub(super) struct Tally {
 
 fn tally<'a>(rows: &[ChangeRow], items: impl Iterator<Item = &'a Item>) -> Tally {
     let in_place = items.filter(|i| place_of(rows, &i.part).is_some());
-    Tally::of(in_place.map(|i| (&i.mark, i.fine)))
+    Tally::of(in_place.map(|i| (i.mark(), i.fine)))
 }
 
 impl Tally {
@@ -298,15 +414,19 @@ impl Workbench {
                         mark: Mark::Waiting,
                         fine: false,
                         tried: false,
+                        edited: false,
                     })
                     .collect(),
                 stop: None,
                 error: None,
                 at: 0,
-                outdated: false,
+                outdated: None,
+                seen: HashMap::new(),
+                id: Arc::new(()),
                 proving: None,
             },
         );
+        self.poll_proof(cx);
         self.run_proof(chat_id, all, window, cx);
     }
 
@@ -328,6 +448,7 @@ impl Workbench {
         p.stop = Some(stop.clone());
         for &i in &which {
             p.items[i].mark = Mark::Waiting;
+            p.items[i].edited = false;
         }
         let job = Job {
             data,
@@ -442,8 +563,75 @@ impl Workbench {
     /// A part was undone: the other marks were made with it in place.
     pub(crate) fn proof_outdated(&mut self, chat_id: i64) {
         if let Some(p) = self.proofs.chats.get_mut(&chat_id) {
-            p.outdated = true;
+            p.outdated = Some(Outdated::TakenOut);
         }
+    }
+
+    /// The user, or the chat `by`, wrote a file. What the chat that was checked writes itself is
+    /// either a change to judge anew or the test it was asked for.
+    pub(super) fn proof_file_written(
+        &mut self,
+        path: &std::path::Path,
+        by: Option<i64>,
+        cx: &mut Context<Self>,
+    ) {
+        for (id, p) in &mut self.proofs.chats {
+            let has_parts = p.items.iter().any(|i| i.part.path == path);
+            let Ok(rel) = path.strip_prefix(&p.folder) else {
+                continue;
+            };
+            // Whether a file with parts now holds something else is looked up.
+            if Some(*id) != by && !has_parts && !proof::is_prose(rel) && p.outdated.is_none() {
+                p.outdated = Some(Outdated::Edited(rel.display().to_string()));
+                cx.notify();
+            }
+        }
+        self.poll_proof(cx);
+    }
+
+    pub(super) fn proof_files_moved(&mut self) {
+        for p in self.proofs.chats.values_mut() {
+            p.outdated.get_or_insert(Outdated::Moved);
+        }
+    }
+
+    /// Looks whether the files with marks in the chat on screen still hold what was checked: they
+    /// can be edited here, in another program or by git.
+    pub(super) fn poll_proof(&mut self, cx: &mut Context<Self>) {
+        let Some(chat_id) = self.current else { return };
+        let Some(p) = self.proofs.chats.get(&chat_id) else {
+            return;
+        };
+        let mut looks: Vec<Look> = Vec::new();
+        for (i, item) in p.items.iter().enumerate() {
+            let part = (i, item.part.hunk.clone());
+            match looks.iter_mut().find(|l| l.path == item.part.path) {
+                Some(l) => l.parts.push(part),
+                None => looks.push(Look {
+                    path: item.part.path.clone(),
+                    before: p.seen.get(&item.part.path).cloned(),
+                    parts: vec![part],
+                }),
+            }
+        }
+        let id = p.id.clone();
+        cx.spawn(async move |this, cx| {
+            let looked: Vec<Looked> = cx
+                .background_spawn(async move { looks.into_iter().filter_map(Look::look).collect() })
+                .await;
+            if looked.is_empty() {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                let p = this.proofs.chats.get_mut(&chat_id);
+                if let Some(p) = p.filter(|p| Arc::ptr_eq(&p.id, &id)) {
+                    p.looked(looked);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The mark of a hunk, or of a whole new file, in the chat on screen.
@@ -453,7 +641,13 @@ impl Workbench {
             .items
             .iter()
             .find(|i| i.part.path == row.path && i.part.hunk.as_ref() == hunk)?;
-        Some(&item.mark)
+        Some(item.mark())
+    }
+
+    /// What to say with marks that were made before something else changed.
+    pub(super) fn proof_doubt(&self) -> Option<String> {
+        let p = self.proofs.chats.get(&self.current?)?;
+        p.outdated.as_ref().map(Outdated::text)
     }
 
     /// The dot beside a changed file: loose if any part is, proven if every judged part is, and
@@ -468,7 +662,13 @@ impl Workbench {
             Tally { proven: 1.., .. } => theme.success,
             _ => return None,
         };
-        let tip = summary(&t);
+        let (color, tip) = match &p.outdated {
+            Some(why) => (
+                theme.muted_foreground,
+                format!("{}\n{}", summary(&t), why.text()),
+            ),
+            None => (color, summary(&t)),
+        };
         Some(
             div()
                 .id(("proof-dot", row))
@@ -487,7 +687,13 @@ impl Workbench {
             let left = p.items.iter().filter(|i| todo(&i.mark)).count();
             return Some(format!("Checking, {left} to go"));
         }
-        (p.error.is_none()).then(|| summary(&tally(self.shown_changes(), p.items.iter())))
+        (p.error.is_none()).then(|| {
+            let text = summary(&tally(self.shown_changes(), p.items.iter()));
+            match p.outdated {
+                Some(_) => format!("{text} · outdated"),
+                None => text,
+            }
+        })
     }
 
     /// The bottom of the changes panel: the way in, the progress, or the loose parts.
@@ -610,12 +816,15 @@ impl Workbench {
             .items
             .iter()
             .enumerate()
-            .filter(|(_, i)| matches!(i.mark, Mark::Loose | Mark::Unread) && !i.fine)
+            .filter(|(_, i)| matches!(i.mark(), Mark::Loose | Mark::Unread) && !i.fine)
             .filter(|(_, i)| place_of(rows, &i.part).is_some())
             .collect();
         let Some(&(item, shown)) = loose.get(p.at.min(loose.len().saturating_sub(1))) else {
             let text = match tally(rows, p.items.iter()) {
                 _ if p.error.is_some() => String::new(),
+                _ if p.outdated.is_some() => {
+                    p.outdated.as_ref().map(Outdated::text).unwrap_or_default()
+                }
                 Tally {
                     proven: 0,
                     builds: 0,
@@ -678,19 +887,21 @@ impl Workbench {
                     ))
                 }),
         );
-        let note = if p.outdated {
-            "Something was taken out since this was checked. Check again before taking out more."
+        let note = if let Some(why) = &p.outdated {
+            why.text()
         } else if unread {
             "The check passes even with this whole file broken on purpose. Either no test uses it, \
              or the check reads the file in your own folder instead (linked packages do that), or \
              the command hides failures (a pipe does)."
+                .into()
         } else if shown.tried {
-            "The agent was asked for a test, and the check still passes without this change."
+            "The agent was asked for a test, and the check still passes without this change.".into()
         } else {
             "The check passes without this change. It may still be needed: the check just does not \
              notice."
+                .into()
         };
-        col = col.child(muted(note.into()));
+        col = col.child(muted(note));
         if let Some(h) = &shown.part.hunk {
             let mut code = div()
                 .id("proof-code")
@@ -829,12 +1040,12 @@ mod tests {
     }
 
     #[core::prelude::v1::test]
-    fn parts_leave_out_what_was_undone_and_a_new_file_is_one_part() {
+    fn parts_leave_out_what_was_undone_and_a_new_file_with_other_edits_is_one_part() {
         let mut gone = row("gone", false, &[("+x", false)]);
         gone.reverted = true;
         let rows = [
             row("a", false, &[("+1", true), ("+2", false)]),
-            row("new", true, &[("+1", false), ("+2", false)]),
+            row("new", true, &[("+1", false), ("-1", false)]),
             gone,
         ];
         let parts = parts_of(&rows);
@@ -844,6 +1055,89 @@ mod tests {
 
         let undone = [row("a", false, &[("+1", true), ("+2", true)])];
         assert_eq!(place_of(&undone, &parts[0]), None);
+    }
+
+    #[core::prelude::v1::test]
+    fn the_pieces_of_a_new_file_are_parts_unless_it_was_edited_otherwise() {
+        let mut rows = [row(
+            "new",
+            true,
+            &[("+1", false), ("+2", true), ("+3", false)],
+        )];
+        let parts = parts_of(&rows);
+        assert_eq!(parts.len(), 2);
+        assert_eq!(place_of(&rows, &parts[1]), Some((0, Some(2))));
+
+        rows[0].hunks[0].0.lines = vec!["-0".into(), "+1".into()];
+        let parts = parts_of(&rows);
+        assert!(matches!(&parts[..], [Part { hunk: None, .. }]));
+        let one = [row("new", true, &[("+1", false)])];
+        assert!(matches!(&parts_of(&one)[..], [Part { hunk: None, .. }]));
+    }
+
+    #[core::prelude::v1::test]
+    fn an_edit_outdates_the_marks_and_drops_that_of_its_own_place() {
+        let dir = std::env::temp_dir().join(format!("sennit-test-outdated-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.py");
+        let write = |text: &str| std::fs::write(&path, text).unwrap();
+        write("one\nmid\ntwo\n");
+        let item = |line: &str, mark| Item {
+            part: Part {
+                path: path.clone(),
+                hunk: Some(agents::Hunk {
+                    lines: vec![line.into()],
+                }),
+            },
+            mark,
+            fine: false,
+            tried: false,
+            edited: false,
+        };
+        let mut p = Proof {
+            folder: dir.clone(),
+            command: String::new(),
+            items: vec![
+                item("+one", Mark::Loose),
+                item("+two", Mark::Proven(String::new())),
+            ],
+            stop: None,
+            error: None,
+            at: 0,
+            outdated: None,
+            seen: HashMap::new(),
+            id: Arc::new(()),
+            proving: None,
+        };
+        let look = |p: &Proof| {
+            Look {
+                path: path.clone(),
+                before: p.seen.get(&path).cloned(),
+                parts: vec![
+                    (0, p.items[0].part.hunk.clone()),
+                    (1, p.items[1].part.hunk.clone()),
+                ],
+            }
+            .look()
+        };
+        let first = look(&p);
+        p.looked(first.into_iter().collect());
+        assert_eq!(p.outdated, None, "the first look only takes note");
+        assert!(look(&p).is_none());
+
+        // Written again with the same content, as by a formatter with nothing to do.
+        p.seen.get_mut(&path).unwrap().meta = None;
+        let same = look(&p);
+        p.looked(same.into_iter().collect());
+        assert_eq!(p.outdated, None);
+
+        write("one\nmid\ntwo and more\n");
+        let edited = look(&p);
+        p.looked(edited.into_iter().collect());
+        assert_eq!(p.outdated, Some(Outdated::Edited("a.py".into())));
+        assert_eq!(p.items[0].mark(), &Mark::Loose);
+        assert!(matches!(p.items[1].mark(), Mark::Unknown(_)));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[core::prelude::v1::test]
@@ -870,6 +1164,7 @@ mod tests {
             mark,
             fine,
             tried: false,
+            edited: false,
         };
         let items = [
             item("+1", Mark::Proven(String::new()), false),

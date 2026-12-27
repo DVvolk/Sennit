@@ -103,20 +103,24 @@ pin and the group's folder; the chats stay in the history. Local folders only.
 Proof view (`ui/proof.rs`, UI-free; `ui/workbench/proof_view.rs` for the bottom of the "Agent
 changed N files" panel) tells which parts of a change the project's check notices. It snapshots the
 folder like Attempts, makes one worktree in `<data>/proof/<name>`, and runs the check once as it is;
-if that fails there are no marks. Then each part (a piece of an edit, or a whole new
+if that fails there are no marks. Then each part (a piece of an edit or of a new
 file) is taken out alone, the check runs, and the part is put back. One copy is used for all, so
 builds stay incremental.
 
 - Agents write several functions in one edit, so a tested one would vouch for its neighbours. `Hunk::split` cuts each reported
   hunk at blank lines followed by an outermost line, when it arrives (`apply_change`; not for prose). The "Change 1 of 2" list and undoing one
   change use the same pieces.
+- A new file is cut the same way (`proof::pieces_of_new`), but only if its pieces can each be found in it and together make up all
+  of it; otherwise it stays one part. When the agent edits the file again in the same reply, the pieces are made anew from what it
+  holds then (`edited_new`). An edit in a later reply is added as it is, and the file counts as one part from then on.
 - **Proven**: the check fails without it, twice in a row (some tests fail now and then). It only says that a test notices, not that
   the test is right. **Build only**: it fails because something no longer compiles or loads, with no sign of a failed test
   (`only_build_failed` goes by what the usual tools print; output it does not know counts as a test). **Loose**: it passes. **Not checked**: tests themselves,
   text files, comments, files git ignores, parts that no longer fit, and checks that hang.
 - **Not read**: it passes without the part, and also with the whole file broken on purpose. Either no test uses the file, or the
   check never sees the copy (npm workspaces and `pip install -e` link back to the user's folder) or hides failures (a pipe). There is no
-  "Take it out" then. This is tried after all parts, once per file in which the check noticed nothing.
+  "Take it out" then. This is tried once per file in which the check noticed nothing: after all parts, or already after two quiet ones if the file has
+  more, which then need no check of their own.
 - A check that fails can leave things behind (a database, a lock file) that make it fail from then on. So after each failure it runs with
   everything back in place, and only if that passes does the failure count. If not, the copy is made anew and the part is judged again
   there. If a new copy does not help (something was left outside it) or the check passes only once per folder, it ends with an error.
@@ -126,7 +130,13 @@ builds stay incremental.
   (`Proofs::turn_starts`), and when it ends only that part is checked again. Any other turn clears
   them. Marks are not stored.
 - Git ignores installed packages, so the copy gets links to `node_modules` and `.venv`, unless the
-  command installs packages itself (it would do so in the user's folder).
+  command installs packages itself (it would do so in the user's folder). `node_modules` is a folder of its own with a link to each
+  package, so that what a check adds there (`.cache`, `.vite`) stays in the copy; those caches start empty. What it changes inside
+  an installed package, or in `.venv`, still reaches the user's folder.
+- Marks tell about the project as it was when the check began. Later edits make them outdated (`Outdated`): the marks go grey, the
+  panel says which file it was, and a part that can no longer be found in its file becomes "not checked". Files saved in Sennit or by
+  another chat are reported by `wrote_file`, prose left out. The files that have parts are also looked at every two seconds
+  (`poll_proof`), by content, so other programs and git count too. Other files edited outside Sennit are not noticed.
 - Changes made by shell commands are judged like reported ones (see "Changes the CLI does not report"). Deleted files, binary
   and very large ones are "not checked".
 - On the Attempts page (`workbench/attempt_proof.rs`) it judges everything an attempt changed, taken from the attempt's diff

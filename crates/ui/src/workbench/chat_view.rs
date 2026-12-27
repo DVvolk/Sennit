@@ -1165,6 +1165,10 @@ impl Workbench {
                             .child(div().flex_1())
                             .children(self.proof_mark(c, Some(h)).filter(|_| !done).and_then(|m| {
                                 let (word, color, tip) = super::proof_view::mark_label(m, &theme)?;
+                                let (color, tip) = match self.proof_doubt() {
+                                    Some(why) => (theme.muted_foreground, format!("{why}\n{tip}")),
+                                    None => (color, tip),
+                                };
                                 Some(
                                     div()
                                         .id(("proof-mark", i * 1000 + hi))

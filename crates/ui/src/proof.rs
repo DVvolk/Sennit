@@ -5,8 +5,9 @@
 //! UI-free, and `run` and `clean_up` block: call them off the UI thread.
 
 use crate::attempts::{self, CheckResult};
+use crate::disk_changes::without_parts;
 use agents::Hunk;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -17,7 +18,7 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone, PartialEq)]
 pub struct Part {
     pub path: PathBuf,
-    /// `None`: the whole file, which the agent created.
+    /// `None`: the whole file, which the agent created and which has no separate pieces.
     pub hunk: Option<Hunk>,
 }
 
@@ -115,37 +116,78 @@ fn judge_all(job: &Job, stop: &AtomicBool, mut report: impl FnMut(usize, Mark)) 
     // Taking something out can make a program wait forever.
     bench.limit = (started.elapsed() * 3 + Duration::from_secs(60)).min(attempts::CHECK_TIMEOUT);
 
-    // Files the check reacted to, and the parts it did not react to.
-    let mut noticed: HashSet<PathBuf> = HashSet::new();
+    let mut files = Files::default();
+    let mut left: HashMap<PathBuf, usize> = HashMap::new();
+    for (_, plan) in &todo {
+        *left.entry(plan.file.clone()).or_default() += 1;
+    }
+    // The parts the check did not react to.
     let mut quiet: Vec<(usize, Plan)> = Vec::new();
     for (i, plan) in todo {
-        report(i, Mark::Checking);
-        match bench.judge(&plan)? {
-            Some(mark) => {
-                noticed.insert(plan.file);
-                report(i, mark);
-            }
-            None => {
-                quiet.push((i, plan));
-                report(i, Mark::Waiting);
-            }
+        if files.unread.contains(&plan.file) {
+            report(i, Mark::Unread);
+            continue;
         }
+        report(i, Mark::Checking);
+        let more = left.get_mut(&plan.file).is_some_and(|n| {
+            *n -= 1;
+            *n > 0
+        });
+        if let Some(mark) = bench.judge(&plan)? {
+            files.noticed.insert(plan.file);
+            report(i, mark);
+            continue;
+        }
+        // A new file can have many parts. When nothing uses it, that shows after a few.
+        let alike = quiet.iter().filter(|(_, q)| q.file == plan.file).count();
+        if more && alike + 1 == ENOUGH_QUIET {
+            files.settle(&mut bench, &plan)?;
+        }
+        quiet.push((i, plan));
+        report(i, Mark::Waiting);
     }
 
-    // Passing without a part says nothing if the check never reads this copy of the file: linked
-    // packages can lead it to the user's own files, and a pipe can hide that it failed.
-    let mut unread: HashSet<PathBuf> = HashSet::new();
     for (i, plan) in quiet {
-        if !noticed.contains(&plan.file) && !unread.contains(&plan.file) {
+        if !files.known(&plan.file) {
             report(i, Mark::Checking);
-            let ok = bench.passes_broken(&plan)?;
-            let list = if ok { &mut unread } else { &mut noticed };
-            list.insert(plan.file.clone());
+            files.settle(&mut bench, &plan)?;
         }
-        let read = noticed.contains(&plan.file);
+        let read = files.noticed.contains(&plan.file);
         report(i, if read { Mark::Loose } else { Mark::Unread });
     }
     Ok(())
+}
+
+/// After how many parts of a file that nothing noticed it is worth asking if it is read at all.
+const ENOUGH_QUIET: usize = 2;
+
+/// Passing without a part says nothing if the check never reads this copy of the file: linked
+/// packages can lead it to the user's own files, and a pipe can hide that it failed.
+#[derive(Default)]
+struct Files {
+    /// The check reacted to a change in these.
+    noticed: HashSet<PathBuf>,
+    unread: HashSet<PathBuf>,
+}
+
+impl Files {
+    fn known(&self, file: &Path) -> bool {
+        self.noticed.contains(file) || self.unread.contains(file)
+    }
+
+    /// Finds out whether the check reads the file of this part.
+    fn settle(&mut self, bench: &mut Bench, plan: &Plan) -> Result<(), End> {
+        if !self.known(&plan.file) {
+            let ok = bench.passes_broken(plan)?;
+            let list = if ok {
+                &mut self.unread
+            } else {
+                &mut self.noticed
+            };
+            list.insert(plan.file.clone());
+        }
+        Ok(())
+    }
 }
 
 /// The copy and the check that runs in it. A check that fails can leave things behind (a
@@ -414,6 +456,12 @@ fn only_comments(rel: &Path, hunk: &Hunk) -> bool {
         .iter()
         .filter_map(|l| l.strip_prefix('+').or_else(|| l.strip_prefix('-')))
         .map(str::trim);
+    if one_block_comment(
+        ext.as_deref(),
+        &changed.clone().collect::<Vec<_>>().join("\n"),
+    ) {
+        return true;
+    }
     changed.all(|l| {
         // `#!` picks the program that runs a script; `//go:` and `// @ts-` steer tools.
         l.is_empty()
@@ -422,6 +470,25 @@ fn only_comments(rel: &Path, hunk: &Hunk) -> bool {
                 && !l.starts_with("#!")
                 && !l.starts_with("//go:")
                 && !l.contains("@ts-"))
+    })
+}
+
+/// Whether `text` is a single `/* */` comment, or a Python string that stands alone (what a
+/// module says about itself).
+fn one_block_comment(ext: Option<&str>, text: &str) -> bool {
+    let marks: &[(&str, &str)] = match ext {
+        Some("py") => &[("\"\"\"", "\"\"\""), ("'''", "'''")],
+        Some(
+            "js" | "jsx" | "ts" | "tsx" | "go" | "c" | "h" | "cc" | "cpp" | "hpp" | "java" | "cs"
+            | "kt" | "swift" | "dart" | "rs" | "css" | "scss",
+        ) => &[("/*", "*/")],
+        _ => &[],
+    };
+    let text = text.trim();
+    marks.iter().any(|(open, close)| {
+        text.strip_prefix(open)
+            .and_then(|t| t.strip_suffix(close))
+            .is_some_and(|t| !t.contains(close))
     })
 }
 
@@ -527,13 +594,58 @@ fn installs(command: &str) -> bool {
 fn link_packages(from: &Path, to: &Path) {
     for name in ["node_modules", ".venv", "venv"] {
         let (src, dst) = (from.join(name), to.join(name));
-        if src.is_dir() && !dst.exists() {
-            #[cfg(unix)]
-            let _ = std::os::unix::fs::symlink(&src, &dst);
-            #[cfg(windows)]
-            let _ = std::os::windows::fs::symlink_dir(&src, &dst);
+        if !src.is_dir() || dst.exists() {
+            continue;
+        }
+        if name == "node_modules" {
+            link_entries(&src, &dst);
+        } else {
+            let _ = link(&src, &dst);
         }
     }
+}
+
+/// Where tools keep things for the next run inside `node_modules`.
+const TOOL_CACHES: [&str; 6] = [
+    ".cache",
+    ".vite",
+    ".vite-temp",
+    ".vitest",
+    ".parcel-cache",
+    ".tmp",
+];
+
+/// A folder of its own with a link to each package. With one link for all of it, what a check
+/// adds there would land in the user's folder. Caches start empty, plain files are copied.
+fn link_entries(from: &Path, to: &Path) {
+    let Ok(entries) = std::fs::read_dir(from) else {
+        return;
+    };
+    if std::fs::create_dir(to).is_err() {
+        return;
+    }
+    for e in entries.flatten() {
+        let name = e.file_name();
+        if TOOL_CACHES.iter().any(|c| name == *c) {
+            continue;
+        }
+        let (src, dst) = (e.path(), to.join(&name));
+        let done = if src.is_file() {
+            std::fs::copy(&src, &dst).map(drop)
+        } else {
+            link(&src, &dst)
+        };
+        if done.is_err() && !src.is_file() {
+            break;
+        }
+    }
+}
+
+fn link(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(src, dst);
+    #[cfg(windows)]
+    return std::os::windows::fs::symlink_dir(src, dst);
 }
 
 /// The hidden copy, removed when dropped. A locked file beside it, naming the repository,
@@ -623,6 +735,8 @@ pub fn file_in(root: &Path, name: &str) -> PathBuf {
 /// told apart, as in what an agent's CLI reports.
 pub fn parts_of_patch(patch: &str, root: &Path) -> Vec<Part> {
     let mut parts: Vec<Part> = Vec::new();
+    // For each part whether its file is new.
+    let mut new: Vec<bool> = Vec::new();
     let (mut created, mut in_hunk, mut path) = (false, false, None);
     for l in patch.lines() {
         if l.starts_with("diff --git ") {
@@ -638,24 +752,75 @@ pub fn parts_of_patch(patch: &str, root: &Path) -> Vec<Part> {
             path = Some(file_in(root, name.trim_end_matches('\t')));
         } else if let Some(path) = path.as_ref().filter(|_| l.starts_with("@@")) {
             in_hunk = true;
+            new.push(created);
             parts.push(Part {
                 path: path.clone(),
-                hunk: (!created).then(|| Hunk { lines: Vec::new() }),
+                hunk: Some(Hunk { lines: Vec::new() }),
             });
         }
     }
-    let split = |p: Part| match p.hunk {
-        Some(h) if !is_prose(&p.path) => {
-            let path = p.path;
-            let part = |h| Part {
-                path: path.clone(),
-                hunk: Some(h),
-            };
-            h.split().into_iter().map(part).collect()
-        }
-        _ => vec![p],
+    let split = |(p, new): (Part, bool)| {
+        let path = p.path;
+        let hunks = match p.hunk {
+            Some(h) if new => pieces_of_new(&path, h),
+            Some(h) if !is_prose(&path) => h.split(),
+            h => h.into_iter().collect(),
+        };
+        let whole = new && hunks.len() < 2;
+        hunks.into_iter().map(move |h| Part {
+            path: path.clone(),
+            hunk: (!whole).then_some(h),
+        })
     };
-    parts.into_iter().flat_map(split).collect()
+    parts.into_iter().zip(new).flat_map(split).collect()
+}
+
+/// The content of a new file, given as one hunk, as separate ones for each function, class or
+/// other outermost block. Stays one if it could not be taken apart and undone piece by piece.
+pub fn pieces_of_new(path: &Path, all: Hunk) -> Vec<Hunk> {
+    if is_prose(path) {
+        return vec![all];
+    }
+    let pieces = all.clone().split();
+    let text = all.new_lines().join("\n");
+    let alone = pieces.iter().all(|p| p.revert_in(&text).is_ok());
+    if alone && without_parts(&text, &pieces, true) == Ok(None) {
+        pieces
+    } else {
+        vec![all]
+    }
+}
+
+/// The hunks of a new file after another edit to it: what the file holds now, in pieces. `None`
+/// if the edit does not fit what is known of the file.
+pub fn edited_new(path: &Path, hunks: &[Hunk], edit: &[Hunk]) -> Option<Vec<Hunk>> {
+    if !hunks.iter().all(adds_only) {
+        return None;
+    }
+    let lines: Vec<&str> = hunks.iter().flat_map(Hunk::new_lines).collect();
+    let mut text = lines.join("\n");
+    for h in edit {
+        // Undoing the opposite of an edit makes it.
+        let opposite = |l: &String| match l.strip_prefix('+') {
+            Some(rest) => format!("-{rest}"),
+            None => match l.strip_prefix('-') {
+                Some(rest) => format!("+{rest}"),
+                None => l.clone(),
+            },
+        };
+        let lines = h.lines.iter().map(opposite).collect();
+        text = Hunk { lines }.revert_in(&text).ok()?;
+    }
+    if text.trim().is_empty() {
+        return None;
+    }
+    let lines = text.split('\n').map(|l| format!("+{l}")).collect();
+    Some(pieces_of_new(path, Hunk { lines }))
+}
+
+/// Whether the hunk only adds lines and names no others, as the pieces of a new file do.
+pub fn adds_only(h: &Hunk) -> bool {
+    !h.lines.is_empty() && h.lines.iter().all(|l| l.starts_with('+'))
 }
 
 /// What the agent is asked when the user wants a loose part proven.
@@ -866,9 +1031,142 @@ Kcmb
             .any(|(p, _)| p.ends_with("pic.png") || p.ends_with("null")));
     }
 
+    const NEW_FILE: &str =
+        "\"\"\"Prices.\"\"\"\n\nRATE = 2\n\n\ndef used(a):\n    return a * RATE\n\n\n\
+                            def unused(a):\n    b = a\n\n    return b\n";
+
+    fn added(text: &str) -> Hunk {
+        Hunk {
+            lines: text.lines().map(|l| format!("+{l}")).collect(),
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn a_new_file_falls_into_pieces_that_add_up_to_it() {
+        let py = Path::new("shop.py");
+        let pieces = pieces_of_new(py, added(NEW_FILE));
+        assert_eq!(pieces.len(), 4, "{pieces:?}");
+        let lines: Vec<&str> = pieces.iter().flat_map(Hunk::new_lines).collect();
+        assert_eq!(lines, NEW_FILE.lines().collect::<Vec<_>>());
+        assert!(only_comments(py, &pieces[0]), "a module's own words");
+        assert!(!only_comments(py, &pieces[1]));
+
+        let one = |path: &str, text: &str| pieces_of_new(Path::new(path), added(text)).len();
+        assert_eq!(one("notes.md", "a\n\nb\n"), 1);
+        assert_eq!(one("a.py", "def f():\n    pass\n"), 1);
+        // The same block twice cannot be told apart.
+        assert_eq!(one("a.sh", "echo a\n\necho b\n\necho a\n\necho b\n"), 1);
+
+        let patch = format!(
+            "diff --git a/shop.py b/shop.py\nnew file mode 100644\n--- /dev/null\n+++ b/shop.py\n\
+             @@ -0,0 +1,13 @@\n{}\n",
+            added(NEW_FILE).lines.join("\n")
+        );
+        let parts = parts_of_patch(&patch, Path::new("/p"));
+        let hunks: Vec<_> = parts.into_iter().filter_map(|p| p.hunk).collect();
+        assert_eq!(hunks, pieces);
+    }
+
+    #[core::prelude::v1::test]
+    fn a_later_edit_of_a_new_file_becomes_part_of_its_pieces() {
+        let py = Path::new("shop.py");
+        let pieces = pieces_of_new(py, added(NEW_FILE));
+        let edit = hunk(&["     b = a", " ", "-    return b", "+    return b + 1"]);
+        let now = edited_new(py, &pieces, std::slice::from_ref(&edit)).unwrap();
+        let text = NEW_FILE.replace("return b", "return b + 1");
+        assert_eq!(now, pieces_of_new(py, added(&text)));
+        assert!(now.iter().all(adds_only));
+        assert_eq!(now[..3], pieces[..3]);
+
+        assert_eq!(edited_new(py, &now, &[edit]), None, "does not fit any more");
+        assert_eq!(edited_new(py, &[hunk(&["-a", "+b"])], &[]), None);
+    }
+
+    #[cfg(unix)]
+    #[core::prelude::v1::test]
+    fn the_functions_of_a_new_file_are_judged_one_by_one() {
+        let (d, repo) = project("pieces", &[("shop.py", NEW_FILE), ("other.py", NEW_FILE)]);
+        let pieces = pieces_of_new(Path::new("shop.py"), added(NEW_FILE));
+        let parts = |name: &str| -> Vec<Part> {
+            let hunks = pieces.iter().cloned();
+            hunks
+                .map(|h| Part {
+                    path: repo.join(name),
+                    hunk: Some(h),
+                })
+                .collect()
+        };
+        let log = d.join("runs");
+        let job = Job {
+            data: d.join("data"),
+            folder: repo.clone(),
+            command: format!(
+                "echo x >> '{}'; ! grep -q broken shop.py && grep -q 'def used' shop.py && \
+                 grep -q RATE.= shop.py",
+                log.display()
+            ),
+            parts: [parts("shop.py"), parts("other.py")].concat(),
+        };
+        let (r, m) = marks(&job, &AtomicBool::new(false));
+        r.unwrap();
+        assert!(
+            matches!(
+                &m[..4],
+                [
+                    Mark::Unknown(_),
+                    Mark::Proven(_),
+                    Mark::Proven(_),
+                    Mark::Loose
+                ]
+            ),
+            "{m:?}"
+        );
+        assert!(m[5..].iter().all(|m| *m == Mark::Unread), "{m:?}");
+        // Once as it is, three for each proven part, one for the loose one. Of the file nothing
+        // reads two parts and the broken one, not the third part.
+        let runs = std::fs::read_to_string(&log).unwrap().lines().count();
+        assert_eq!(runs, 1 + 2 * 3 + 1 + 3);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[cfg(unix)]
+    #[core::prelude::v1::test]
+    fn what_a_check_adds_to_node_modules_stays_in_the_copy() {
+        let (d, repo) = project(
+            "modules",
+            &[
+                ("a.sh", "one\n"),
+                (".gitignore", "node_modules\n"),
+                ("node_modules/pkg/index.js", "x"),
+                ("node_modules/.cache/old", "x"),
+                ("node_modules/.package-lock.json", "{}"),
+            ],
+        );
+        let nm = "node_modules";
+        let job = Job {
+            data: d.join("data"),
+            folder: repo.clone(),
+            command: format!(
+                "test -f {nm}/pkg/index.js && test ! -e {nm}/.cache/old && mkdir -p {nm}/.cache \
+                 {nm}/.vite && echo hi > {nm}/.cache/new && echo hi > {nm}/.package-lock.json && \
+                 grep -q one a.sh"
+            ),
+            parts: vec![part(repo.join("a.sh"), &["+one"])],
+        };
+        let (r, m) = marks(&job, &AtomicBool::new(false));
+        r.unwrap();
+        assert!(matches!(m[0], Mark::Proven(_)), "{m:?}");
+        let mine = repo.join(nm);
+        assert!(!mine.join(".cache/new").exists() && !mine.join(".vite").exists());
+        assert!(mine.join(".cache/old").exists() && mine.join("pkg/index.js").exists());
+        let lock = std::fs::read_to_string(mine.join(".package-lock.json")).unwrap();
+        assert_eq!(lock, "{}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
     #[core::prelude::v1::test]
     fn deleted_and_unreadable_files_say_why_they_are_not_judged() {
-        let (d, repo) = project("gone", &[("pic.bin", "x")]);
+        let (d, repo) = project("unreadable", &[("pic.bin", "x")]);
         let why = |p: Part| plan(&p, &repo, &repo, &repo).err().unwrap();
         let gone = why(part(repo.join("gone.py"), &["-a", "-b"]));
         assert!(gone.contains("was deleted"), "{gone}");
