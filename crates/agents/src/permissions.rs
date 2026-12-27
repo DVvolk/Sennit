@@ -28,6 +28,9 @@ pub fn free_tools(edits: bool) -> Vec<String> {
 
 const EDIT_TOOLS: [&str; 3] = ["Edit", "Write", "NotebookEdit"];
 
+/// Claude's tool for asking the user to choose.
+pub(crate) const ASK_TOOL: &str = "AskUserQuestion";
+
 /// One tool call the CLI refused.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Denial {
@@ -396,8 +399,59 @@ pub struct Question {
     /// One of the files the CLI always asks about (`.git`, `.claude`): a lasting rule does not
     /// stop it asking.
     pub protected: bool,
+    /// What the user has to choose, when the agent asks that instead of permission (never empty
+    /// then; answered with `Answer::Choices`).
+    pub choices: Vec<Choice>,
     /// What the tool was called with, which an answer has to give back.
     pub(crate) input: Value,
+}
+
+/// A question with options the agent asks (its `AskUserQuestion` tool).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Choice {
+    pub question: String,
+    /// A word or two about the subject (can be empty).
+    pub header: String,
+    /// More than one option can be picked.
+    pub multi: bool,
+    pub options: Vec<ChoiceOption>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ChoiceOption {
+    pub label: String,
+    pub description: String,
+    /// Text that shows what the option looks like, such as a sketch or code (can be empty).
+    pub preview: String,
+}
+
+/// The questions in the input of an `AskUserQuestion` call.
+fn parse_choices(input: &Value) -> Vec<Choice> {
+    let text = |v: &Value| v.as_str().unwrap_or_default().trim().to_owned();
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    list(&input["questions"])
+        .iter()
+        .map(|q| Choice {
+            // Exactly as asked: the answer refers to it.
+            question: q["question"].as_str().unwrap_or_default().to_owned(),
+            header: text(&q["header"]),
+            multi: q["multiSelect"] == true,
+            options: list(&q["options"])
+                .iter()
+                .map(|o| ChoiceOption {
+                    label: text(&o["label"]),
+                    description: text(&o["description"]),
+                    preview: o["preview"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .trim_end()
+                        .to_owned(),
+                })
+                .filter(|o| !o.label.is_empty())
+                .collect(),
+        })
+        .filter(|c| !c.question.is_empty())
+        .collect()
 }
 
 /// The user's answer to a `Question`.
@@ -408,6 +462,8 @@ pub enum Answer {
         rules: Vec<String>,
     },
     Deny,
+    /// For each of the question's `choices`, the labels picked and what the user wrote.
+    Choices(Vec<Vec<String>>),
 }
 
 /// The question in a `control_request` line, if it is one.
@@ -420,7 +476,13 @@ pub(crate) fn parse_question(v: &Value) -> Option<Question> {
     if call.detail.is_empty() {
         call.detail = r["description"].as_str().unwrap_or("").to_owned();
     }
+    let choices = if call.tool == ASK_TOOL {
+        parse_choices(&r["input"])
+    } else {
+        Vec::new()
+    };
     Some(Question {
+        choices,
         id: v["request_id"].as_str()?.to_owned(),
         call,
         protected: r["decision_reason_type"] == "safetyCheck",
@@ -431,6 +493,29 @@ pub(crate) fn parse_question(v: &Value) -> Option<Question> {
 /// The stdin line that answers `q`.
 pub(crate) fn answer_line(q: &Question, answer: &Answer) -> String {
     let response = match answer {
+        Answer::Deny if !q.choices.is_empty() => json!({
+            "behavior": "deny",
+            "message": "The user skipped the question. Decide yourself and say what you chose.",
+        }),
+        Answer::Choices(answers) => {
+            let mut input = q.input.clone();
+            input["answers"] = q
+                .choices
+                .iter()
+                .zip(answers)
+                .map(|(c, a)| {
+                    // Several as a list: the CLI would take them for free text in one string.
+                    let answer = if c.multi {
+                        json!(a)
+                    } else {
+                        json!(a.join(", "))
+                    };
+                    (c.question.clone(), answer)
+                })
+                .collect::<serde_json::Map<_, _>>()
+                .into();
+            json!({ "behavior": "allow", "updatedInput": input })
+        }
         Answer::Deny => json!({
             "behavior": "deny",
             "message": "The user said no to this. Do not do it another way.",
@@ -534,6 +619,47 @@ mod tests {
 
         let other = json!({"request_id": "r2", "request": {"subtype": "hook_callback"}});
         assert_eq!(parse_question(&other), None);
+    }
+
+    #[test]
+    fn a_question_with_options_is_answered_by_its_text() {
+        // Shape recorded from claude 2.1.357.
+        let line: Value = serde_json::from_str(
+            r#"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","display_name":"AskUserQuestion","input":{"questions":[{"question":"Red or blue?","header":"Color","options":[{"label":"Red","description":"r","preview":"RED"},{"label":"Blue","description":"b"}],"multiSelect":false},{"question":"Which parts?","header":"Parts","options":[{"label":"A, big","description":"r"},{"label":"B","description":"b"}],"multiSelect":true}]},"tool_use_id":"toolu_0","requires_user_interaction":true}}"#,
+        )
+        .unwrap();
+        let q = parse_question(&line).unwrap();
+        assert_eq!(q.choices.len(), 2);
+        assert!(!q.choices[0].multi && q.choices[1].multi);
+        assert_eq!(q.choices[0].options[0].preview, "RED");
+        assert_eq!(q.choices[1].options[0].label, "A, big");
+
+        let picked = vec![vec!["Blue".into()], vec!["A, big".into(), "B".into()]];
+        let v: Value = serde_json::from_str(&answer_line(&q, &Answer::Choices(picked))).unwrap();
+        let input = &v["response"]["response"]["updatedInput"];
+        assert_eq!(
+            input["answers"],
+            json!({"Red or blue?": "Blue", "Which parts?": ["A, big", "B"]})
+        );
+        assert_eq!(input["questions"], line["request"]["input"]["questions"]);
+
+        let skipped: Value = serde_json::from_str(&answer_line(&q, &Answer::Deny)).unwrap();
+        let r = &skipped["response"]["response"];
+        assert_eq!(r["behavior"], "deny");
+        assert!(r["message"].as_str().unwrap().contains("skipped"));
+    }
+
+    #[test]
+    fn odd_questions_do_not_break_the_parser() {
+        for input in [
+            json!({}),
+            json!({"questions": "x"}),
+            json!({"questions": [1, {}]}),
+        ] {
+            assert!(parse_choices(&input).is_empty(), "{input}");
+        }
+        let bare = parse_choices(&json!({"questions": [{"question": "Why?"}]}));
+        assert!(bare[0].options.is_empty(), "can still be answered in words");
     }
 
     #[test]

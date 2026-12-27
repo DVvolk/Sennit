@@ -11,6 +11,8 @@ pub(super) enum News {
     Failed,
     /// The agent stopped in the middle of its reply to ask something.
     Asks,
+    /// The same, but it wants more than a yes or no.
+    Question,
 }
 
 /// The line under the chat's name, or `None` when there is nothing to come back for. `asking`:
@@ -18,6 +20,7 @@ pub(super) enum News {
 fn status(news: News, asking: bool, goes_on: bool) -> Option<&'static str> {
     match news {
         News::Asks => Some("Waits for your OK"),
+        News::Question => Some("Has a question for you"),
         News::Failed => Some("The reply failed"),
         News::Replied if asking => Some("Waits for your OK"),
         News::Replied if goes_on => None,

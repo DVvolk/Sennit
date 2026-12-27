@@ -371,7 +371,7 @@ impl AgentBackend for ClaudeBackend {
             cmd.arg("--permission-prompt-tool=stdio");
             cmd.arg(format!("--settings={rules}"));
             // Come with it, and want more than a yes or no.
-            denied = ["AskUserQuestion", "EnterPlanMode", "ExitPlanMode"]
+            denied = ["EnterPlanMode", "ExitPlanMode"]
                 .map(str::to_owned)
                 .to_vec();
         }
@@ -632,6 +632,10 @@ fn tool_summary(name: &str, input: &Value) -> String {
         "WebFetch" => field("url"),
         "WebSearch" => field("query"),
         "Agent" | "Task" => field("description"),
+        crate::permissions::ASK_TOOL => {
+            let question = input["questions"][0]["question"].as_str();
+            return question.map_or_else(|| "Question".into(), |q| format!("Question: {q}"));
+        }
         _ => None,
     };
     if let Some(action) = name.strip_prefix("mcp__sennit-computer__") {

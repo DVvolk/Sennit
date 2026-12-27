@@ -1,4 +1,5 @@
 //! Chat logic: sending, resuming vs. replaying, agent events, retry.
+use super::choices::ChoiceForm;
 use super::notify::News;
 use super::{ActiveRun, ChangeRow, Queued, Status, ToolCard, Workbench};
 use crate::bridge;
@@ -767,6 +768,7 @@ impl Workbench {
                 asked: 0,
                 questions: Vec::new(),
                 question_since: None,
+                forms: Default::default(),
                 said_no: Vec::new(),
                 input: None,
                 context_tokens: None,
@@ -1002,7 +1004,9 @@ impl Workbench {
         denied: &[agents::Denial],
     ) {
         for t in tools {
-            let mark = if denied.iter().any(|d| d.tool_use_id == t.id) {
+            let mark = if super::choices::is_skipped(&t.summary) {
+                ""
+            } else if denied.iter().any(|d| d.tool_use_id == t.id) {
                 REFUSED
             } else if t.ok == Some(false) {
                 FAILED
@@ -1155,15 +1159,27 @@ impl Workbench {
             AgentEvent::Asks(q) => {
                 if run.questions.is_empty() {
                     run.question_since = Some(std::time::Instant::now());
-                    news = Some(News::Asks);
+                    news = Some(if q.choices.is_empty() {
+                        News::Asks
+                    } else {
+                        News::Question
+                    });
                 }
+                let text = if q.choices.is_empty() {
+                    "Claude waits for your OK."
+                } else {
+                    let form = ChoiceForm::new(q.choices.len(), window, cx);
+                    run.forms.insert(q.id.clone(), form);
+                    "Claude has a question for you."
+                };
                 run.questions.push(q);
                 if !shown {
-                    self.chat_notice(chat_id, "Claude waits for your OK.".into());
+                    self.chat_notice(chat_id, text.into());
                 }
             }
             AgentEvent::AskEnded(id) => {
                 run.questions.retain(|q| q.id != id);
+                run.forms.remove(&id);
                 run.question_since = Some(std::time::Instant::now());
             }
             AgentEvent::Denied(list) => {
@@ -1675,7 +1691,7 @@ pub(crate) fn refused_again(denied: &[agents::Denial], granted: &[agents::Denial
 }
 
 /// How long a question must have been on screen before it can be answered.
-const UNREAD: std::time::Duration = std::time::Duration::from_millis(500);
+pub(super) const UNREAD: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// The rules that allow a call from now on, if that is what the user chose and it can be.
 fn lasting_rules_for(choice: Approval, d: &agents::Denial) -> Vec<String> {
@@ -1779,13 +1795,15 @@ pub(super) fn mount_text(pair: &Option<(String, String)>, s: &str) -> String {
     }
 }
 
-/// User and assistant turns for the transcript builder (notes and tools are skipped).
+/// User and assistant turns for the transcript builder (notes and tools are skipped, but not what
+/// the user answered to a question).
 pub(crate) fn turns_of(msgs: &[ChatMessage]) -> Vec<Turn> {
     msgs.iter()
         .filter_map(|m| {
             let speaker = match m.role {
                 Role::User => Speaker::User,
                 Role::Assistant => Speaker::Assistant,
+                Role::Tool if super::choices::is_answer(&m.content) => Speaker::User,
                 Role::Note | Role::Tool => return None,
             };
             Some(Turn {
@@ -2029,6 +2047,18 @@ mod tests {
             msg(Role::Assistant, "hello"),
         ]);
         assert_eq!(turns.len(), 2);
+    }
+
+    #[core::prelude::v1::test]
+    fn answers_to_questions_are_replayed_as_the_users() {
+        let turns = turns_of(&[
+            msg(Role::User, "hi"),
+            msg(Role::Tool, "You answered: Red or blue? → Blue"),
+            msg(Role::Assistant, "Blue it is."),
+        ]);
+        assert_eq!(turns.len(), 3);
+        assert!(matches!(turns[1].speaker, Speaker::User));
+        assert!(turns[1].text.contains("Blue"));
     }
 
     #[core::prelude::v1::test]

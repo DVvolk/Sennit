@@ -6,6 +6,7 @@
 //! something changed (`Workbench::sync_chat_log`).
 use super::chat::CHAT_WINDOW;
 use super::chat_view::tool_line;
+use super::choices::is_answer;
 use super::Workbench;
 use crate::widgets::icon_button;
 use gpui_kit::assets::IconName;
@@ -173,8 +174,14 @@ impl Render for ChatLog {
                         part.trim().to_string(),
                     )));
                 }
-                if let Some((summary, ok, _)) = run.tools.get(i).filter(|_| show_tools) {
-                    col = col.child(tool_line(summary, Some(*ok), &theme));
+                match run.tools.get(i) {
+                    Some((line, ..)) if is_answer(line) => {
+                        col = col.child(answer_line(line, &theme));
+                    }
+                    Some((summary, ok, _)) if show_tools => {
+                        col = col.child(tool_line(summary, Some(*ok), &theme));
+                    }
+                    _ => {}
                 }
             }
             if run.buf.trim().is_empty() && (run.tools.is_empty() || !show_tools) {
@@ -234,6 +241,17 @@ fn with_code_copy(tv: TextView) -> TextView {
     })
 }
 
+/// What the user answered to the agent's questions, whole.
+fn answer_line(line: &str, theme: &Theme) -> AnyElement {
+    div()
+        .w_full()
+        .min_w_0()
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .child(line.to_string())
+        .into_any_element()
+}
+
 fn message_row(
     m: &Message,
     show_tools: bool,
@@ -253,6 +271,8 @@ fn message_row(
             .child(div().min_w_0().child(m.content.clone()))
             .child(div().flex_1().h(px(1.)).bg(theme.border))
             .into_any_element(),
+        // Part of the conversation, so whole and also with the tool calls hidden.
+        Role::Tool if is_answer(&m.content) => answer_line(&m.content, theme),
         Role::Tool if !show_tools => div().into_any_element(),
         Role::Tool => {
             let failed = super::chat::tool_failed(&m.content);
@@ -361,7 +381,7 @@ impl Workbench {
             run.buf.len().hash(&mut h);
             run.tools.len().hash(&mut h);
             for t in &run.tools {
-                t.ok.hash(&mut h);
+                (t.ok, t.summary.len()).hash(&mut h);
             }
             (
                 run.waiting,

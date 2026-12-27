@@ -244,7 +244,12 @@ call that needs permission arrives as a `control_request` (`AgentEvent::Asks`) a
   uses only one `--settings`, so a chat started with its own would lose them: such a chat uses the older way below.
 - "Always" and "everything" are saved, and sent along as session rules so the same reply does not ask again.
 - A question ignores answers for its first half second, so a double click does not answer the next one unread.
-- `AskUserQuestion` and the plan tools come with the flag and need more than yes or no, so they are switched off.
+- `AskUserQuestion` comes the same way, with `Question::choices` filled. `workbench/choices.rs` shows its questions one at a
+  time (`ActiveRun::forms` holds what was picked and typed) and sends `Answer::Choices`: the call's own input plus `answers`,
+  keyed by the question's text, a list where several can be picked. Skipping is a "no" with its own message.
+- The answers become the call's tool line (`You answered: …`). That line is part of the conversation: it is shown with tool
+  calls hidden too, and goes into the transcript for another account.
+- The plan tools come with the flag as well and are switched off.
 - `claude::probe` looks for `--permission-prompts` in `claude --help`; older CLIs use the older way, as does the assistant on screen.
 
 ### Permissions and refused calls

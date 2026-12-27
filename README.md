@@ -66,7 +66,8 @@ history** across all of them, switching explicitly whenever you like.
   image into the chat and Claude or OpenAI sees it. Edit and resend an earlier message,
   regenerate the last reply, copy any code block, and type `@` to attach a project file.
   Messages written while a reply is running are queued, or sent right away with Ctrl+Enter.
-  A system notification tells you when a chat is done or waits for your OK while you are in another
+  When Claude has a question, you click an answer, or type your own, and the same reply goes on.
+  A system notification tells you when a chat is done or waits for you while you are in another
   window (Settings can add a sound, or turn it off).
   Claude's subagents each get a chat of their own, in a folder under the chat that started them,
   so you can follow any number of them live and keep talking to the main agent meanwhile.

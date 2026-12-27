@@ -22,7 +22,10 @@ pub fn chat_to_markdown(title: &str, messages: &[Message]) -> String {
                     out.push('\n');
                     in_tools = true;
                 }
-                out.push_str(&format!("- `{}`\n", m.content.trim().replace('`', "'")));
+                out.push_str(&format!(
+                    "- `{}`\n",
+                    m.content.trim().replace('`', "'").replace('\n', "; ")
+                ));
             }
         }
     }

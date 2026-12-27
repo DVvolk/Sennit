@@ -20,6 +20,7 @@ mod chat_log;
 mod chat_rename;
 mod chat_tabs;
 mod chat_view;
+mod choices;
 pub(crate) mod computer;
 mod context_menu;
 mod docking;
@@ -343,6 +344,8 @@ pub struct ActiveRun {
     pub questions: Vec<agents::Question>,
     /// Since when the oldest of them is on top.
     pub question_since: Option<std::time::Instant>,
+    /// The answers being given to those with options, by the question's id.
+    pub forms: HashMap<String, choices::ChoiceForm>,
     /// Calls (by id) the user said no to, so nobody asks about them again after the reply.
     pub said_no: Vec<String>,
     /// Sends messages into the turn, when the CLI takes them (Claude).

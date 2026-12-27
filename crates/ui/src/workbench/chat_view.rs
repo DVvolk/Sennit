@@ -608,6 +608,9 @@ impl Workbench {
     /// Asks for the call the agent waits with right now.
     fn question_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let run = self.run_here()?;
+        if let Some(bar) = self.choice_bar(run, cx) {
+            return Some(bar);
+        }
         let q = run.questions.first()?;
         let theme = cx.theme().clone();
         let removal = q.call.is_removal();
