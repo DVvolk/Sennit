@@ -36,7 +36,8 @@ pub struct SavedWindow {
 }
 
 /// What was written in a chat (`None`: the new one) but not sent: the composer's text and
-/// attachments, then the queued messages with theirs.
+/// attachments, then the queued messages with theirs. Only read, from sessions saved by 0.1.24 and
+/// older: `workbench::drafts` keeps them now.
 pub type Unsent = (Option<i64>, String, Vec<String>, Vec<(String, Vec<String>)>);
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -72,7 +73,6 @@ impl Session {
             "sidebar": self.sidebar,
             "chat": self.chat,
             "chats": self.chats,
-            "unsent": self.unsent,
             "chat_open": self.chat_open,
             "terminal_open": self.terminal_open,
             "window": self.window.map(|w| json!({
@@ -175,15 +175,7 @@ mod tests {
             sidebar: "git".into(),
             chat: Some(7),
             chats: vec![3, 7],
-            unsent: vec![
-                (None, "draft".into(), vec![], vec![]),
-                (
-                    Some(7),
-                    String::new(),
-                    vec!["a.rs".into()],
-                    vec![("next".into(), vec![])],
-                ),
-            ],
+            unsent: Vec::new(),
             chat_open: true,
             terminal_open: true,
             window: Some(SavedWindow {
@@ -201,6 +193,21 @@ mod tests {
         assert_eq!(
             Session::from_json(&Session::default().to_json()),
             Session::default()
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn drafts_of_older_versions_are_read() {
+        let s = Session::from_json(
+            r#"{"unsent":[[null,"draft",[],[]],[7,"",["a.rs"],[["next",[]]]]]}"#,
+        );
+        let queued = vec![("next".into(), vec![])];
+        assert_eq!(
+            s.unsent,
+            [
+                (None, "draft".into(), vec![], vec![]),
+                (Some(7), String::new(), vec!["a.rs".into()], queued),
+            ]
         );
     }
 

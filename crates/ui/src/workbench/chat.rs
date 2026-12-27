@@ -39,6 +39,7 @@ impl Workbench {
         self.queued.retain(|q| q.chat_id != id);
         self.close_chat_tab(Some(id), window, cx);
         self.parked.remove(&Some(id));
+        self.drafts_saved.remove(&Some(id));
         self.approvals.remove(&id);
         self.grants.remove(&id);
         self.idle_choices.remove(&id);

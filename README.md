@@ -65,6 +65,7 @@ history** across all of them, switching explicitly whenever you like.
   and the effort level for Claude and OpenAI, right in the composer. Paste a screenshot or
   image into the chat and Claude or OpenAI sees it. Edit and resend an earlier message,
   regenerate the last reply, copy any code block, and type `@` to attach a project file.
+  What you were still writing stays with its chat, also after closing its tab or the app.
   Messages written while a reply is running are queued, or sent right away with Ctrl+Enter.
   When Claude has a question, you click an answer, or type your own, and the same reply goes on.
   A system notification tells you when a chat is done or waits for you while you are in another

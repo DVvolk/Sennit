@@ -24,6 +24,7 @@ mod choices;
 pub(crate) mod computer;
 mod context_menu;
 mod docking;
+mod drafts;
 mod edit_ops;
 mod editor_cmds;
 mod pointer;
@@ -419,6 +420,8 @@ pub struct Workbench {
     /// Open chats in tab order (always holds `current`), and the composers of those not shown.
     pub(crate) open_chats: Vec<chat_tabs::ChatTab>,
     pub(crate) parked: HashMap<Option<i64>, chat_tabs::ParkedChat>,
+    /// The drafts as they are in the database, of the chats shown since the start.
+    drafts_saved: HashMap<Option<i64>, drafts::Draft>,
     /// Chats whose reply ended while another one was shown.
     pub(crate) unread: HashSet<i64>,
     /// The replies being written now, by chat.
@@ -1029,6 +1032,7 @@ impl Workbench {
                 title: chat_tabs::NEW_CHAT.into(),
             }],
             parked: HashMap::new(),
+            drafts_saved: HashMap::new(),
             unread: HashSet::new(),
             runs: HashMap::new(),
             subs: HashMap::new(),
@@ -1396,6 +1400,9 @@ impl Workbench {
         if let Some(dir) = folder.or(workspace) {
             this.open_local(dir, window, cx);
             this.lsp_sync(window, cx);
+        }
+        if !empty {
+            this.restore_new_chat_draft(window, cx);
         }
         if this.settings.bool("restore_workspace") && !empty {
             let mut session = this.load_session(this.project().as_deref());

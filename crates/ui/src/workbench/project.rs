@@ -120,6 +120,7 @@ impl Workbench {
         } else {
             Session::default()
         };
+        self.switch_new_chat_draft(from.as_deref(), window, cx);
         self.restore_files(&s, window, cx);
         let shown = (self.show_chat, self.welcome_chat);
         self.show_project_chats(&s, window, cx);
@@ -174,9 +175,11 @@ impl Workbench {
                 });
             }
         }
+        // Written by 0.1.24 and older.
         for (id, text, files, queued) in &s.unsent {
             // A chat shown since the start has the newer version in memory.
-            let known = *id == self.current || self.parked.contains_key(id);
+            let known =
+                *id == self.current || self.parked.contains_key(id) || self.knows_draft(*id);
             let Some(chat_id) = id.filter(|_| !known && tabs.iter().any(|t| t.id == *id)) else {
                 continue;
             };
@@ -204,14 +207,10 @@ impl Workbench {
         self.screen = screen;
         // Same chat as before, now seen from another project.
         self.update_chat_home();
-        // What was typed in a new chat is kept, but attachments are paths in the other folder.
-        let mut draft = false;
-        if to.is_none() {
-            self.attachments.clear();
-        } else if let Some(p) = self.parked.get_mut(&None) {
-            p.files.clear();
-            draft = !p.text.trim().is_empty();
-        }
+        let draft = self
+            .parked
+            .get(&None)
+            .is_some_and(|p| !p.text.trim().is_empty() || !p.files.is_empty());
         if to.is_none() || draft {
             tabs.push(chat_tabs::ChatTab {
                 id: None,

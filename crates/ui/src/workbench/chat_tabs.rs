@@ -192,7 +192,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let draft = self.parked.remove(&to).unwrap_or_default();
+        let draft = self.take_draft(to);
         self.current = to;
         self.update_chat_home();
         // A new chat starts on the account in use, unless one was picked for it before.
@@ -207,6 +207,9 @@ impl Workbench {
         self.chat_input
             .update(cx, |s, cx| s.set_value(draft.text, window, cx));
         self.reload_messages();
+        let messages = &self.messages;
+        self.editing
+            .take_if(|id| messages.iter().all(|m| m.id != *id));
         self.scroll_chat_to_end(window);
     }
 
@@ -230,7 +233,7 @@ impl Workbench {
     }
 
     /// Closes a chat's tab. The chat stays in the Chats list with its draft, and a reply it
-    /// is working on keeps running.
+    /// is working on keeps running. What was written in a new chat is there again in the next one.
     pub(crate) fn close_chat_tab(
         &mut self,
         id: Option<i64>,
@@ -249,7 +252,8 @@ impl Workbench {
         }
         // Showing the next chat may already have taken an untouched new chat's place.
         self.open_chats.retain(|t| t.id != id);
-        if id.is_none() {
+        let blank = |p: &ParkedChat| p.text.trim().is_empty() && p.files.is_empty();
+        if id.is_none() && self.parked.get(&None).is_some_and(blank) {
             self.parked.remove(&None);
         }
         cx.notify();

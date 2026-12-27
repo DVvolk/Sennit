@@ -240,6 +240,10 @@ impl Db {
                 dir TEXT NOT NULL,
                 check_ok INTEGER,
                 check_output TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE IF NOT EXISTS drafts (
+                chat_id INTEGER PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+                content TEXT NOT NULL
             );",
         )?;
         let db = Self { conn };
@@ -705,6 +709,33 @@ impl Db {
             "UPDATE chats SET account_id = ?2 WHERE id = ?1",
             params![chat_id, account_id],
         )?;
+        Ok(())
+    }
+
+    /// What was written in a chat but not sent, as stored by `set_draft`.
+    pub fn draft(&self, chat_id: i64) -> Result<Option<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT content FROM drafts WHERE chat_id = ?1")?;
+        let mut rows = stmt.query(params![chat_id])?;
+        Ok(match rows.next()? {
+            Some(r) => Some(r.get(0)?),
+            None => None,
+        })
+    }
+
+    /// Stores a chat's draft; `None` removes it.
+    pub fn set_draft(&self, chat_id: i64, content: Option<&str>) -> Result<()> {
+        match content {
+            Some(content) => self.conn.execute(
+                "INSERT INTO drafts (chat_id, content) VALUES (?1, ?2)
+                 ON CONFLICT(chat_id) DO UPDATE SET content = excluded.content",
+                params![chat_id, content],
+            )?,
+            None => self
+                .conn
+                .execute("DELETE FROM drafts WHERE chat_id = ?1", params![chat_id])?,
+        };
         Ok(())
     }
 
@@ -1275,6 +1306,23 @@ mod tests {
         );
         assert_eq!(db.session_use(chat.id, a.id, "/w").unwrap(), None);
         assert!(db.chat_options().unwrap().is_empty());
+        db.set_draft(chat.id, Some("d")).unwrap();
+        assert_eq!(db.draft(chat.id).unwrap().as_deref(), Some("d"));
+    }
+
+    #[test]
+    fn a_draft_goes_with_its_chat() {
+        let db = Db::open_in_memory().unwrap();
+        let (a, b) = (db.create_chat("a").unwrap(), db.create_chat("b").unwrap());
+        assert_eq!(db.draft(a.id).unwrap(), None);
+        for (chat, text) in [(&a, "one"), (&a, "two"), (&b, "other")] {
+            db.set_draft(chat.id, Some(text)).unwrap();
+        }
+        assert_eq!(db.draft(a.id).unwrap().as_deref(), Some("two"));
+        db.set_draft(b.id, None).unwrap();
+        assert_eq!(db.draft(b.id).unwrap(), None);
+        db.delete_chat(a.id).unwrap();
+        assert_eq!(db.draft(a.id).unwrap(), None);
     }
 
     #[test]
