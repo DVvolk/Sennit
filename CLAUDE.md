@@ -61,7 +61,7 @@ crates/
   ui/           the gpui program: src/*.rs is mostly logic without views, src/workbench/ the state and views.
 extensions-sdk/ separate workspace (wasm32), not part of `cargo test --workspace`
 packaging/      AppImage, Windows installer, macOS, Flatpak, AUR, winget (packaging/README.md)
-docs/           ARCHITECTURE, DEPENDENCIES, EXTENSIONS, RELEASING, ROADMAP
+docs/           GUIDE (all features, for users), ARCHITECTURE, DEPENDENCIES, EXTENSIONS, RELEASING, ROADMAP
 ```
 
 `ui` depends on all the others, and `lsp` on `agents` (finding and starting programs). Nothing else depends on another crate here, and only `ui` may depend on gpui.
@@ -82,7 +82,7 @@ Nearly every module starts with a `//!` line saying what it is for: `git grep -n
 | Shared small widgets | `ui/src/widgets.rs` |
 | Something new in the chat log | `workbench/chat_log.rs`: it is a cached view, so also add it to the fingerprint or it will not redraw |
 | How a part works | The matching section of `docs/ARCHITECTURE.md` |
-| Something users notice | `README.md`; known limits and plans in `docs/ROADMAP.md` |
+| Something users notice | `docs/GUIDE.md`; known limits and plans in `docs/ROADMAP.md`. `README.md` is a short welcome: only what makes someone want to try Sennit, no details |
 | Something bigger users notice | Also the pop-up after an update: `RELEASES` in `ui/src/whats_new.rs` (see Release notes in the app) |
 | A new crate | Its reason in `docs/DEPENDENCIES.md` |
 
