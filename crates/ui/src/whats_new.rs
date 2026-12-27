@@ -12,7 +12,39 @@ pub struct Notes {
 }
 
 /// Newest first. Every release has an entry (a test compares the first one with `Cargo.toml`).
-pub const RELEASES: &[Notes] = &[Notes {
+pub const RELEASES: &[Notes] = &[
+Notes {
+    version: "0.1.25",
+    items: &[
+        (
+            "Your own look",
+            "Choose every color, a background picture and the fonts in Settings > Appearance. \
+             The built-in light theme is gone; you can still make a light look there.",
+        ),
+        (
+            "Claude's questions are buttons",
+            "When Claude wants you to choose, click an answer or type your own above the message \
+             box. Sennit can also notify you when a chat is done or needs you.",
+        ),
+        (
+            "Changes made with commands",
+            "The list of files the agent changed now includes what it did with shell commands, \
+             and is still there after a restart. This needs a folder with git.",
+        ),
+        (
+            "Find your way in code",
+            "Ctrl+Shift+O lists what is in the open file, Ctrl+T finds a name in the whole \
+             project, and Ctrl+. offers quick fixes. They use the language servers you have \
+             installed.",
+        ),
+        (
+            "Trash on the server",
+            "Files you delete in a folder on a server can be put back: right-click in the file \
+             tree and choose “Trash on the Server…”.",
+        ),
+    ],
+},
+Notes {
     version: "0.1.24",
     items: &[
         (
@@ -37,7 +69,8 @@ pub const RELEASES: &[Notes] = &[Notes {
              Settings > About.",
         ),
     ],
-}];
+},
+];
 
 /// The notes of `releases` to show in version `current`: everything newer than `seen`, or only
 /// the current version's when it is not known which version ran before.
