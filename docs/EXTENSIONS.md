@@ -1,9 +1,9 @@
 # Writing extensions
 
 An extension adds to the editor without changing the app: a color **theme**, **snippets**,
-**code completion**, and **commands** (in the command picker and the explorer's right-click
-menu, with their own **settings** and **keyboard shortcuts**). It is a folder. Anyone can write
-one, and the app checks it before installing it.
+**code completion**, **hover** text, **go to definition**, and **commands** (in the command
+picker and the explorer's right-click menu, with their own **settings** and **keyboard
+shortcuts**). It is a folder. Anyone can write one, and the app checks it before installing it.
 
 ## Quick start
 
@@ -49,6 +49,8 @@ api = 2                        # the extension API this was written for
 themes = [{ name = "Ocean Dark", file = "themes/ocean.json" }]
 snippets = [{ language = "rust", file = "snippets/rust.json" }]    # "*" = every language
 completions = { languages = ["rust"] }                              # needs [wasm]
+hover = { languages = ["rust"] }                                    # needs [wasm], api = 2
+definitions = { languages = ["rust"] }                              # needs [wasm], api = 2
 commands = [
   # ids must start with your extension id and a dot
   { id = "yourname.ocean.hello", title = "Ocean: say hello", menus = ["palette", "explorer"], when = "ext:rs" },
@@ -64,7 +66,7 @@ default = "world"
 
 [wasm]
 module = "ext.wasm"
-permissions = ["ui.notify", "completions", "commands"]
+permissions = ["ui.notify", "completions", "commands", "hover", "definitions"]
 ```
 
 `when` (explorer menu only): `any` (default), `file`, `dir`, or `ext:<extension>` such as `ext:rs`.
@@ -74,7 +76,7 @@ permissions = ["ui.notify", "completions", "commands"]
 | `api` | Adds |
 |-------|------|
 | 1     | Themes, snippets, completions, commands |
-| 2     | `contributes.settings`, `contributes.keybindings`, the host function `setting` |
+| 2     | `contributes.settings`, `contributes.keybindings`, the host function `setting`, `contributes.hover`, `contributes.definitions`, tab stops in completions |
 
 Version 1 extensions install and run as before; there is no need to change them. Use `api = 2`
 only if you need what it adds: versions of Sennit from before it refuse such an extension.
@@ -137,12 +139,15 @@ review screen shows each one in plain words with its risk level.
 | `ui.notify`       | low    | Show a short message |
 | `completions`     | low    | Offer completions while typing |
 | `commands`        | low    | Add commands to the picker and explorer menu |
+| `hover`           | low    | Show information about the code the user points at |
+| `definitions`     | low    | Say where "Go to definition" leads: the same file, or one in the open folder |
 | `editor.read`     | medium | Read the text and path of the file being edited |
 | `editor.edit`     | medium | Insert text into the file being edited |
 | `workspace.read`  | medium | Read files inside the open folder |
 | `workspace.write` | high   | Create/overwrite files inside the open folder |
 
-Reading its own settings needs no permission, only their declaration in the manifest.
+A request for completions, hover or a definition includes the file's path and the line in
+question; the rest of the file needs `editor.read`. Reading its own settings needs no permission, only their declaration in the manifest.
 
 There is **no** permission for the network, running programs, or files outside the open
 folder: the sandbox does not offer them. Local folders only (not remote ones) for the
@@ -160,9 +165,27 @@ Colors are `#rgb`, `#rrggbb`, `#rrggbbaa`, `white`/`black`/`transparent`, or pal
 
 **Snippets** use VS Code's JSON format:
 `{ "Name": { "prefix": "fn" | ["fn", "func"], "body": "text" | ["line", "line"], "description": "..." } }`.
-Tab stops are flattened: `${1:name}` inserts `name`, `$0` disappears (no tab-stop jumping yet).
+See [Tab stops](#tab-stops).
 
-**Completions and commands** are handled by your WebAssembly module (below).
+**Completions, hover, definitions and commands** are handled by your WebAssembly module (below).
+
+### Tab stops
+
+Snippet files, and completions marked as snippets, can stop the cursor at places to fill in:
+
+| Write            | For |
+|------------------|-----|
+| `$1`, `$2` ...   | A stop, visited in this order |
+| `${1:name}`      | A stop with text that is selected, so typing replaces it. It may contain other stops |
+| `${1\|one,two\|}` | The same with the first choice (there is no menu of choices) |
+| `$0`             | Where the cursor ends up; without it, behind the snippet |
+| `\$`             | A dollar sign |
+
+Tab goes to the next stop and Shift+Tab to the one before. A number used more than once is typed
+in all its places at the same time. It ends at `$0`, with Escape, when the text is changed anywhere
+else, or when Tab is pressed with the cursor outside the stop. Variables such as `$TM_FILENAME`
+disappear (`${NAME:default}` becomes its default), and a malformed snippet is inserted as it can
+best be read. The first unescaped `}` closes a placeholder, so write `\}` for one inside.
 
 ## The WebAssembly module
 
@@ -170,14 +193,22 @@ Write it in Rust with the SDK (`extensions-sdk/sdk`), or in anything that compil
 WebAssembly module (`wasm32-unknown-unknown`). With the SDK:
 
 ```rust
-use sennit_ext_sdk::{self as ide, CompletionItem, CompletionRequest};
+use sennit_ext_sdk::{self as ide, CompletionItem, CompletionRequest, Hover, Location, PositionRequest};
 
-ide::export_extension!(completions = complete, command = run);
+ide::export_extension!(completions = complete, hover = hover, definition = define, command = run);
 
 fn complete(req: &CompletionRequest) -> Vec<CompletionItem> {
     if req.prefix.starts_with("he") {
-        vec![CompletionItem::new("hello").insert("println!(\"hello\");").kind("snippet")]
+        vec![CompletionItem::new("hello").snippet("println!(\"${1:hello}\");$0").kind("snippet")]
     } else { vec![] }
+}
+
+fn hover(req: &PositionRequest) -> Option<Hover> {
+    (req.word == "hello").then(|| Hover::text("A greeting.").code("fn hello()"))
+}
+
+fn define(req: &PositionRequest) -> Option<Location> {
+    (req.word == "hello").then(|| Location::in_file("src/hello.rs", 0))    // or Location::here(line, column)
 }
 
 fn run(command_id: &str, arg: &str) -> Result<(), String> {
@@ -189,7 +220,24 @@ fn run(command_id: &str, arg: &str) -> Result<(), String> {
 `arg` is the clicked entry's path **relative to the open folder** for the explorer menu (empty
 for the folder itself), otherwise empty. Host functions: `log`, `notify`, `doc_text`,
 `doc_path`, `insert_text`, `read_file`, `write_file`, `setting`. `insert_text` and `write_file` take effect
-after your handler returns, applied by the app.
+after your handler returns, applied by the app. They, `notify` and `log` do nothing in completions,
+hover and definitions.
+
+**Completions**: `insert(text)` inserts plain text, `snippet(body)` a snippet with
+[tab stops](#tab-stops) (at most 8 KB).
+
+**Hover** gives some `code` (colored in the file's language), some `text`, or both, at most 4 KB
+each. Both are plain: Markdown, links and pictures are shown as they are written. When a language
+server has something to show too, yours comes below it.
+
+**Definitions** are asked only when no language server knows the answer (Go to definition with F12,
+or Ctrl and a click). The first extension with an answer decides. A path is relative to the open
+folder and must be an existing file really inside it: `..`, absolute paths and symlinks that lead
+out are ignored. In remote folders only the file itself can be the target. Lines and columns
+count from 0, columns in characters; in another file the cursor goes to the start of the line.
+
+These calls happen while the user points and types: they have a tenth of a command's budget, and
+lines longer than 16 KB are not sent for hover and definitions.
 
 ### Raw interface (no SDK)
 
@@ -201,7 +249,10 @@ error; `setting` gives `true`/`false`, the number in digits, the text, or the op
 for a key the manifest does not declare.
 Exports: `memory`; `ide_alloc(size)->ptr` (the host copies inputs there); `ide_completions(ptr,len)->i64`
 (input JSON `{language,prefix,line_text,line,column,path}`, returns `(ptr<<32)|len` of a JSON array of
-`{label, insert_text?, detail?, kind?}`, or 0); `ide_command(id_ptr,id_len,arg_ptr,arg_len)->i32`
+`{label, insert_text?, snippet?, detail?, kind?}`, or 0; `snippet: true` gives `insert_text` tab stops);
+`ide_hover(ptr,len)->i64` and `ide_definition(ptr,len)->i64` (API 2; input JSON
+`{language,word,line_text,line,column,path}`, return the same way `{code?, text?}` and
+`{path?, line, column?}`, or 0); `ide_command(id_ptr,id_len,arg_ptr,arg_len)->i32`
 (0 = success). Each call runs in a **fresh instance**: keep no state between calls.
 
 ## Safety: what is checked
@@ -234,5 +285,4 @@ what the user chose for its settings and shortcuts stays.
 
 ## Not there yet
 
-Hover and go-to-definition, language servers, tab-stop
-jumping in snippets, state kept between calls, and remote-folder file access.
+Language servers, state kept between calls, and remote-folder file access.

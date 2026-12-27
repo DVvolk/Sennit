@@ -2,8 +2,10 @@
 //!
 //! Every call gets a fuel budget (so it cannot loop forever), a memory cap and a cap on
 //! how much it may return. Host functions re-check the granted permissions on every use.
+use crate::code_info::{Definition, HoverText, PositionRequest, Target};
 use crate::manifest::Permission;
 use crate::wasm::{HOST_MODULE, SETTING_FN};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
@@ -13,8 +15,9 @@ use wasmi::{
     Caller, Config, Engine, Extern, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder,
 };
 
-/// Instruction budget for a completion request (a few tens of milliseconds).
-const FUEL_COMPLETIONS: u64 = 20_000_000;
+/// Instruction budget for a completion, hover or definition request (a few tens of
+/// milliseconds).
+const FUEL_REQUEST: u64 = 20_000_000;
 /// Instruction budget for a command.
 const FUEL_COMMAND: u64 = 200_000_000;
 const MAX_MEMORY: usize = 64 * 1024 * 1024;
@@ -41,6 +44,8 @@ pub enum CallError {
     NotLoaded,
     #[error("the extension was switched off after repeated failures")]
     Disabled,
+    #[error("the extension was not given the `{0}` permission")]
+    NotAllowed(&'static str),
     #[error("the extension does not provide `{0}`")]
     Missing(&'static str),
     #[error("it ran out of its time budget")]
@@ -98,6 +103,10 @@ pub struct CompletionItem {
     /// Text to insert (defaults to the label).
     #[serde(default)]
     pub insert_text: Option<String>,
+    /// `insert_text` is a snippet with tab stops (`$1`, `${1:name}`, `$0`). Since API 2; plain
+    /// text otherwise.
+    #[serde(default)]
+    pub snippet: bool,
     #[serde(default)]
     pub detail: Option<String>,
     #[serde(default)]
@@ -186,8 +195,12 @@ impl Runtime {
             .is_some_and(|l| l.failures.load(Ordering::Relaxed) >= MAX_FAILURES)
     }
 
-    fn get(&self, id: &str) -> Result<&Arc<Loaded>, CallError> {
+    /// The extension, if it may be called for what `needs` allows.
+    fn get(&self, id: &str, needs: Permission) -> Result<&Arc<Loaded>, CallError> {
         let l = self.loaded.get(id).ok_or(CallError::NotLoaded)?;
+        if !l.perms.contains(&needs) {
+            return Err(CallError::NotAllowed(needs.name()));
+        }
         if l.failures.load(Ordering::Relaxed) >= MAX_FAILURES {
             return Err(CallError::Disabled);
         }
@@ -201,28 +214,78 @@ impl Runtime {
         req: &CompletionRequest,
         ctx: CallContext,
     ) -> Result<(Vec<CompletionItem>, Effects), CallError> {
-        let l = self.get(id)?;
+        let (items, fx) = self.ask::<Vec<CompletionItem>>(
+            id,
+            Permission::Completions,
+            "ide_completions",
+            req,
+            ctx,
+        )?;
+        let mut items = items.unwrap_or_default();
+        items.truncate(MAX_ITEMS);
+        items.retain(|i| {
+            let body = i.insert_text.as_ref().filter(|_| i.snippet);
+            !i.label.is_empty()
+                && i.label.len() <= 200
+                && body.is_none_or(|b| b.len() <= crate::snippets::MAX_BODY)
+        });
+        Ok((items, fx))
+    }
+
+    /// Asks an extension what to show about the code at a position.
+    pub fn hover(
+        &self,
+        id: &str,
+        req: &PositionRequest,
+        ctx: CallContext,
+    ) -> Result<Option<HoverText>, CallError> {
+        let (text, _) = self.ask::<HoverText>(id, Permission::Hover, "ide_hover", req, ctx)?;
+        Ok(text.and_then(HoverText::checked))
+    }
+
+    /// Asks an extension where the name at a position is defined. The answer is always the
+    /// document in `ctx` or an existing file inside its workspace folder; a target anywhere
+    /// else counts as no answer.
+    pub fn definition(
+        &self,
+        id: &str,
+        req: &PositionRequest,
+        ctx: CallContext,
+    ) -> Result<Option<Definition>, CallError> {
+        let (root, doc) = (ctx.workspace_root.clone(), ctx.path.clone());
+        let (target, _) =
+            self.ask::<Target>(id, Permission::Definitions, "ide_definition", req, ctx)?;
+        Ok(target.and_then(|t| t.resolve(root.as_deref(), doc.as_deref())))
+    }
+
+    /// Sends `req` as JSON to an export that takes `(ptr, len)`, and reads the JSON it returns
+    /// (0 and `null` are no answer).
+    fn ask<T: DeserializeOwned>(
+        &self,
+        id: &str,
+        needs: Permission,
+        export: &'static str,
+        req: &impl Serialize,
+        ctx: CallContext,
+    ) -> Result<(Option<T>, Effects), CallError> {
+        let l = self.get(id, needs)?;
         let input = serde_json::to_vec(req).map_err(|e| CallError::BadOutput(e.to_string()))?;
-        let result = self.call(l, ctx, FUEL_COMPLETIONS, |store, instance, memory| {
+        let result = self.call(l, ctx, FUEL_REQUEST, |store, instance, memory| {
             let alloc = instance
                 .get_typed_func::<i32, i32>(&*store, "ide_alloc")
                 .map_err(|_| CallError::Missing("ide_alloc"))?;
             let f = instance
-                .get_typed_func::<(i32, i32), i64>(&*store, "ide_completions")
-                .map_err(|_| CallError::Missing("ide_completions"))?;
+                .get_typed_func::<(i32, i32), i64>(&*store, export)
+                .map_err(|_| CallError::Missing(export))?;
             let ptr = put(store, &alloc, memory, &input)?;
             let packed = f
                 .call(&mut *store, (ptr, input.len() as i32))
                 .map_err(map_trap)?;
             if packed == 0 {
-                return Ok(Vec::new());
+                return Ok(None);
             }
             let out = take(store, memory, packed)?;
-            let mut items: Vec<CompletionItem> =
-                serde_json::from_slice(&out).map_err(|e| CallError::BadOutput(e.to_string()))?;
-            items.truncate(MAX_ITEMS);
-            items.retain(|i| !i.label.is_empty() && i.label.len() <= 200);
-            Ok(items)
+            serde_json::from_slice(&out).map_err(|e| CallError::BadOutput(e.to_string()))
         });
         self.record(l, result)
     }
@@ -236,7 +299,7 @@ impl Runtime {
         arg: &str,
         ctx: CallContext,
     ) -> Result<Effects, CallError> {
-        let l = self.get(id)?;
+        let l = self.get(id, Permission::Commands)?;
         let result = self.call(l, ctx, FUEL_COMMAND, |store, instance, memory| {
             let alloc = instance
                 .get_typed_func::<i32, i32>(&*store, "ide_alloc")
@@ -534,7 +597,7 @@ fn define_host(linker: &mut Linker<Host>) -> Result<(), wasmi::errors::LinkerErr
 }
 
 /// A relative path made of normal components only (no `..`, no root, no empty).
-fn safe_relative(rel: &str) -> Option<PathBuf> {
+pub(crate) fn safe_relative(rel: &str) -> Option<PathBuf> {
     let p = Path::new(rel);
     let ok = !rel.is_empty()
         && !rel.contains('\0')
@@ -676,6 +739,113 @@ mod tests {
         assert_eq!(items[0].insert_text.as_deref(), Some("println!(\"\")"));
         assert_eq!(items[1].insert_text, None);
         assert_eq!(fx, Effects::default());
+    }
+
+    fn place() -> PositionRequest {
+        PositionRequest {
+            language: "rust".into(),
+            word: "go".into(),
+            line_text: "go()".into(),
+            line: 0,
+            column: 1,
+            path: None,
+        }
+    }
+
+    /// A module that answers hover and definition requests with this JSON.
+    fn answers(json: &str) -> String {
+        let func = |name: &str| {
+            format!(
+                r#"(func (export "{name}") (param i32 i32) (result i64)
+                    i64.const 2048 i64.const 32 i64.shl i64.const {} i64.or)"#,
+                json.len()
+            )
+        };
+        format!(
+            r#"(module (memory (export "memory") 8)
+                (data (i32.const 2048) "{}")
+                (func (export "ide_alloc") (param i32) (result i32) i32.const 64)
+                {} {})"#,
+            json.replace('\\', "\\\\").replace('"', "\\\""),
+            func("ide_hover"),
+            func("ide_definition")
+        )
+    }
+
+    #[test]
+    fn hover_text_comes_through_checked() {
+        let hover = |json: &str| {
+            runtime_with(&answers(json), &[Permission::Hover]).hover(
+                "t.ext",
+                &place(),
+                CallContext::default(),
+            )
+        };
+        let h = hover(r#"{"code":"fn go()","text":"Goes."}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!((h.code.as_str(), h.text.as_str()), ("fn go()", "Goes."));
+        assert_eq!(hover("null").unwrap(), None);
+        assert_eq!(hover(r#"{"text":" "}"#).unwrap(), None);
+        for bad in ["[1]", "{", r#"{"text":5}"#] {
+            assert!(matches!(hover(bad), Err(CallError::BadOutput(_))), "{bad}");
+        }
+        let long = format!(r#"{{"text":"{}"}}"#, "x".repeat(MAX_OUTPUT));
+        assert!(matches!(hover(&long), Err(CallError::BadOutput(_))));
+    }
+
+    #[test]
+    fn a_definition_is_the_document_or_a_file_in_the_folder() {
+        let root = std::env::temp_dir().join(format!("ext-def-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/a.rs"), "").unwrap();
+        let go = |json: &str| {
+            let ctx = CallContext {
+                path: Some("/doc.rs".into()),
+                workspace_root: Some(root.clone()),
+                ..Default::default()
+            };
+            runtime_with(&answers(json), &[Permission::Definitions]).definition(
+                "t.ext",
+                &place(),
+                ctx,
+            )
+        };
+        let d = go(r#"{"path":"src/a.rs","line":4294967295}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!((d.path, d.line), (root.join("src/a.rs"), u32::MAX));
+        assert_eq!(
+            go(r#"{"line":2}"#).unwrap().unwrap().path,
+            Path::new("/doc.rs")
+        );
+        for refused in ["../a.rs", "/etc/passwd", "src", "src/none.rs"] {
+            let json = format!(r#"{{"path":"{refused}","line":0}}"#);
+            assert_eq!(go(&json).unwrap(), None, "{refused}");
+        }
+        for bad in [r#"{"line":-1}"#, r#"{"path":"src/a.rs"}"#] {
+            assert!(matches!(go(bad), Err(CallError::BadOutput(_))), "{bad}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn every_question_needs_its_permission_on_each_call() {
+        let rt = runtime_with(&answers("null"), &[Permission::EditorRead]);
+        let ctx = CallContext::default;
+        // More often than an extension may fail: being refused is not its failure.
+        for _ in 0..=MAX_FAILURES {
+            let refused = [
+                rt.hover("t.ext", &place(), ctx()).err(),
+                rt.definition("t.ext", &place(), ctx()).err(),
+                rt.completions("t.ext", &req(), ctx()).err(),
+                rt.command("t.ext", "x", "", ctx()).err(),
+            ];
+            for e in refused {
+                assert!(matches!(e, Some(CallError::NotAllowed(_))), "{e:?}");
+            }
+        }
+        assert!(!rt.is_disabled("t.ext"));
     }
 
     #[test]

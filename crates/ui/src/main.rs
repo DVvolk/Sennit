@@ -10,6 +10,7 @@ mod colors;
 mod encoding;
 mod export;
 mod ext_completions;
+mod ext_info;
 mod format;
 mod git;
 mod indent;

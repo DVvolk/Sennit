@@ -811,6 +811,7 @@ impl Workbench {
             let _p = crate::perf::timer("  install_completions", 1);
             self.install_completions(&editor, &path, cx);
         }
+        self.watch_snippets(&editor, window, cx);
         let marks = super::gutter::SharedMarks::default();
         editor.update(cx, |s, cx| {
             s.create_line_decorations_collection(

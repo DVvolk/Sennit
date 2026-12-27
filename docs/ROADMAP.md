@@ -23,8 +23,8 @@ Working notes on where the project is going. Not a promise.
   espeak-ng on Linux.
 - Editor: git blame; untitled files and Save As; terminal splits beyond two side by side; the same file in both
   halves of a split editor.
-- Extension API v2, next steps: hover and definition providers, language
-  servers, snippet tab stops, state between calls, a gallery with signatures.
+- Extension API v2, next steps: language servers, state between calls, a gallery with signatures.
+  Snippets: a menu for choices, and lines indented like the line they are inserted at.
 - Remote: agent shell commands on the server.
 - Proof view in a chat: changes an agent made with shell commands (only edits its CLI reports are checked now).
 

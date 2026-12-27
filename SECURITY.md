@@ -13,7 +13,9 @@ acknowledgement within a few days. Until a fix is released please keep details p
   permission declared in the manifest and approved by the user, and is re-checked on every
   call (except the extension's own log and its own declared settings); every call has a fuel
   budget and memory/output caps; file access is confined to the
-  open local folder (symlinks that escape are refused); installed files are hashed and
+  open local folder (symlinks that escape are refused), also where "Go to definition" may lead;
+  what a module returns is size-limited and checked, and hover text is shown without links or
+  pictures; installed files are hashed and
   re-verified on every load. A bypass of any of these (sandbox escape, permission bypass,
   path escape, install-check bypass, tamper-check bypass) is in scope.
 - **Credentials**: the app must never read or transmit CLI login tokens. Anything that makes it

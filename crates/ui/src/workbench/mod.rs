@@ -43,6 +43,7 @@ mod signature;
 pub(crate) use appearance::ResetAppearance;
 pub(crate) use side_pane::SidePane;
 pub(crate) use signature::ParameterHints;
+pub(crate) use snippet_stops::{Offer, Offers};
 pub(crate) use symbols::{FileOutline, FindSymbol};
 mod editor_view;
 mod ext_page;
@@ -78,6 +79,7 @@ mod search_preview;
 mod settings_view;
 mod sidebar_view;
 mod skills;
+mod snippet_stops;
 mod subagents;
 mod symbols;
 mod tab_drag;
@@ -574,6 +576,8 @@ pub struct Workbench {
     pub(crate) rename_box: Option<lsp_glue::RenameBox>,
     /// Parameter hints at the cursor, while it is inside a call.
     pub(crate) hints: Option<signature::Hints>,
+    /// Snippets on offer, and the tab stops of the one just inserted.
+    snippets: snippet_stops::SnippetState,
     /// When each pop-up message first showed (for the auto-dismiss).
     pub(crate) toast_since: Vec<(toast::ToastKind, String, std::time::Instant)>,
     /// Side bar width while its edge is being dragged (saved on release).
@@ -1143,6 +1147,7 @@ impl Workbench {
             lsp: Default::default(),
             rename_box: None,
             hints: None,
+            snippets: Default::default(),
             toast_since: Vec::new(),
             tabs: Vec::new(),
             active: 0,
@@ -1594,6 +1599,7 @@ impl Render for Workbench {
         let main_pane = div().flex_1().min_w_0().h_full().child(main);
         let root = div().id("workbench").key_context("Workbench");
         let root = editor_cmds::register(root, cx);
+        let root = snippet_stops::register(root, cx);
         symbols::register(
             appearance::register(signature::register(lsp_glue::register(root, cx), cx), cx),
             cx,

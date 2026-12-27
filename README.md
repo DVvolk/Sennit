@@ -132,9 +132,9 @@ history** across all of them, switching explicitly whenever you like.
 - **Your own look**: Settings > Appearance lets you pick every color yourself (window, side bar, code,
   terminal...), put a picture behind the whole window, and choose the fonts. Changes show at once, each
   color has a reset arrow, and "Reset all colors and the background" in the command palette brings the default back.
-- **Extensions**: themes, snippets, code completion and commands (with their own settings and
-  shortcuts, which never take one you already use), written by anyone as a
-  folder (optionally with sandboxed WebAssembly code), checked before installing and limited to
+- **Extensions**: themes, snippets with tab stops, code completion, hover text, go to definition
+  and commands (with their own settings and shortcuts, which never take one you already use),
+  written by anyone as a folder (optionally with sandboxed WebAssembly code), checked before installing and limited to
   the permissions you approve. See [docs/EXTENSIONS.md](docs/EXTENSIONS.md).
 
 ## Screenshots

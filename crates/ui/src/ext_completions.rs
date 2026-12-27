@@ -1,26 +1,23 @@
 //! Code completion from extensions: their snippets plus whatever their WASM modules offer.
 use crate::bridge;
-use extensions::{CallContext, CompletionRequest, Runtime, Snippet};
+use crate::ext_info::ExtSource;
+use crate::workbench::{Offer, Offers};
+use extensions::{expand_snippet, CompletionRequest, Snippet};
 use gpui_kit::component::{Rope, RopeExt};
 use gpui_kit::*;
 use lsp_types::{
     CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit,
     Position, Range, TextEdit,
 };
-use std::path::PathBuf;
-use std::sync::Arc;
 
 /// The editor's completion source for one open file.
 pub struct ExtCompletions {
-    pub language: String,
-    pub path: String,
+    /// The extensions whose modules complete for this language, and the file.
+    pub source: ExtSource,
     pub snippets: Vec<Snippet>,
-    pub runtime: Arc<Runtime>,
-    /// Extensions whose modules complete for this language.
-    pub modules: Vec<String>,
-    /// Whether any of them may read the document (so it is worth copying it per request).
-    pub needs_doc: bool,
-    pub workspace: Option<PathBuf>,
+    pub editor: EntityId,
+    /// Where offered snippets are noted, for their tab stops.
+    pub offers: Offers,
 }
 
 /// The identifier being typed just before `offset`: its start offset (bytes) and text.
@@ -89,7 +86,16 @@ impl gpui_kit::component::input::CompletionProvider for ExtCompletions {
         };
         let _ = start_in_line;
         let edit = |new_text: String| Some(CompletionTextEdit::Edit(TextEdit { range, new_text }));
-        let mut items: Vec<CompletionItem> = matching_snippets(&self.snippets, &word)
+        let found = matching_snippets(&self.snippets, &word);
+        let (editor, offers) = (self.editor, self.offers.clone());
+        let replaced = offset - word.len()..offset;
+        let offer = move |body| Offer {
+            editor,
+            range: replaced.clone(),
+            body,
+        };
+        *offers.borrow_mut() = found.iter().map(|s| offer(s.body.clone())).collect();
+        let mut items: Vec<CompletionItem> = found
             .into_iter()
             .map(|s| CompletionItem {
                 label: s.prefix.clone(),
@@ -99,38 +105,37 @@ impl gpui_kit::component::input::CompletionProvider for ExtCompletions {
                 } else {
                     s.description.clone()
                 }),
-                documentation: Some(lsp_types::Documentation::String(s.text.clone())),
-                text_edit: edit(s.text.clone()),
+                documentation: Some(lsp_types::Documentation::String(s.body.text.clone())),
+                text_edit: edit(s.body.text.clone()),
                 ..Default::default()
             })
             .collect();
-        if self.modules.is_empty() || word.is_empty() {
+        if self.source.modules.is_empty() || word.is_empty() {
             return Task::ready(Ok(CompletionResponse::Array(items)));
         }
         // Ask the extensions' modules off the UI thread (each call has a fuel budget).
         let req = CompletionRequest {
-            language: self.language.clone(),
+            language: self.source.language.clone(),
             prefix: word,
             line_text: text.slice_line(pos.line as usize).to_string(),
             line: pos.line,
             column: pos.character,
-            path: Some(self.path.clone()),
+            path: Some(self.source.path.clone()),
         };
-        let ctx = CallContext {
-            language: self.language.clone(),
-            path: Some(self.path.clone()),
-            doc_text: self.needs_doc.then(|| Arc::from(text.to_string())),
-            workspace_root: self.workspace.clone(),
-        };
-        let (runtime, modules) = (self.runtime.clone(), self.modules.clone());
+        let (source, text) = (self.source.clone(), text.clone());
         cx.spawn(async move |_| {
             let found = bridge::run(async move {
                 tokio::task::spawn_blocking(move || {
+                    let ctx = source.context(&text);
                     let mut out = Vec::new();
-                    for id in &modules {
+                    for id in &source.modules {
                         // A failing extension is skipped (and counted towards its switch-off).
-                        if let Ok((list, _)) = runtime.completions(id, &req, ctx.clone()) {
-                            out.extend(list.into_iter().map(|c| (id.clone(), c)));
+                        if let Ok((list, _)) = source.runtime.completions(id, &req, ctx.clone()) {
+                            out.extend(list.into_iter().map(|c| {
+                                let text = c.insert_text.as_deref().unwrap_or(&c.label);
+                                let body = c.snippet.then(|| expand_snippet(text));
+                                (id.clone(), c, body)
+                            }));
                         }
                     }
                     out
@@ -140,8 +145,15 @@ impl gpui_kit::component::input::CompletionProvider for ExtCompletions {
             })
             .await
             .unwrap_or_default();
-            for (id, c) in found {
-                let new_text = c.insert_text.clone().unwrap_or_else(|| c.label.clone());
+            for (id, c, body) in found {
+                let new_text = match body {
+                    Some(body) => {
+                        let text = body.text.clone();
+                        offers.borrow_mut().push(offer(body));
+                        text
+                    }
+                    None => c.insert_text.unwrap_or_else(|| c.label.clone()),
+                };
                 items.push(CompletionItem {
                     label: c.label,
                     kind: Some(kind_of(c.kind.as_deref())),
@@ -171,7 +183,7 @@ mod tests {
             name: prefix.into(),
             prefix: prefix.into(),
             description: String::new(),
-            text: format!("{prefix}!"),
+            body: expand_snippet(prefix),
         }
     }
 

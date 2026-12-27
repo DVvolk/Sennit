@@ -2,8 +2,8 @@
 use crate::settings::{self, SettingContribution};
 use serde::{Deserialize, Serialize};
 
-/// The newest extension API version this app implements. Version 2 added settings and
-/// keybindings; everything a version 1 extension can do is unchanged.
+/// The newest extension API version this app implements. Version 2 added settings,
+/// keybindings, hover and definitions; everything a version 1 extension can do is unchanged.
 pub const SUPPORTED_API: u32 = 2;
 /// The oldest version that still installs and runs.
 pub const MIN_API: u32 = 1;
@@ -33,6 +33,12 @@ pub enum Permission {
     /// Provide commands (command picker, explorer menu).
     #[serde(rename = "commands")]
     Commands,
+    /// Show information about the code under the pointer or cursor. Since API 2.
+    #[serde(rename = "hover")]
+    Hover,
+    /// Answer "Go to definition". Since API 2.
+    #[serde(rename = "definitions")]
+    Definitions,
 }
 
 /// How much trust a permission asks for.
@@ -54,6 +60,8 @@ impl Permission {
             Permission::WorkspaceWrite => "workspace.write",
             Permission::Completions => "completions",
             Permission::Commands => "commands",
+            Permission::Hover => "hover",
+            Permission::Definitions => "definitions",
         }
     }
 
@@ -69,12 +77,20 @@ impl Permission {
             }
             Permission::Completions => "Offer code completions while you type",
             Permission::Commands => "Add commands to the command picker and the explorer menu",
+            Permission::Hover => "Show information about the code you point at",
+            Permission::Definitions => {
+                "Say where “Go to definition” leads, inside the folder you have open"
+            }
         }
     }
 
     pub fn risk(self) -> Risk {
         match self {
-            Permission::UiNotify | Permission::Completions | Permission::Commands => Risk::Low,
+            Permission::UiNotify
+            | Permission::Completions
+            | Permission::Commands
+            | Permission::Hover
+            | Permission::Definitions => Risk::Low,
             Permission::EditorRead | Permission::EditorEdit | Permission::WorkspaceRead => {
                 Risk::Medium
             }
@@ -114,8 +130,8 @@ pub struct CommandContribution {
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct CompletionContribution {
-    /// Languages the module completes for (`*` for all).
+pub struct LanguagesContribution {
+    /// Languages the module answers for (`*` for all).
     pub languages: Vec<String>,
 }
 
@@ -139,7 +155,13 @@ pub struct Contributes {
     #[serde(default)]
     pub commands: Vec<CommandContribution>,
     #[serde(default)]
-    pub completions: Option<CompletionContribution>,
+    pub completions: Option<LanguagesContribution>,
+    /// Since API 2.
+    #[serde(default)]
+    pub hover: Option<LanguagesContribution>,
+    /// Since API 2.
+    #[serde(default)]
+    pub definitions: Option<LanguagesContribution>,
     /// Since API 2.
     #[serde(default)]
     pub settings: Vec<SettingContribution>,
@@ -240,6 +262,15 @@ impl Manifest {
         if self.api < 2 && !(c.settings.is_empty() && c.keybindings.is_empty()) {
             e.push("settings and keybindings need api = 2".into());
         }
+        let asks = self.permissions();
+        if self.api < 2
+            && (c.hover.is_some()
+                || c.definitions.is_some()
+                || asks.contains(&Permission::Hover)
+                || asks.contains(&Permission::Definitions))
+        {
+            e.push("hover and definitions need api = 2".into());
+        }
         e.extend(settings::validate(&c.settings));
         self.check_keybindings(&mut e);
         if c.themes.len() > 20 || c.snippets.len() > 50 || c.commands.len() > 50 {
@@ -292,15 +323,18 @@ impl Manifest {
                 }
             }
         }
-        if let Some(comp) = &c.completions {
-            if comp.languages.is_empty() || comp.languages.iter().any(|l| !valid_language(l)) {
-                e.push("completions.languages must list valid language names".into());
+        for (name, part, _) in self.answers() {
+            if part.languages.is_empty() || part.languages.iter().any(|l| !valid_language(l)) {
+                e.push(format!("{name}.languages must list valid language names"));
             }
         }
         match &self.wasm {
             None => {
                 if !c.commands.is_empty() || c.completions.is_some() {
                     e.push("commands and completions need a [wasm] module".into());
+                }
+                if c.hover.is_some() || c.definitions.is_some() {
+                    e.push("hover and definitions need a [wasm] module".into());
                 }
                 if !c.settings.is_empty() {
                     e.push("settings need a [wasm] module that reads them".into());
@@ -322,12 +356,27 @@ impl Manifest {
                 if !c.commands.is_empty() && !w.permissions.contains(&Permission::Commands) {
                     e.push("commands need the `commands` permission".into());
                 }
-                if c.completions.is_some() && !w.permissions.contains(&Permission::Completions) {
-                    e.push("completions need the `completions` permission".into());
+                for (name, _, permission) in self.answers() {
+                    if !w.permissions.contains(&permission) {
+                        e.push(format!("{name}: needs the `{name}` permission"));
+                    }
                 }
             }
         }
         e
+    }
+
+    /// The questions the module says it answers, with the permission each one needs.
+    fn answers(&self) -> Vec<(&'static str, &LanguagesContribution, Permission)> {
+        let c = &self.contributes;
+        [
+            (&c.completions, Permission::Completions),
+            (&c.hover, Permission::Hover),
+            (&c.definitions, Permission::Definitions),
+        ]
+        .into_iter()
+        .filter_map(|(part, p)| Some((p.name(), part.as_ref()?, p)))
+        .collect()
     }
 
     fn check_keybindings(&self, e: &mut Vec<String>) {
@@ -559,6 +608,46 @@ keybindings = [{ command = "acme.ocean.hello", key = "secondary-shift-h" }]
         }
         let many = vec![r#"{ command = "acme.ocean.hello", key = "ctrl-j" }"#; 51].join(",");
         assert!(with(&many).unwrap_err()[0].contains("too many"));
+    }
+
+    #[test]
+    fn hover_and_definitions_need_api_2_a_module_and_permissions() {
+        let text = v2()
+            .replace(
+                "[wasm]",
+                "hover = { languages = [\"rust\"] }\ndefinitions = { languages = [\"*\"] }\n\n[wasm]",
+            )
+            .replace("\"commands\"]", "\"commands\", \"hover\", \"definitions\"]");
+        let m = Manifest::parse(&text).unwrap();
+        assert_eq!(m.contributes.hover.unwrap().languages, ["rust"]);
+        let fails = |text: &str, why: &str| {
+            let errs = Manifest::parse(text).unwrap_err();
+            assert!(errs.iter().any(|e| e.contains(why)), "{why}: {errs:?}");
+        };
+        fails(
+            &text.replace("api = 2", "api = 1"),
+            "hover and definitions need api = 2",
+        );
+        fails(
+            &GOOD.replace("\"commands\"]", "\"commands\", \"hover\"]"),
+            "hover and definitions need api = 2",
+        );
+        fails(
+            &text.replace(", \"hover\"", ""),
+            "hover: needs the `hover` permission",
+        );
+        fails(
+            &text.replace(", \"definitions\"", ""),
+            "`definitions` permission",
+        );
+        fails(
+            &text.replace("[\"*\"]", "[]"),
+            "definitions.languages must list",
+        );
+        fails(
+            text.split("[wasm]").next().unwrap(),
+            "hover and definitions need a [wasm]",
+        );
     }
 
     #[test]

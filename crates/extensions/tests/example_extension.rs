@@ -2,7 +2,7 @@
 //! checked, installed and run through the same code the app uses.
 use extensions::{
     apply_writes, inspect_dir, install, list, resolve_settings, CallContext, CallError,
-    CompletionRequest, Permission, Runtime,
+    CompletionRequest, Permission, PositionRequest, Runtime,
 };
 use std::path::PathBuf;
 
@@ -36,12 +36,15 @@ fn settings(stored: &[(&str, &str)]) -> std::collections::BTreeMap<String, Strin
     resolve_settings(&m.contributes.settings, &stored)
 }
 
-const ALL: [Permission; 5] = [
+const ALL: [Permission; 8] = [
     Permission::UiNotify,
     Permission::EditorEdit,
     Permission::WorkspaceWrite,
     Permission::Completions,
     Permission::Commands,
+    Permission::Hover,
+    Permission::Definitions,
+    Permission::EditorRead,
 ];
 
 fn req(prefix: &str) -> CompletionRequest {
@@ -63,12 +66,20 @@ fn the_example_passes_every_install_check_and_installs() {
     let pkg = report.package.unwrap();
     let module = pkg.module.clone().unwrap();
     assert!(module.has_completions && module.has_command);
-    // notify, insert_text, write_file, and the two that need no permission.
+    assert!(module.has_hover && module.has_definition);
+    // `log` and `setting` need no permission.
     let mut imports = module.imports.clone();
     imports.sort_unstable();
     assert_eq!(
         imports,
-        ["insert_text", "log", "notify", "setting", "write_file"]
+        [
+            "doc_text",
+            "insert_text",
+            "log",
+            "notify",
+            "setting",
+            "write_file"
+        ]
     );
     assert_eq!(pkg.theme_names, ["Hello Dark"]);
     assert_eq!(pkg.snippet_count, 4);
@@ -78,7 +89,7 @@ fn the_example_passes_every_install_check_and_installs() {
     let inst = install(&pkg, &root, None).unwrap();
     assert!(inst.runnable());
     assert_eq!(list(&root).len(), 1);
-    assert_eq!(inst.granted.len(), 5);
+    assert_eq!(inst.granted.len(), 8);
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -94,7 +105,8 @@ fn completions_come_from_the_real_module() {
         .insert_text
         .as_deref()
         .unwrap()
-        .starts_with("fn hello_world()"));
+        .starts_with("fn ${1:hello_world}()"));
+    assert!(items[0].snippet);
     let (none, _) = rt
         .completions("example.hello", &req("zzz"), CallContext::default())
         .unwrap();
@@ -106,6 +118,49 @@ fn completions_come_from_the_real_module() {
         .unwrap()
         .0
         .is_empty());
+}
+
+#[test]
+fn hover_and_definitions_come_from_the_real_module() {
+    let ws = tmp("defs");
+    std::fs::write(ws.join("other.rs"), "one\ntwo\n").unwrap();
+    let ask = |word: &str, line_text: &str| PositionRequest {
+        language: "rust".into(),
+        word: word.into(),
+        line_text: line_text.into(),
+        line: 0,
+        column: 0,
+        path: None,
+    };
+    let ctx = || CallContext {
+        path: Some("/x/main.rs".into()),
+        doc_text: Some("struct Big;\npub fn small(a: u8) {\n}\n".into()),
+        workspace_root: Some(ws.clone()),
+        ..Default::default()
+    };
+    let rt = runtime(&ALL);
+    let id = "example.hello";
+    let h = rt.hover(id, &ask("small", ""), ctx()).unwrap().unwrap();
+    assert_eq!(h.code, "pub fn small(a: u8)");
+    assert_eq!(h.text, "Hello Example: line 2 of this file");
+    assert_eq!(rt.hover(id, &ask("none", ""), ctx()).unwrap(), None);
+
+    let go = |word: &str, line: &str| {
+        rt.definition(id, &ask(word, line), ctx())
+            .unwrap()
+            .map(|d| (d.path, d.line, d.column))
+    };
+    assert_eq!(go("small", ""), Some(("/x/main.rs".into(), 1, 7)));
+    assert_eq!(
+        go("x", "x // see other.rs:2"),
+        Some((ws.join("other.rs"), 1, 0))
+    );
+    assert_eq!(go("x", "x // see ../other.rs:2"), None);
+
+    // Without `editor.read` the module does not get to see the text.
+    let rt = runtime(&[Permission::Hover]);
+    assert_eq!(rt.hover(id, &ask("small", ""), ctx()).unwrap(), None);
+    let _ = std::fs::remove_dir_all(&ws);
 }
 
 #[test]

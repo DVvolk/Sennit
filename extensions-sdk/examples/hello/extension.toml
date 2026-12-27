@@ -1,15 +1,17 @@
 id = "example.hello"
 name = "Hello Example"
-version = "0.2.0"
+version = "0.3.0"
 author = "sennit"
 license = "MIT"
 api = 2
-description = "A tiny extension: a warm theme, Rust snippets, completions, and three commands with settings and a shortcut."
+description = "A tiny extension: a warm theme, Rust snippets, completions, hover, go to definition, and three commands with settings and a shortcut."
 
 [contributes]
 themes = [{ name = "Hello Dark", file = "themes/hello-dark.json" }]
 snippets = [{ language = "rust", file = "snippets/rust.json" }]
 completions = { languages = ["rust"] }
+hover = { languages = ["rust"] }
+definitions = { languages = ["rust"] }
 commands = [
   { id = "example.hello.say", title = "Hello: say hello", menus = ["palette"] },
   { id = "example.hello.stamp", title = "Hello: insert a review stamp", menus = ["palette"] },
@@ -52,4 +54,4 @@ options = [{ value = "slashes", label = "// Rust, C, JavaScript" }, { value = "h
 
 [wasm]
 module = "ext.wasm"
-permissions = ["ui.notify", "editor.edit", "workspace.write", "completions", "commands"]
+permissions = ["ui.notify", "editor.edit", "workspace.write", "completions", "commands", "hover", "definitions", "editor.read"]

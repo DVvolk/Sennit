@@ -178,8 +178,8 @@ Language servers (`workbench/lsp_glue.rs`): one per language family (`lsp::serve
 started for the open local folder when a file of that language opens, and only if it is installed
 (nothing is downloaded; remote folders get none). Each open file is synced with full-text changes
 (debounced, and again before every request, so answers match the editor). The editor's own hooks
-(`lsp_providers.rs`) provide completion (merged with extension completions), hover and go to
-definition; problems go into the editor and the status bar, and the palette lists references and
+(`lsp_providers.rs`) provide completion, hover and go to definition, merged with what extensions
+answer (see Extensions); problems go into the editor and the status bar, and the palette lists references and
 problems. Rename opens affected files as tabs and edits them there unsaved, so nothing on disk
 changes until the user saves (or auto save does).
 
@@ -502,8 +502,8 @@ through the trash.
 
 ## Extensions
 
-A package is a folder with `extension.toml` (themes, snippets, commands, completions, an
-optional `.wasm`). `extensions::inspect_dir` runs all install checks; `install` copies only the
+A package is a folder with `extension.toml` (themes, snippets, commands, completions, hover,
+definitions, an optional `.wasm`). `extensions::inspect_dir` runs all install checks; `install` copies only the
 checked files and records a hash that is re-verified on every load. The runtime instantiates the
 module fresh per call with fuel and memory limits; host functions are gated by permissions and
 only *collect* effects (notify, insert, file writes) that the app applies itself.
@@ -514,6 +514,20 @@ stored, as JSON under `ext_settings:<id>` in the settings table; every load chec
 the manifest and falls back to the default. The runtime holds the resulting values per
 extension, so the host function `setting` cannot reach those of another one. It has no
 permission: the module may import it only if the manifest declares settings.
+
+Hover and definitions (`extensions::code_info`, API 2) are JSON questions like completions
+(`Runtime::ask`), sent from a worker thread by `ExtSource` (`ext_info.rs`). `install_completions`
+gives each editor its hooks, with or without a language server: a hover shows the server's text
+and the extensions' below it, a definition comes from the extensions only when the server has
+none. The runtime turns a target into a path itself: the document, or an existing file whose real
+path is inside the open folder. Hover text is plain (`escape_markdown`), because a Markdown link
+or picture could carry the user's code to a server.
+
+Tab stops: `extensions::expand_snippet` parses a body into text and stops. The editor component
+knows no snippets and does not say which completion was accepted, so the completion source notes
+its offers and `workbench/snippet_stops.rs` recognizes the edit that inserts one. It then keeps
+the ranges in place through every edit (`Stops::edit`) and catches Tab, Shift+Tab and Escape before
+the editor does. An edit outside the current stop ends it.
 
 Shortcuts live in the app's keymap (`keymap.rs`), next to the app's own and in the same saved
 setting. `Keymap::ext_shortcuts` decides which are live: the app's commands first, then what the

@@ -335,6 +335,8 @@ pub fn inspect_dir(dir: &Path) -> Report {
                                 let used = match p {
                                     crate::Permission::Completions => info.has_completions,
                                     crate::Permission::Commands => info.has_command,
+                                    crate::Permission::Hover => info.has_hover,
+                                    crate::Permission::Definitions => info.has_definition,
                                     other => info.imports.iter().any(|i| {
                                         wasm::HOST_FUNCS
                                             .iter()

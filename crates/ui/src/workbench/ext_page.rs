@@ -1,8 +1,9 @@
 //! Extensions in the app: installing (with a review of what the checks found), loading what
-//! enabled extensions contribute (themes, snippets, completions, commands), and the page.
+//! enabled extensions contribute (themes, snippets, completions, hover, definitions, commands), and the page.
 use super::{Screen, Workbench};
 use crate::bridge;
 use crate::ext_completions::ExtCompletions;
+use crate::ext_info::ExtSource;
 use crate::widgets::{self, chip};
 use extensions::{CallContext, Installed, Integrity, Permission, Report, Risk, Runtime, Snippet};
 use gpui_kit::assets::IconName;
@@ -41,14 +42,24 @@ pub(crate) struct ExtCommand {
     pub cmd: extensions::CommandContribution,
 }
 
+/// An extension's module and the languages it answers for.
+#[derive(Default)]
+pub(crate) struct ExtModule {
+    pub ext_id: String,
+    pub completions: Vec<String>,
+    pub hover: Vec<String>,
+    pub definitions: Vec<String>,
+    /// It may read the document.
+    pub reads_doc: bool,
+}
+
 /// What loading the enabled extensions produced.
 pub(crate) struct ExtState {
     pub runtime: Arc<Runtime>,
     pub snippets: HashMap<String, Vec<Snippet>>,
     pub themes: Vec<ExtTheme>,
     pub commands: Vec<ExtCommand>,
-    /// (extension id, languages, may read the document)
-    pub modules: Vec<(String, Vec<String>, bool)>,
+    pub modules: Vec<ExtModule>,
     pub problems: Vec<String>,
 }
 
@@ -122,13 +133,19 @@ pub(crate) fn load_state(list: &[Installed]) -> ExtState {
                     cmd: c.clone(),
                 });
             }
-            if let Some(c) = &inst.manifest.contributes.completions {
-                st.modules.push((
-                    id.clone(),
-                    c.languages.clone(),
-                    inst.granted.contains(&Permission::EditorRead),
-                ));
-            }
+            let c = &inst.manifest.contributes;
+            let languages = |part: &Option<extensions::LanguagesContribution>| {
+                part.as_ref()
+                    .map(|p| p.languages.clone())
+                    .unwrap_or_default()
+            };
+            st.modules.push(ExtModule {
+                ext_id: id.clone(),
+                completions: languages(&c.completions),
+                hover: languages(&c.hover),
+                definitions: languages(&c.definitions),
+                reads_doc: inst.granted.contains(&Permission::EditorRead),
+            });
         }
     }
     st.runtime = Arc::new(rt);
@@ -196,7 +213,8 @@ impl Workbench {
         cx.notify();
     }
 
-    /// Gives an editor the completion source for its language (or removes it).
+    /// Gives an editor what extensions and the language server offer for its language:
+    /// completion, hover and definitions (or removes them).
     pub(crate) fn install_completions(
         &self,
         editor: &Entity<gpui_kit::component::input::EditorState>,
@@ -211,24 +229,33 @@ impl Workbench {
             .cloned()
             .unwrap_or_default();
         snippets.extend(self.ext.snippets.get("*").cloned().unwrap_or_default());
-        let mods: Vec<&(String, Vec<String>, bool)> = self
-            .ext
-            .modules
-            .iter()
-            .filter(|(_, langs, _)| langs.iter().any(|l| *l == language || l == "*"))
-            .collect();
+        let source = |languages: fn(&ExtModule) -> &Vec<String>| {
+            let mods = self.ext.modules.iter();
+            let mods: Vec<&ExtModule> = mods
+                .filter(|m| languages(m).iter().any(|l| *l == language || l == "*"))
+                .collect();
+            ExtSource {
+                language: language.clone(),
+                path: path.to_string_lossy().into_owned(),
+                runtime: self.ext.runtime.clone(),
+                modules: mods.iter().map(|m| m.ext_id.clone()).collect(),
+                needs_doc: mods.iter().any(|m| m.reads_doc),
+                workspace: self.workspace.clone().filter(|_| self.remote.is_none()),
+            }
+        };
+        let some = |s: ExtSource| (!s.modules.is_empty()).then_some(s);
+        let (hover, definitions) = (source(|m| &m.hover), source(|m| &m.definitions));
+        self.install_code_info(editor, path, some(hover), some(definitions), cx);
+        let completions = source(|m| &m.completions);
         let provider: Option<Rc<dyn gpui_kit::component::input::CompletionProvider>> =
-            if snippets.is_empty() && mods.is_empty() {
+            if snippets.is_empty() && completions.modules.is_empty() {
                 None
             } else {
                 Some(Rc::new(ExtCompletions {
-                    language,
-                    path: path.to_string_lossy().into_owned(),
+                    source: completions,
                     snippets,
-                    runtime: self.ext.runtime.clone(),
-                    modules: mods.iter().map(|m| m.0.clone()).collect(),
-                    needs_doc: mods.iter().any(|m| m.2),
-                    workspace: self.workspace.clone().filter(|_| self.remote.is_none()),
+                    editor: editor.entity_id(),
+                    offers: self.snippets.offers.clone(),
                 }))
             };
         let provider = self.completion_hook(path, provider);
@@ -691,7 +718,7 @@ impl Workbench {
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(format!(
-                                "{} files, {} · {} theme(s), {} snippet(s), {} command(s){}{}",
+                                "{} files, {} · {} theme(s), {} snippet(s), {} command(s){}{}{}{}",
                                 p.files.len(),
                                 human_size(p.total_size),
                                 p.theme_names.len(),
@@ -699,6 +726,16 @@ impl Workbench {
                                 m.contributes.commands.len(),
                                 if m.contributes.completions.is_some() {
                                     ", completions"
+                                } else {
+                                    ""
+                                },
+                                if m.contributes.hover.is_some() {
+                                    ", hover"
+                                } else {
+                                    ""
+                                },
+                                if m.contributes.definitions.is_some() {
+                                    ", go to definition"
                                 } else {
                                     ""
                                 },
@@ -987,7 +1024,7 @@ impl Workbench {
             .p_8()
             .child(widgets::page_header(
                 "Extensions",
-                "Themes, snippets, completions and commands from folders anyone can write. Each one is checked before it is installed, and can only do what you approve.",
+                "Themes, snippets, completions, hover text and commands from folders anyone can write. Each one is checked before it is installed, and can only do what you approve.",
                 widgets::icon_button("ext-back", IconName::X, "Close").on_click(cx.listener(
                     |this, _, _w, cx| {
                         this.screen = Screen::Workbench;

@@ -1,7 +1,7 @@
 //! SDK for Sennit extensions.
 //!
-//! An extension's code is a WebAssembly module. The app calls it for completions and
-//! commands, and it can call back into the app through the small set of functions below,
+//! An extension's code is a WebAssembly module. The app calls it for completions,
+//! commands, hover text and definitions, and it can call back into the app through the small set of functions below,
 //! each of which needs a permission listed in your `extension.toml`:
 //!
 //! | function                     | permission        |
@@ -88,6 +88,8 @@ pub struct CompletionItem {
     /// What to insert (defaults to the label).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub insert_text: Option<String>,
+    /// `insert_text` is a snippet: see [`CompletionItem::snippet`].
+    pub snippet: bool,
     /// Short text shown next to the label.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
@@ -104,6 +106,12 @@ impl CompletionItem {
         self.insert_text = Some(text.into());
         self
     }
+    /// Inserts a snippet with tab stops: `$1`, `${1:placeholder}`, and `$0` where the cursor
+    /// ends up. Write `\\$` for a dollar sign. At most 8 KB. Needs `api = 2`.
+    pub fn snippet(mut self, body: impl Into<String>) -> Self {
+        self.snippet = true;
+        self.insert(body)
+    }
     pub fn detail(mut self, text: impl Into<String>) -> Self {
         self.detail = Some(text.into());
         self
@@ -111,6 +119,64 @@ impl CompletionItem {
     pub fn kind(mut self, kind: impl Into<String>) -> Self {
         self.kind = Some(kind.into());
         self
+    }
+}
+
+/// The place in the open file that a hover or a "Go to definition" is about.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PositionRequest {
+    /// The language of the open file (`rust`, `python`, ...).
+    pub language: String,
+    /// The identifier at the position (may be empty).
+    pub word: String,
+    /// The text of the line.
+    pub line_text: String,
+    /// Counted from 0.
+    pub line: u32,
+    /// In characters, counted from 0.
+    pub column: u32,
+    pub path: Option<String>,
+}
+
+/// What to show about the code under the pointer: some code, some text, or both. Both are
+/// plain (no Markdown) and at most 4 KB each.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Hover {
+    /// Shown first, colored in the file's language.
+    pub code: String,
+    pub text: String,
+}
+
+impl Hover {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self { text: text.into(), ..Self::default() }
+    }
+    pub fn code(mut self, code: impl Into<String>) -> Self {
+        self.code = code.into();
+        self
+    }
+}
+
+/// Where a name is defined.
+#[derive(Debug, Clone, Serialize)]
+pub struct Location {
+    /// A file relative to the open folder, or `None` for the file that was asked about.
+    /// Anything outside the open folder is ignored by the app.
+    pub path: Option<String>,
+    /// Counted from 0.
+    pub line: u32,
+    /// In characters, counted from 0. Only used in the file that was asked about.
+    pub column: u32,
+}
+
+impl Location {
+    /// A place in the file that was asked about.
+    pub fn here(line: u32, column: u32) -> Self {
+        Self { path: None, line, column }
+    }
+    /// A line of another file, given relative to the open folder.
+    pub fn in_file(path: impl Into<String>, line: u32) -> Self {
+        Self { path: Some(path.into()), line, column: 0 }
     }
 }
 
@@ -220,25 +286,38 @@ pub mod rt {
         std::slice::from_raw_parts(ptr as usize as *const u8, len.max(0) as usize)
     }
 
-    pub fn complete(
+    /// Reads the request, and hands the host the answer as JSON (0 for none).
+    fn answer<Req: serde::de::DeserializeOwned, Res: Serialize>(
         ptr: i32,
         len: i32,
-        handler: fn(&CompletionRequest) -> Vec<CompletionItem>,
+        handler: impl Fn(&Req) -> Option<Res>,
     ) -> i64 {
-        let Ok(req) = serde_json::from_slice::<CompletionRequest>(unsafe { input(ptr, len) }) else {
+        let Ok(req) = serde_json::from_slice::<Req>(unsafe { input(ptr, len) }) else {
             return 0;
         };
-        let items = handler(&req);
-        if items.is_empty() {
-            return 0;
-        }
-        let Ok(mut json) = serde_json::to_vec(&items) else {
+        let Some(mut json) = handler(&req).and_then(|r| serde_json::to_vec(&r).ok()) else {
             return 0;
         };
         json.shrink_to_fit();
         let (p, n) = (json.as_ptr() as usize as i64, json.len() as i64);
         std::mem::forget(json);
         (p << 32) | n
+    }
+
+    pub fn complete(
+        ptr: i32,
+        len: i32,
+        handler: fn(&CompletionRequest) -> Vec<CompletionItem>,
+    ) -> i64 {
+        answer(ptr, len, |req| Some(handler(req)).filter(|items| !items.is_empty()))
+    }
+
+    pub fn hover(ptr: i32, len: i32, handler: fn(&PositionRequest) -> Option<Hover>) -> i64 {
+        answer(ptr, len, handler)
+    }
+
+    pub fn definition(ptr: i32, len: i32, handler: fn(&PositionRequest) -> Option<Location>) -> i64 {
+        answer(ptr, len, handler)
     }
 
     pub fn command(
@@ -260,60 +339,57 @@ pub mod rt {
     }
 }
 
-/// Exports your handlers to the app. Give either or both:
+/// Exports your handlers to the app. Give the ones you have, in any order:
 ///
 /// ```ignore
-/// sennit_ext_sdk::export_extension!(completions = complete, command = run);
+/// sennit_ext_sdk::export_extension!(
+///     completions = complete, command = run, hover = hover, definition = define,
+/// );
 ///
 /// fn complete(req: &CompletionRequest) -> Vec<CompletionItem> { vec![] }
 /// fn run(command_id: &str, arg: &str) -> Result<(), String> { Ok(()) }
+/// fn hover(req: &PositionRequest) -> Option<Hover> { None }
+/// fn define(req: &PositionRequest) -> Option<Location> { None }
 /// ```
 ///
 /// `arg` is, for the explorer menu, the clicked entry's path relative to the open folder
-/// (empty for the folder itself).
+/// (empty for the folder itself). Hover and definition need `api = 2`.
 #[macro_export]
 macro_rules! export_extension {
-    (completions = $c:path $(, command = $cmd:path)? $(,)?) => {
-        $crate::__export_base!();
-        $crate::__export_completions!($c);
-        $( $crate::__export_command!($cmd); )?
-    };
-    (command = $cmd:path $(, completions = $c:path)? $(,)?) => {
-        $crate::__export_base!();
-        $crate::__export_command!($cmd);
-        $( $crate::__export_completions!($c); )?
-    };
-}
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __export_base {
-    () => {
+    ($($kind:ident = $handler:path),+ $(,)?) => {
         #[no_mangle]
         pub extern "C" fn ide_alloc(size: i32) -> i32 {
             $crate::rt::alloc(size)
         }
+        $( $crate::__export_handler!($kind, $handler); )+
     };
 }
 
 #[doc(hidden)]
 #[macro_export]
-macro_rules! __export_completions {
-    ($c:path) => {
+macro_rules! __export_handler {
+    (completions, $h:path) => {
         #[no_mangle]
         pub extern "C" fn ide_completions(ptr: i32, len: i32) -> i64 {
-            $crate::rt::complete(ptr, len, $c)
+            $crate::rt::complete(ptr, len, $h)
         }
     };
-}
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __export_command {
-    ($cmd:path) => {
+    (hover, $h:path) => {
+        #[no_mangle]
+        pub extern "C" fn ide_hover(ptr: i32, len: i32) -> i64 {
+            $crate::rt::hover(ptr, len, $h)
+        }
+    };
+    (definition, $h:path) => {
+        #[no_mangle]
+        pub extern "C" fn ide_definition(ptr: i32, len: i32) -> i64 {
+            $crate::rt::definition(ptr, len, $h)
+        }
+    };
+    (command, $h:path) => {
         #[no_mangle]
         pub extern "C" fn ide_command(id: i32, id_len: i32, arg: i32, arg_len: i32) -> i32 {
-            $crate::rt::command((id, id_len), (arg, arg_len), $cmd)
+            $crate::rt::command((id, id_len), (arg, arg_len), $h)
         }
     };
 }

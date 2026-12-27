@@ -122,6 +122,9 @@ pub struct ModuleInfo {
     pub imports: Vec<&'static str>,
     pub has_completions: bool,
     pub has_command: bool,
+    /// Since API 2 (as is the next one): an older module may use the name for itself.
+    pub has_hover: bool,
+    pub has_definition: bool,
 }
 
 fn ty_of(v: &ValType) -> Option<Ty> {
@@ -205,6 +208,7 @@ pub fn inspect(
     }
     let mut has_memory = false;
     let (mut has_alloc, mut has_completions, mut has_command) = (false, false, false);
+    let (mut has_hover, mut has_definition) = (false, false);
     for exp in module.exports() {
         match (exp.name(), exp.ty()) {
             ("memory", ExternType::Memory(mt)) => {
@@ -234,13 +238,25 @@ pub fn inspect(
                     errors.push("`ide_command` must be (i32, i32, i32, i32) -> i32".into());
                 }
             }
+            (name @ ("ide_hover" | "ide_definition"), ExternType::Func(ft))
+                if manifest.api >= 2 =>
+            {
+                if name == "ide_hover" {
+                    has_hover = true;
+                } else {
+                    has_definition = true;
+                }
+                if !same(ft.params(), &[I32, I32]) || !same(ft.results(), &[Ty::I64]) {
+                    errors.push(format!("`{name}` must be (i32, i32) -> i64"));
+                }
+            }
             _ => {}
         }
     }
     if !has_memory {
         errors.push("the module must export its `memory`".into());
     }
-    if (has_completions || has_command) && !has_alloc {
+    if (has_completions || has_command || has_hover || has_definition) && !has_alloc {
         errors.push(
             "the module must export `ide_alloc(size) -> ptr` so the host can pass it data".into(),
         );
@@ -253,11 +269,24 @@ pub fn inspect(
     if has_command && !declared.contains(&Permission::Commands) {
         errors.push("exports `ide_command` but the manifest does not declare `commands`".into());
     }
+    for (exported, name, p) in [
+        (has_hover, "ide_hover", Permission::Hover),
+        (has_definition, "ide_definition", Permission::Definitions),
+    ] {
+        if exported && !declared.contains(&p) {
+            errors.push(format!(
+                "exports `{name}` but the manifest does not declare `{}`",
+                p.name()
+            ));
+        }
+    }
     if errors.is_empty() {
         Ok(ModuleInfo {
             imports,
             has_completions,
             has_command,
+            has_hover,
+            has_definition,
         })
     } else {
         Err(errors)
@@ -309,6 +338,41 @@ mod tests {
         };
         let errs = super::inspect(&test_engine(), &wrong, &d).unwrap_err();
         assert!(errs[0].contains("wrong signature"));
+    }
+
+    #[test]
+    fn hover_and_definition_exports_need_api_2_and_their_permission() {
+        let m = |export: &str, sig: &str| {
+            wasm(&format!(
+                r#"(module (memory (export "memory") 1)
+                (func (export "ide_alloc") (param i32) (result i32) i32.const 64)
+                (func (export "{export}") {sig}))"#
+            ))
+        };
+        let good = "(param i32 i32) (result i64) i64.const 0";
+        let check = |bytes: &[u8], api, permissions: &[Permission]| {
+            let d = Declared {
+                api,
+                permissions,
+                settings: false,
+            };
+            super::inspect(&test_engine(), bytes, &d)
+        };
+        let both = [Permission::Hover, Permission::Definitions];
+        assert!(check(&m("ide_hover", good), 2, &both).unwrap().has_hover);
+        let info = check(&m("ide_definition", good), 2, &both).unwrap();
+        assert!(info.has_definition && !info.has_hover);
+        for (name, p) in [
+            ("ide_hover", "`hover`"),
+            ("ide_definition", "`definitions`"),
+        ] {
+            assert!(check(&m(name, good), 2, &[]).unwrap_err()[0].contains(p));
+            let odd = m(name, "(param i32) (result i32) i32.const 0");
+            assert!(check(&odd, 2, &both).unwrap_err()[0].contains("must be"));
+            // In an API 1 module the name means nothing.
+            let info = check(&odd, 1, &[]).unwrap();
+            assert!(!info.has_hover && !info.has_definition);
+        }
     }
 
     fn wasm(wat: &str) -> Vec<u8> {

@@ -5,8 +5,9 @@ use super::edit_ops;
 use super::files::file_name;
 use super::Workbench;
 use crate::bridge;
-use crate::lsp_providers::{Doc, LspCodeActions, LspCompletion, LspDefinition, LspHover};
-use gpui_kit::component::input::{InputEvent, InputState};
+use crate::ext_info::ExtSource;
+use crate::lsp_providers::{Doc, EditorDefinition, EditorHover, LspCodeActions, LspCompletion};
+use gpui_kit::component::input::{EditorState, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, RopeExt};
 use gpui_kit::*;
 use lsp_types::{Diagnostic, DiagnosticSeverity, DocumentChanges, TextEdit, WorkspaceEdit};
@@ -91,8 +92,6 @@ impl Workbench {
             if self.lsp.attached.remove(&t.editor.entity_id()) {
                 t.editor.update(cx, |e, cx| {
                     let l = e.lsp_mut();
-                    l.hover_provider = None;
-                    l.definition_provider = None;
                     l.code_action_providers.clear();
                     if let Some(d) = e.diagnostics_mut() {
                         d.clear();
@@ -102,7 +101,7 @@ impl Workbench {
             }
         }
         self.lsp = LspState::default();
-        // Reinstall the plain extension completions in place of the server's.
+        // Leaves only what the extensions answer.
         for i in 0..self.tabs.len() {
             let (editor, path) = (self.tabs[i].editor.clone(), self.tabs[i].path.clone());
             self.install_completions(&editor, &path, cx);
@@ -228,21 +227,49 @@ impl Workbench {
             path: path.clone(),
         };
         let wb = cx.entity().downgrade();
-        let me = path.clone();
         editor.update(cx, |e, _| {
             let l = e.lsp_mut();
-            if server.supports("hoverProvider") {
-                l.hover_provider = Some(Rc::new(LspHover(doc.clone())));
-            }
-            if server.supports("definitionProvider") {
-                l.definition_provider = Some(Rc::new(LspDefinition(doc.clone())));
-            }
             if server.supports("codeActionProvider") {
-                l.code_action_providers = vec![Rc::new(LspCodeActions {
-                    doc,
-                    wb: wb.clone(),
-                })];
+                l.code_action_providers = vec![Rc::new(LspCodeActions { doc, wb })];
             }
+        });
+        self.install_completions(&editor, &path, cx);
+        self.show_diagnostics(&path, cx);
+    }
+
+    /// Points an editor's hover and "Go to definition" at the server (if running) and the
+    /// extensions that answer for this file.
+    pub(crate) fn install_code_info(
+        &self,
+        editor: &Entity<EditorState>,
+        path: &Path,
+        hover: Option<ExtSource>,
+        definition: Option<ExtSource>,
+        cx: &mut Context<Self>,
+    ) {
+        let server = |what: &str| {
+            let server = self.server_for(path).filter(|_| self.lsp_enabled())?;
+            server.supports(what).then(|| Doc {
+                server,
+                path: path.to_path_buf(),
+            })
+        };
+        let hover = EditorHover {
+            server: server("hoverProvider"),
+            extensions: hover,
+        };
+        let definition = EditorDefinition {
+            server: server("definitionProvider"),
+            extensions: definition,
+        };
+        let (wb, me) = (cx.entity().downgrade(), path.to_path_buf());
+        editor.update(cx, |e, _| {
+            let l = e.lsp_mut();
+            l.hover_provider =
+                (hover.server.is_some() || hover.extensions.is_some()).then(|| Rc::new(hover) as _);
+            l.definition_provider = (definition.server.is_some()
+                || definition.extensions.is_some())
+            .then(|| Rc::new(definition) as _);
             // Definitions in other files open them; the editor jumps within its own file.
             l.show_document = Some(Rc::new(move |params, window, cx| {
                 let Some(target) = lsp::uri::uri_to_path(&params.uri.to_string()) else {
@@ -260,8 +287,6 @@ impl Workbench {
                 true
             }));
         });
-        self.install_completions(&editor, &path, cx);
-        self.show_diagnostics(&path, cx);
     }
 
     /// The completion hook for a file: the server's (if running) with the extensions'

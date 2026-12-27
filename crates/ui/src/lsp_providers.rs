@@ -1,7 +1,8 @@
-//! The editor's language-server hooks for one open file: completion (merged with the
-//! extensions' completions), hover, go to definition and quick fixes. Each request first sends the
+//! The editor's language-server hooks for one open file: completion hover and go to
+//! definition (merged with what extensions answer) and quick fixes. Each request first sends the
 //! server the editor's current text, so answers never lag behind typing.
 use crate::bridge;
+use crate::ext_info::{merge_hover, ExtSource};
 use crate::workbench::Workbench;
 use gpui_kit::component::input::{CodeActionProvider, CompletionProvider, EditorState};
 use gpui_kit::component::{Rope, RopeExt};
@@ -101,9 +102,13 @@ impl CompletionProvider for LspCompletion {
     }
 }
 
-pub struct LspHover(pub Doc);
+/// Hover from the server, with what the extensions show below it.
+pub struct EditorHover {
+    pub server: Option<Doc>,
+    pub extensions: Option<ExtSource>,
+}
 
-impl gpui_kit::component::input::HoverProvider for LspHover {
+impl gpui_kit::component::input::HoverProvider for EditorHover {
     fn hover(
         &self,
         text: &Rope,
@@ -111,16 +116,48 @@ impl gpui_kit::component::input::HoverProvider for LspHover {
         _window: &mut Window,
         cx: &mut App,
     ) -> Task<anyhow::Result<Option<Hover>>> {
-        let t = self.0.ask(text, offset, cx, |s, p, pos| async move {
-            s.hover(&p, pos).await
+        let server = self.server.as_ref().map(|doc| {
+            doc.ask(text, offset, cx, |s, p, pos| async move {
+                s.hover(&p, pos).await
+            })
         });
-        cx.spawn(async move |_| Ok(t.await.flatten()))
+        let ext = self.extensions.clone().map(|e| {
+            let text = text.clone();
+            cx.spawn(async move |_| e.hover(text, offset).await)
+        });
+        cx.spawn(async move |_| {
+            let server = match server {
+                Some(t) => t.await.flatten(),
+                None => None,
+            };
+            let ext = match ext {
+                Some(t) => t.await,
+                None => None,
+            };
+            Ok(merge_hover(server, ext))
+        })
     }
 }
 
-pub struct LspDefinition(pub Doc);
+/// Go to definition: the server's answer, or the extensions' if it has none.
+pub struct EditorDefinition {
+    pub server: Option<Doc>,
+    pub extensions: Option<ExtSource>,
+}
 
-impl gpui_kit::component::input::DefinitionProvider for LspDefinition {
+/// An extension's (already checked) answer as the editor takes it.
+fn link_to(d: extensions::Definition) -> Option<LocationLink> {
+    let at = lsp_types::Position::new(d.line, d.column);
+    let range = lsp_types::Range::new(at, at);
+    Some(LocationLink {
+        origin_selection_range: None,
+        target_uri: lsp::uri::path_to_uri(&d.path)?,
+        target_range: range,
+        target_selection_range: range,
+    })
+}
+
+impl gpui_kit::component::input::DefinitionProvider for EditorDefinition {
     fn definitions(
         &self,
         text: &Rope,
@@ -128,10 +165,23 @@ impl gpui_kit::component::input::DefinitionProvider for LspDefinition {
         _window: &mut Window,
         cx: &mut App,
     ) -> Task<anyhow::Result<Vec<LocationLink>>> {
-        let t = self.0.ask(text, offset, cx, |s, p, pos| async move {
-            s.definition(&p, pos).await
+        let server = self.server.as_ref().map(|doc| {
+            doc.ask(text, offset, cx, |s, p, pos| async move {
+                s.definition(&p, pos).await
+            })
         });
-        cx.spawn(async move |_| Ok(t.await.unwrap_or_default()))
+        let (ext, text) = (self.extensions.clone(), text.clone());
+        cx.spawn(async move |_| {
+            let mut found = match server {
+                Some(t) => t.await.unwrap_or_default(),
+                None => Vec::new(),
+            };
+            if let (true, Some(ext)) = (found.is_empty(), ext) {
+                let answer = ext.definition(text, offset).await;
+                found.extend(answer.and_then(link_to));
+            }
+            Ok(found)
+        })
     }
 }
 
