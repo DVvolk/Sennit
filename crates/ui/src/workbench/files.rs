@@ -803,7 +803,6 @@ impl Workbench {
                         this.half_focused(id, cx);
                     }
                     if matches!(ev, InputEvent::Change) {
-                        this.lsp_edited(id, window, cx);
                         if this.owner_edited(id, window, cx) {
                             this.hint_while_typing(id, window, cx);
                         }
@@ -822,6 +821,8 @@ impl Workbench {
                                 cx.notify();
                             }
                         }
+                        // After the count went up: it tells by it whether typing went on.
+                        this.lsp_edited(id, window, cx);
                         // "Instant" waits a beat so it does not save on every keystroke (longer over ssh).
                         let delay =
                             match this.settings.text("auto_save").as_str() {
