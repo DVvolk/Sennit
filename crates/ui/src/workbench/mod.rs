@@ -18,6 +18,7 @@ mod chat;
 mod chat_extras;
 mod chat_log;
 mod chat_rename;
+mod chat_rows;
 mod chat_tabs;
 mod chat_view;
 mod choices;

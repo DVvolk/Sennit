@@ -3,8 +3,10 @@
 //! Every click in the app re-renders the workbench, and a long chat (each reply a markdown
 //! view) made each of those renders slow. Here the log is a separate view that the
 //! workbench shows cached: gpui reuses its last layout and paint until the log is told
-//! something changed (`Workbench::sync_chat_log`).
+//! something changed (`Workbench::sync_chat_log`). When it does render, only the messages
+//! near the visible part are drawn (`chat_rows.rs`).
 use super::chat::CHAT_WINDOW;
+use super::chat_rows::{heights_between, Look, Part, Rows};
 use super::chat_view::tool_line;
 use super::choices::is_answer;
 use super::Workbench;
@@ -22,11 +24,16 @@ use store::{Message, Role};
 pub struct ChatLog {
     wb: WeakEntity<Workbench>,
     scroll: ScrollHandle,
+    pub(super) rows: Rows,
 }
 
 impl ChatLog {
     pub fn new(wb: WeakEntity<Workbench>, scroll: ScrollHandle) -> Self {
-        Self { wb, scroll }
+        Self {
+            wb,
+            scroll,
+            rows: Rows::default(),
+        }
     }
 }
 
@@ -58,13 +65,15 @@ pub(crate) fn split_at_tools<'a>(buf: &'a str, ats: &[usize]) -> Vec<&'a str> {
 }
 
 impl Render for ChatLog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        // What `gap_5` below comes to: gpui lays out in whole pixels of the screen.
+        let gap = window.pixel_snap(window.rem_size() * 1.25).as_f32();
         let Some(wb) = self.wb.upgrade() else {
             return div().into_any_element();
         };
         // Copy what is needed so the workbench is not borrowed while building elements.
-        let (messages, first, streaming, show_tools, chat_font, busy, last_is_reply, wide) = {
+        let (messages, first, streaming, show_tools, chat_font, idle, last_reply, wide) = {
             let wb = wb.read(cx);
             // A subagent's chat is only read, so its messages cannot be edited either.
             let busy = wb.run_here().is_some() || wb.shown_parent().is_some();
@@ -77,6 +86,7 @@ impl Render for ChatLog {
                 .is_some_and(|m| m.role == Role::Assistant);
             let first = wb.messages.len().saturating_sub(wb.chat_visible);
             let show_tools = wb.settings.bool("show_tool_calls");
+            let chat_font = px(wb.settings.int("chat_font_size") as f32);
             let streaming = wb.run_here().map(|r| Streaming {
                 account: r.account.name.clone(),
                 buf: r.buf.clone(),
@@ -106,14 +116,46 @@ impl Render for ChatLog {
                     idle: "Working…".into(),
                 })
             });
+            // Edit any of your messages and redo the newest reply, when nothing is running.
+            let idle = streaming.is_none() && !busy;
+            let shown = &wb.messages[first..];
+            let last_reply = shown
+                .iter()
+                .rev()
+                .find(|m| m.role == Role::Assistant)
+                .map(|m| m.id)
+                .filter(|_| last_is_reply);
+            let ids: Vec<i64> = shown.iter().map(|m| m.id).collect();
+            self.rows.prepare(
+                Look {
+                    chat: wb.current,
+                    show_tools,
+                    font: chat_font,
+                    theme_font: theme.font_size,
+                    families: (theme.font_family.clone(), theme.mono_font_family.clone()),
+                },
+                &ids,
+            );
+            let top = -self.scroll.offset().y.as_f32();
+            let screen = self.scroll.bounds().size.height.as_f32();
+            // Only what is drawn is copied.
+            let messages: Vec<Shown> = self
+                .rows
+                .parts(&ids, top..top + screen, gap, window, cx)
+                .into_iter()
+                .map(|part| match part {
+                    Part::Row(i) => Shown::Message(shown[i].clone()),
+                    Part::Space(height) => Shown::Space(px(height)),
+                })
+                .collect();
             (
-                wb.messages[first..].to_vec(),
+                messages,
                 first,
                 streaming,
                 show_tools,
-                px(wb.settings.int("chat_font_size") as f32),
-                busy,
-                last_is_reply,
+                chat_font,
+                idle,
+                last_reply,
                 wb.agent_view.active,
             )
         };
@@ -129,7 +171,10 @@ impl Render for ChatLog {
             .gap_5()
             .px_4()
             .py_5();
+        // What each child of the log is, to know whose height was measured.
+        let mut children: Vec<Option<i64>> = Vec::new();
         if first > 0 {
+            children.push(None);
             log = log.child(
                 div().flex().justify_center().child(
                     Button::new("chat-earlier")
@@ -147,20 +192,23 @@ impl Render for ChatLog {
                 ),
             );
         }
-        // Edit any of your messages and redo the newest reply, when nothing is running.
-        let idle = streaming.is_none() && !busy;
-        let last_reply = messages
-            .iter()
-            .rev()
-            .find(|m| m.role == Role::Assistant)
-            .map(|m| m.id)
-            .filter(|_| last_is_reply);
-        for m in &messages {
+        let mut all = true;
+        for shown in &messages {
+            let m = match shown {
+                Shown::Message(m) => m,
+                Shown::Space(height) => {
+                    all = false;
+                    children.push(None);
+                    log = log.child(div().flex_none().h(*height));
+                    continue;
+                }
+            };
             let acts = RowActions {
                 edit: idle && m.role == Role::User,
                 regenerate: idle && Some(m.id) == last_reply,
             };
-            log = log.child(message_row(m, show_tools, acts, &theme, cx));
+            children.push(Some(m.id));
+            log = log.child(message_row(m, show_tools, acts, &theme, &mut self.rows, cx));
         }
         if let Some(run) = streaming {
             // Text and tool calls in the order they happened, each part its own paragraph.
@@ -205,6 +253,28 @@ impl Render for ChatLog {
                 cx,
             ));
         }
+        let me = cx.weak_entity();
+        let log = log.on_children_prepainted(move |bounds, _window, cx| {
+            let Some(width) = bounds.first().map(|b| b.size.width) else {
+                return;
+            };
+            let tops: Vec<f32> = bounds.iter().map(|b| b.top().as_f32()).collect();
+            let last = bounds.last().map_or(0., |b| b.size.height.as_f32());
+            let drawn: Vec<(i64, f32)> = children
+                .iter()
+                .zip(heights_between(&tops, gap, last))
+                .filter_map(|(id, h)| Some(((*id)?, h)))
+                .collect();
+            let again = me
+                .update(cx, |this, _| this.rows.measured(width, &drawn, all))
+                .unwrap_or(false);
+            if again {
+                let me = me.clone();
+                cx.defer(move |cx| {
+                    me.update(cx, |_, cx| cx.notify()).ok();
+                });
+            }
+        });
         // The whole width scrolls, also beside a column of limited width.
         div()
             .text_size(chat_font)
@@ -215,6 +285,12 @@ impl Render for ChatLog {
             .child(log)
             .into_any_element()
     }
+}
+
+/// A message to draw, or the room kept for messages that are not.
+enum Shown {
+    Message(Message),
+    Space(Pixels),
 }
 
 /// Which extra buttons a message shows on hover.
@@ -257,6 +333,7 @@ fn message_row(
     show_tools: bool,
     acts: RowActions,
     theme: &Theme,
+    rows: &mut Rows,
     cx: &mut Context<ChatLog>,
 ) -> AnyElement {
     match m.role {
@@ -289,20 +366,14 @@ fn message_row(
             };
             let content = m.content.clone();
             let body: AnyElement = if assistant {
-                with_code_copy(TextView::markdown(
-                    ElementId::from(("msg", m.id as usize)),
-                    content.clone(),
-                ))
-                .selectable(true)
-                .into_any_element()
+                let text = rows.text(m.id, &content, cx);
+                with_code_copy(TextView::new(&text))
+                    .selectable(true)
+                    .into_any_element()
             } else {
                 // Selectable like replies, but shown exactly as typed (no markdown).
-                TextView::markdown(
-                    ElementId::from(("msg", m.id as usize)),
-                    literal_markdown(&content),
-                )
-                .selectable(true)
-                .into_any_element()
+                let text = rows.text(m.id, &literal_markdown(&content), cx);
+                TextView::new(&text).selectable(true).into_any_element()
             };
             let id = m.id;
             let mut extra: Vec<AnyElement> = Vec::new();

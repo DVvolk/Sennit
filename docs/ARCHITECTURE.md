@@ -173,6 +173,11 @@ permission, command allow-list, standing instructions) and starts the backend. E
 revert), usage. If the account differs from the last assistant reply, the prompt carries a
 transcript built by `agents::transcript` within a character budget.
 
+### Long chats
+The chat log is a cached view (`workbench/chat_log.rs`): it renders again only when `sync_chat_log` sees a change, or when it is scrolled. Even then only the messages within a screen of the visible part are drawn, plus the end of the chat (`workbench/chat_rows.rs`); an empty space of the same height stands in for the rest. Heights are taken over after each layout, from one message's top to the next, because gpui reports whole pixels and hundreds of rounded heights would add up. A message is measured by drawing it, so everything is drawn once after opening a chat, "Show earlier", or a change of width or font.
+
+The parsed text of each message is kept by the log, since gpui forgets the state of what is not drawn. Messages holding a selection or the focus are always drawn, or copying after scrolling away would find nothing. Something new that changes how high a message is belongs in `Look`.
+
 ### Several chats at once
 
 Several chats can run at once (`workbench/chat_tabs.rs`). Running replies, refused commands,

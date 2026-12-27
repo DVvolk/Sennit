@@ -22,8 +22,8 @@ Working notes on where the project is going. Not a promise.
   name on Windows (UI Automation) and macOS; the pointer there; a live screen stream instead of screenshots; keeping the bubble out of Claude's screenshots (macOS and Windows can); a better voice than
   espeak-ng on Linux.
 - Language servers: code actions (quick fixes), signature help, document symbols / outline,
-  workspace symbol search; lighter markdown rendering for very long chats; terminal splits beyond
-  two side by side; the same file in both halves of a split editor.
+  workspace symbol search; terminal splits beyond two side by side; the same file in both
+  halves of a split editor.
 - Extension API v2: per-extension settings, keybindings, hover and definition providers, language
   servers, snippet tab stops, state between calls, a gallery with signatures.
 - Remote: trash instead of permanent delete, agent shell commands on the server.
