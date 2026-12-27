@@ -480,7 +480,9 @@ impl Workbench {
             language: tab
                 .map(|t| crate::workspace::language_name(&t.path).to_string())
                 .unwrap_or_default(),
-            path: tab.map(|t| t.path.to_string_lossy().into_owned()),
+            path: tab
+                .filter(|t| !crate::untitled::is_untitled(&t.path))
+                .map(|t| t.path.to_string_lossy().into_owned()),
             doc_text: tab.map(|t| Arc::from(t.editor.read(cx).value().to_string())),
             workspace_root: self.workspace.clone().filter(|_| self.remote.is_none()),
         };

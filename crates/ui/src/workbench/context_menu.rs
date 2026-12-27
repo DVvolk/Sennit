@@ -301,7 +301,15 @@ pub(crate) fn build_tab_menu(
         .item(item("Close All", true, |w, _, _, cx| {
             w.close_tabs(CloseWhich::All, cx)
         }))
-        .separator()
+        .separator();
+    if crate::untitled::is_untitled(&t.path) {
+        return menu.item(item("Save As…", true, |w, p, win, cx| {
+            if let Some(i) = w.tab_index(p) {
+                w.open_save_as(i, win, cx)
+            }
+        }));
+    }
+    menu = menu
         .item(item("Copy Path", true, |w, p, _, cx| {
             w.copy_path(p, false, cx)
         }))

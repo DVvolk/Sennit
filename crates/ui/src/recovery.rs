@@ -5,6 +5,7 @@
 //! that is gone: the next one to start takes its copies over. UI-free so it can be tested.
 
 use crate::encoding::Encoding;
+use crate::untitled;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs::File;
@@ -130,6 +131,10 @@ impl Store {
             if !is_copy(&from) {
                 continue;
             }
+            if to.exists() && self.keep_both(&from, &to) {
+                let _ = std::fs::remove_file(&from);
+                continue;
+            }
             // Two apps had edits in the same file: the newer ones win.
             if modified(&to) > modified(&from) {
                 continue;
@@ -141,6 +146,20 @@ impl Store {
         if all_moved {
             let _ = std::fs::remove_dir_all(old);
         }
+    }
+
+    /// Two apps each had an `Untitled-1`: those are two files, so one gets another name.
+    /// `false` if that is not the case here.
+    fn keep_both(&self, from: &Path, to: &Path) -> bool {
+        let read = |p| Backup::from_json(&std::fs::read_to_string(p).ok()?);
+        let (Some(mut b), Some(other)) = (read(from), read(to)) else {
+            return false;
+        };
+        if !untitled::is_untitled(&b.path) || b.text == other.text {
+            return false;
+        }
+        b.path = untitled::free_name(|n| self.file(&key(None, n)).exists());
+        self.write(&b).is_ok()
     }
 
     fn copies(&self) -> Vec<Backup> {
@@ -309,6 +328,23 @@ mod tests {
         a.close(&keys(&[&one]));
         gone(a);
         assert_eq!(Store::open(&root).unwrap().1, [kept]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[core::prelude::v1::test]
+    fn untitled_files_of_two_apps_are_both_kept() {
+        let root = tempdir("untitled");
+        let (mut a, _) = Store::open(&root).unwrap();
+        let (mut b, _) = Store::open(&root).unwrap();
+        a.sync(&[backup("Untitled-1", "from a")], &HashSet::new());
+        b.sync(&[backup("Untitled-1", "from b")], &HashSet::new());
+        gone(a);
+        gone(b);
+        let (_c, found) = Store::open(&root).unwrap();
+        let mut texts: Vec<_> = found.iter().map(|b| b.text.as_str()).collect();
+        texts.sort();
+        assert_eq!(texts, ["from a", "from b"]);
+        assert_ne!(found[0].path, found[1].path);
         let _ = std::fs::remove_dir_all(&root);
     }
 

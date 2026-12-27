@@ -412,6 +412,32 @@ st "$p""#,
         Ok(FileStamp(String::from_utf8_lossy(&out).trim().to_string()))
     }
 
+    /// Writes a file that is not there yet, in one step; fails with `Exists` if the name is
+    /// taken, also when that happened while it was written. Returns the stamp.
+    pub async fn write_new_file(&self, path: &str, data: &[u8]) -> Result<FileStamp> {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(data);
+        // `ln` never replaces a file; where links do not work, `mv` after one more look.
+        let script = format!(
+            r#"p={p}
+d=$(dirname -- "$p")
+[ -d "$d" ] || {{ echo 'There is no such folder.' >&2; exit 2; }}
+[ -d "$p" ] && {{ echo 'That is a folder. Add a file name.' >&2; exit 2; }}
+taken() {{ [ -e "$p" ] || [ -L "$p" ]; }}
+taken && exit 7
+t="$p.sennit-tmp.$$"
+: > "$t" || exit 5
+printf %s '{b64}' | b64d > "$t" || {{ rm -f -- "$t"; exit 5; }}
+if ln -- "$t" "$p" 2>/dev/null; then rm -f -- "$t"
+elif taken; then rm -f -- "$t"; exit 7
+else mv -f -- "$t" "$p" || {{ rm -f -- "$t"; exit 6; }}
+fi
+st "$p""#,
+            p = sqp(path)
+        );
+        let out = self.run(&script).await?;
+        Ok(FileStamp(String::from_utf8_lossy(&out).trim().to_string()))
+    }
+
     /// Creates an empty file; fails with `Exists` if the name is taken.
     pub async fn create_file(&self, path: &str) -> Result<()> {
         self.run(&format!(
@@ -544,6 +570,40 @@ mod tests {
         assert!(l[0].is_dir);
         assert_eq!(l[1].name, "a b.txt");
         assert_eq!(l[2].name, "line\nbreak");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_new_file_never_replaces_one() {
+        let d = tmp("new");
+        let s = Session::local();
+        let at = |n: &str| d.join(n).to_string_lossy().into_owned();
+        let stamp = s.write_new_file(&at("it's new"), b"a\0b").await.unwrap();
+        let (data, read) = s.read_file(&at("it's new"), 100).await.unwrap();
+        assert_eq!((data.as_slice(), &read), (&b"a\0b"[..], &stamp));
+        assert_eq!(
+            s.write_new_file(&at("it's new"), b"other").await,
+            Err(RemoteError::Exists)
+        );
+        std::os::unix::fs::symlink(d.join("nowhere"), d.join("link")).unwrap();
+        assert_eq!(
+            s.write_new_file(&at("link"), b"x").await,
+            Err(RemoteError::Exists)
+        );
+        std::fs::create_dir(d.join("dir")).unwrap();
+        for (to, why) in [
+            ("dir", "That is a folder. Add a file name."),
+            ("no/f", "There is no such folder."),
+        ] {
+            assert_eq!(
+                s.write_new_file(&at(to), b"x").await,
+                Err(RemoteError::Failed(why.into()))
+            );
+        }
+        assert_eq!(std::fs::read(d.join("it's new")).unwrap(), b"a\0b");
+        // No temporary files are left.
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 3);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[cfg(unix)]

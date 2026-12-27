@@ -76,7 +76,12 @@ impl Workbench {
         if self.remote.is_some() || self.tabs.is_empty() {
             return;
         }
-        let paths: Vec<PathBuf> = self.tabs.iter().map(|t| t.path.clone()).collect();
+        let paths: Vec<PathBuf> = self
+            .tabs
+            .iter()
+            .map(|t| t.path.clone())
+            .filter(|p| !crate::untitled::is_untitled(p))
+            .collect();
         cx.spawn_in(window, async move |this, cx| {
             let seen = bridge::run(async move {
                 tokio::task::spawn_blocking(move || {

@@ -107,6 +107,22 @@ pub static COMMANDS: &[Command] = &[
     ),
     cmd!("save", "Save file", "Files", "secondary-s", true, wb::Save),
     cmd!(
+        "save_as",
+        "Save file as",
+        "Files",
+        "secondary-shift-s",
+        true,
+        wb::SaveAs
+    ),
+    cmd!(
+        "new_untitled",
+        "New untitled file",
+        "Files",
+        "secondary-n",
+        true,
+        wb::NewUntitledFile
+    ),
+    cmd!(
         "close_tab",
         "Close tab",
         "Files",

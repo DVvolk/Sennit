@@ -350,7 +350,11 @@ impl Workbench {
             }
             row
         });
-        let active_file = self.tabs.get(self.active).map(|t| t.path.clone());
+        let active_file = self
+            .tabs
+            .get(self.active)
+            .map(|t| t.path.clone())
+            .filter(|p| !crate::untitled::is_untitled(p));
         let paste_target = cx.entity().downgrade();
         let theme_drop = theme.primary;
         let composer = div()

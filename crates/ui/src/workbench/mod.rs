@@ -41,6 +41,7 @@ pub(crate) use lsp_glue::{FindReferences, QuickFix, RenameSymbol, ShowProblems};
 mod appearance;
 mod signature;
 pub(crate) use appearance::ResetAppearance;
+pub(crate) use save_as::{NewUntitledFile, SaveAs};
 pub(crate) use side_pane::SidePane;
 pub(crate) use signature::ParameterHints;
 pub(crate) use snippet_stops::{Offer, Offers};
@@ -73,6 +74,7 @@ mod remote_dialog;
 mod remote_trash;
 mod restore;
 pub(crate) use restore::saved_window_bounds;
+mod save_as;
 mod scm;
 mod scm_ops;
 mod scm_view;
@@ -588,6 +590,7 @@ pub struct Workbench {
     /// Language servers, their problems, and the rename box.
     pub(crate) lsp: lsp_glue::LspState,
     pub(crate) rename_box: Option<lsp_glue::RenameBox>,
+    pub(crate) save_as: Option<save_as::SaveBox>,
     /// Parameter hints at the cursor, while it is inside a call.
     pub(crate) hints: Option<signature::Hints>,
     /// Snippets on offer, and the tab stops of the one just inserted.
@@ -747,13 +750,11 @@ pub struct Workbench {
     pub(crate) terminal: Option<terminal_view::TerminalPane>,
     /// Terminal tabs other than the active one (they keep running).
     pub(crate) term_tabs: Vec<terminal_view::TerminalPane>,
-    /// A tab shown beside the active one (terminal split), by id.
-    pub(crate) term_split: Option<u64>,
-    /// The split tab is shown left of the active one (else right).
-    pub(crate) term_split_left: bool,
-    /// While a terminal tab is dragged over the terminal: the half it would split into
-    /// (`true` = left), and the area's bounds.
-    pub(crate) term_split_hint: Option<bool>,
+    /// The tabs shown side by side.
+    pub(crate) term_split: crate::term_split::Panes,
+    /// While a terminal tab is dragged over the terminal: the pane it would go beside, on
+    /// its left (`true`) or right, and the area's bounds.
+    pub(crate) term_split_hint: Option<(u64, bool)>,
     pub(crate) term_area: Bounds<Pixels>,
     pub(crate) next_term_id: u64,
     pub(crate) term_search: Option<terminal_view::TermSearch>,
@@ -1163,6 +1164,7 @@ impl Workbench {
             side_pane: None,
             lsp: Default::default(),
             rename_box: None,
+            save_as: None,
             hints: None,
             snippets: Default::default(),
             toast_since: Vec::new(),
@@ -1275,8 +1277,7 @@ impl Workbench {
             term_search_input,
             rf_selected: None,
             show_terminal: false,
-            term_split: None,
-            term_split_left: true,
+            term_split: Default::default(),
             term_split_hint: None,
             term_area: Bounds::default(),
             term_layout,
@@ -1539,7 +1540,7 @@ impl Workbench {
             this.toggle_terminal(window, cx);
             // `SENNIT_TERMINAL=split` also opens a second terminal beside it.
             if std::env::var("SENNIT_TERMINAL").as_deref() == Ok("split") {
-                this.toggle_terminal_split(window, cx);
+                this.split_terminal(window, cx);
             }
             if let Ok(cmd) = std::env::var("SENNIT_TERMINAL_RUN") {
                 cx.spawn_in(window, async move |this, cx| {
@@ -1622,6 +1623,7 @@ impl Render for Workbench {
         let root = div().id("workbench").key_context("Workbench");
         let root = editor_cmds::register(root, cx);
         let root = snippet_stops::register(root, cx);
+        let root = save_as::register(root, cx);
         symbols::register(
             appearance::register(signature::register(lsp_glue::register(root, cx), cx), cx),
             cx,
@@ -1780,6 +1782,7 @@ impl Render for Workbench {
         .children(self.view_palette(window, cx))
         .children(self.view_go_to_line(cx))
         .children(self.view_rename_box(cx))
+        .children(self.view_save_as(cx))
         .children(self.view_hints(window, cx))
         .children(self.dev_search_preview(cx))
         .children(self.view_model_picker(window, cx))

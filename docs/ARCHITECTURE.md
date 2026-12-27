@@ -67,6 +67,22 @@ whose 256 bytes all map to distinct characters, so an unedited file is saved bac
 status bar item switches the tab to UTF-8. Closed tabs (user closes only, not files that vanished)
 are remembered with their cursor line for Ctrl+Shift+T, cleared when the folder changes host.
 
+### Untitled files and Save As
+
+An untitled file (`untitled.rs`) is a normal tab whose `path` is a bare name (`Untitled-1`) instead of a full path;
+`is_untitled` tells. What needs a file must ask it: such a tab is never read, watched, auto-saved, put in the
+session or offered to the chat, and is only unsaved while it has text. It belongs to no folder, so it stays
+open when the folder or server changes, and its crash copy names no server.
+Save As (`workbench/save_as.rs`) writes a file that is not there yet with a call that cannot replace one
+(`create_with`, `Session::write_new_file`), so the question "Replace it?" also comes when the file appeared a
+moment ago; Enter does not answer it. Then the same editor becomes that file and keeps its undo history.
+A file that is open with unsaved changes is not replaced.
+
+### Terminals side by side
+
+`Workbench::terminal` has the keyboard, `term_tabs` are the others, and `term_split.rs` holds which of them are on
+screen and in what order. A tab that was not on screen takes the active one's place.
+
 ### Crash recovery
 
 Unsaved edits (`recovery.rs`, `workbench/recover.rs`): every two seconds tabs with new unsaved edits

@@ -6,6 +6,7 @@ use super::files::load_for_tab;
 use super::{SidebarMode, Workbench};
 use crate::bridge;
 use crate::session::{project_setting, SavedTab, SavedWindow, Session, MAX_TABS, SETTING};
+use crate::untitled::{active_among, is_untitled};
 use gpui_kit::component::input::Position;
 use gpui_kit::*;
 use std::path::PathBuf;
@@ -46,9 +47,11 @@ impl Workbench {
     fn capture_session(&self, window: &Window, cx: &App) -> Session {
         // Remote folders reconnect through `last_remote`; their tabs are not reopened.
         let local = self.workspace.as_ref().filter(|_| self.remote.is_none());
+        let kept: Vec<bool> = self.tabs.iter().map(|t| !is_untitled(&t.path)).collect();
         let tabs = if local.is_some() {
             self.tabs
                 .iter()
+                .filter(|t| !is_untitled(&t.path))
                 .take(MAX_TABS)
                 .map(|t| {
                     let pos = t.in_use().read(cx).cursor_position();
@@ -80,7 +83,7 @@ impl Workbench {
         Session {
             workspace: local.map(|p| p.to_string_lossy().into_owned()),
             tabs,
-            active: self.active,
+            active: active_among(&kept, self.active),
             expanded,
             sidebar: sidebar_name(if self.agent_view.active {
                 self.editor_sidebar

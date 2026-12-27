@@ -3,10 +3,11 @@
 
 use super::files::file_name;
 use super::{
-    chat_tabs, CloseFolder, CloseTab, NewFile, NewWindow, OpenFile, OpenFolder,
-    OpenFolderInNewWindow, Queued, Save, Screen, ShowSettings, Workbench,
+    chat_tabs, CloseFolder, CloseTab, NewFile, NewUntitledFile, NewWindow, OpenFile, OpenFolder,
+    OpenFolderInNewWindow, Queued, Save, SaveAs, Screen, ShowSettings, Workbench,
 };
 use crate::session::{self, Session};
+use crate::untitled::is_untitled;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
@@ -138,7 +139,7 @@ impl Workbench {
             let t = &self.tabs[i];
             if !tab_stays(&t.path, t.dirty, to.as_deref()) {
                 self.forget_tab(i, cx);
-            } else if !to.as_ref().is_some_and(|d| t.path.starts_with(d)) {
+            } else if !is_untitled(&t.path) && !to.as_ref().is_some_and(|d| t.path.starts_with(d)) {
                 unsaved += 1;
             }
         }
@@ -339,6 +340,7 @@ impl Workbench {
             .label("File")
             .dropdown_menu(move |menu, _w, _cx| {
                 let menu = menu
+                    .menu("New untitled file", Box::new(NewUntitledFile))
                     .menu_with_disabled("New file", Box::new(NewFile), !has_folder)
                     .menu("New window", Box::new(NewWindow))
                     .separator()
@@ -346,6 +348,7 @@ impl Workbench {
                 open_items(menu)
                     .separator()
                     .menu_with_disabled("Save", Box::new(Save), !has_tab)
+                    .menu_with_disabled("Save as…", Box::new(SaveAs), !has_tab)
                     .separator()
                     .menu_with_disabled("Close tab", Box::new(CloseTab), !has_tab)
                     .menu_with_disabled("Close folder", Box::new(CloseFolder), !has_folder)

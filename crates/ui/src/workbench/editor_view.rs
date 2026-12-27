@@ -175,6 +175,11 @@ impl Workbench {
                 .flex_1()
                 .min_w(px(40.))
                 .h_full()
+                .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                    if ev.click_count() == 2 {
+                        this.new_untitled(window, cx)
+                    }
+                }))
                 .drag_over::<super::tab_drag::DraggedTab>(move |s, _, _, _| s.bg(tint))
                 .on_drop(
                     cx.listener(|this, d: &super::tab_drag::DraggedTab, _w, cx| {

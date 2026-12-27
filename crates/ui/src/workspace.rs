@@ -251,6 +251,23 @@ pub async fn save_bytes(path: &Path, text: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Writes a file that is not there yet; fails with `AlreadyExists` rather than overwrite.
+pub async fn create_with(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let mut open = tokio::fs::OpenOptions::new();
+    let mut f = open.write(true).create_new(true).open(path).await?;
+    let res = async {
+        f.write_all(bytes).await?;
+        f.flush().await
+    }
+    .await;
+    if res.is_err() {
+        drop(f);
+        let _ = tokio::fs::remove_file(path).await;
+    }
+    res
+}
+
 /// Most entries a single copy may touch (a guard against copying a huge tree by accident).
 const COPY_MAX_ENTRIES: usize = 20_000;
 
@@ -753,6 +770,19 @@ mod tests {
         assert!(search_files(&d, &plain("needle"), 100, &|| true)
             .0
             .is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn a_new_file_never_replaces_one() {
+        let d = tempdir("create");
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("a");
+        create_with(&f, b"one").await.unwrap();
+        let again = create_with(&f, b"two").await.unwrap_err();
+        assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&f).unwrap(), b"one");
+        assert!(create_with(&d.join("no/b"), b"x").await.is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 

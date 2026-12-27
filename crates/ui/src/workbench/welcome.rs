@@ -1,8 +1,8 @@
 //! What the editor area shows when no file is open: quick actions, recent folders and the
 //! main shortcuts.
 use super::{
-    CloneRepository, FindInFiles, NewChatAction, OpenFolder, QuickOpen, TogglePalette,
-    ToggleTerminal, Workbench,
+    CloneRepository, FindInFiles, NewChatAction, NewUntitledFile, OpenFolder, QuickOpen,
+    TogglePalette, ToggleTerminal, Workbench,
 };
 use crate::widgets::icon_button;
 use gpui_kit::assets::IconName;
@@ -52,6 +52,10 @@ impl Workbench {
             .child(
                 action("w-open", IconName::FolderOpen, "Open folder…")
                     .on_click(|_, w, cx| w.dispatch_action(Box::new(OpenFolder), cx)),
+            )
+            .child(
+                action("w-new", IconName::FilePlus, "New untitled file")
+                    .on_click(|_, w, cx| w.dispatch_action(Box::new(NewUntitledFile), cx)),
             )
             .child(
                 action("w-clone", IconName::CloudDownload, "Clone repository…")

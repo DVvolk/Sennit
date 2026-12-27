@@ -66,6 +66,8 @@ impl Workbench {
             item("New window", &["instance", "project"], NewWindow),
             item("Close folder", &["workspace", "project"], CloseFolder),
             item("Save file", &["write"], Save),
+            item("Save file as…", &["write", "copy", "rename"], SaveAs),
+            item("New untitled file", &["create", "scratch"], NewUntitledFile),
             item("Close tab", &["editor"], CloseTab),
             item(
                 "Reopen closed tab",

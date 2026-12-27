@@ -1,6 +1,7 @@
 //! The terminal pane: drawing the screen, keyboard, mouse, scrolling, copy and paste.
 use super::Workbench;
 use crate::colors::TermColors;
+use crate::term_split::drop_spot;
 use crate::terminal_keys::{keystroke_bytes, mouse_bytes, MouseEvent};
 use gpui_kit::component::button::*;
 use gpui_kit::component::input::Input;
@@ -362,8 +363,9 @@ impl Workbench {
 
     /// Opens a new tab with a shell; the current tab stays alive in the background.
     pub(crate) fn new_terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.park_active_terminal();
+        let from = self.park_active_terminal();
         self.start_terminal(window, cx);
+        self.terminal_activated(from);
         self.show_terminal = self.terminal.is_some();
         self.focus_active_terminal(window, cx);
         cx.notify();
@@ -389,8 +391,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.park_active_terminal();
+        let from = self.park_active_terminal();
         self.start_terminal_with(Some(command), Some(host), env, window, cx);
+        self.terminal_activated(from);
         self.show_terminal = self.terminal.is_some();
         self.focus_active_terminal(window, cx);
         cx.notify();
@@ -416,9 +419,18 @@ impl Workbench {
     }
 
     /// Moves the active session into the background list (it keeps running).
-    fn park_active_terminal(&mut self) {
-        if let Some(p) = self.terminal.take() {
-            self.term_tabs.push(p);
+    fn park_active_terminal(&mut self) -> Option<u64> {
+        let p = self.terminal.take()?;
+        let id = p.id;
+        self.term_tabs.push(p);
+        Some(id)
+    }
+
+    /// The active tab is another one than `from` now: it is shown in that one's place unless
+    /// it was on screen already.
+    fn terminal_activated(&mut self, from: Option<u64>) {
+        if let (Some(from), Some(p)) = (from, &self.terminal) {
+            self.term_split.activated(from, p.id);
         }
     }
 
@@ -446,13 +458,9 @@ impl Workbench {
             return;
         };
         let next = self.term_tabs.remove(pos);
-        if self.term_split == Some(id) {
-            // Clicking the other half of a split: the two swap roles, the halves stay put.
-            self.term_split = self.terminal.as_ref().map(|p| p.id);
-            self.term_split_left = !self.term_split_left;
-        }
-        self.park_active_terminal();
+        let from = self.park_active_terminal();
         self.terminal = Some(next);
+        self.terminal_activated(from);
         self.term_search = None;
         self.focus_active_terminal(window, cx);
         cx.notify();
@@ -471,11 +479,9 @@ impl Workbench {
 
     /// Closes a tab (its program is stopped). Closing the last one hides the pane.
     pub(crate) fn close_terminal(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let neighbour = self.term_split.closed(id);
         if self.terminal.as_ref().is_some_and(|p| p.id == id) {
-            let partner = self
-                .term_split
-                .take()
-                .and_then(|s| self.term_tabs.iter().position(|p| p.id == s));
+            let partner = neighbour.and_then(|s| self.term_tabs.iter().position(|p| p.id == s));
             self.terminal = match partner {
                 Some(pos) => Some(self.term_tabs.remove(pos)),
                 None => self.term_tabs.pop(),
@@ -493,13 +499,19 @@ impl Workbench {
 
     /// Stops every terminal session connected to `host` (e.g. when it is disconnected).
     pub(crate) fn close_terminals_for_host(&mut self, host: &str) {
+        let there = |p: &&TerminalPane| p.host.as_deref() == Some(host);
+        let mut neighbour = None;
+        for p in self.term_tabs.iter().chain(&self.terminal).filter(there) {
+            neighbour = self.term_split.closed(p.id);
+        }
         self.term_tabs.retain(|p| p.host.as_deref() != Some(host));
-        if self
-            .terminal
-            .as_ref()
-            .is_some_and(|p| p.host.as_deref() == Some(host))
-        {
-            self.terminal = self.term_tabs.pop();
+        if self.terminal.as_ref().is_some_and(|p| there(&p)) {
+            // `neighbour` is the active one's, which was closed last.
+            let at = neighbour.and_then(|id| self.term_tabs.iter().position(|p| p.id == id));
+            self.terminal = match at {
+                Some(i) => Some(self.term_tabs.remove(i)),
+                None => self.term_tabs.pop(),
+            };
             self.term_search = None;
         }
         if self.terminal.is_none() {
@@ -597,27 +609,24 @@ impl Workbench {
             .find(|p| p.id == id)
     }
 
-    /// The tab shown beside the active one, if the split is on and that tab still exists.
-    fn split_pane(&self) -> Option<&TerminalPane> {
-        let id = self.term_split?;
-        self.term_tabs.iter().find(|p| p.id == id)
+    /// The tabs on screen from left to right, the active one among them.
+    fn shown_terminals(&self) -> Vec<u64> {
+        let active = self.terminal.as_ref().map(|p| p.id);
+        active.map_or_else(Vec::new, |id| self.term_split.shown(id))
     }
 
-    /// Shows a second terminal beside the active one (a new shell), or ends the split.
-    pub(crate) fn toggle_terminal_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.split_pane().is_some() {
-            self.term_split = None;
-            cx.notify();
-            return;
-        }
+    /// Shows a new shell to the right of the active terminal.
+    pub(crate) fn split_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(old) = self.terminal.as_ref().map(|p| p.id) else {
             return;
         };
+        if !self.term_split.has_room(None) {
+            return;
+        }
         self.park_active_terminal();
         self.start_terminal(window, cx);
-        if self.terminal.is_some() {
-            self.term_split = Some(old);
-            self.term_split_left = true;
+        if let Some(new) = self.terminal.as_ref().map(|p| p.id) {
+            self.term_split.put(new, old, false);
         } else if let Some(pos) = self.term_tabs.iter().position(|p| p.id == old) {
             // The new shell did not start: put the old one back.
             self.terminal = Some(self.term_tabs.remove(pos));
@@ -626,30 +635,26 @@ impl Workbench {
         cx.notify();
     }
 
-    /// Shows tab `id` in the `left` (or right) half. Another tab goes beside the active
-    /// terminal. The active tab itself goes to that half, and when no split is on yet, its
-    /// nearest neighbour in the tab bar fills the other half.
-    pub(crate) fn split_terminal_with(&mut self, id: u64, left: bool, cx: &mut Context<Self>) {
+    /// Shows tab `id` on the `left` (or right) of the pane `beside`. The only one on screen
+    /// goes to that side itself, and its nearest neighbour in the tab bar fills the other.
+    pub(crate) fn split_terminal_with(
+        &mut self,
+        id: u64,
+        beside: u64,
+        left: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.dragging_term = None;
         self.term_split_hint = None;
-        let active = self.terminal.as_ref().map(|p| p.id);
-        if active == Some(id) {
-            if self.split_pane().is_none() {
-                let order = self.terminal_order();
-                let partner = order.iter().position(|x| *x == id).and_then(|i| {
-                    let before = i.checked_sub(1).and_then(|j| order.get(j));
-                    before.or_else(|| order.get(i + 1)).copied()
-                });
-                let Some(partner) = partner else {
-                    cx.notify();
-                    return;
-                };
-                self.term_split = Some(partner);
+        let order = self.terminal_order();
+        if id != beside {
+            self.term_split.put(id, beside, left);
+        } else if let Some(i) = order.iter().position(|x| *x == id) {
+            let before = i.checked_sub(1).and_then(|j| order.get(j));
+            let partner = before.or_else(|| order.get(i + 1));
+            if let Some(partner) = partner.filter(|_| !self.term_split.is_split()) {
+                self.term_split.put(*partner, id, !left);
             }
-            self.term_split_left = !left;
-        } else if self.term_tabs.iter().any(|p| p.id == id) {
-            self.term_split = Some(id);
-            self.term_split_left = left;
         }
         cx.notify();
     }
@@ -783,8 +788,10 @@ impl Workbench {
         // A tab drag that ended over the terminal area without its drop being delivered
         // (a child that blocks the mouse can swallow it) still splits.
         if !cx.has_active_drag() {
-            if let (Some(id), Some(left)) = (self.dragging_term, self.term_split_hint.take()) {
-                self.split_terminal_with(id, left, cx);
+            if let (Some(id), Some((beside, left))) =
+                (self.dragging_term, self.term_split_hint.take())
+            {
+                self.split_terminal_with(id, beside, left, cx);
             }
         }
         self.settle_tab_drags(cx);
@@ -811,8 +818,8 @@ impl Workbench {
             family: theme.mono_font_family.clone(),
             cursor_style,
         };
-        let split_id = self.split_pane().map(|p| p.id);
-        if let Some(id) = split_id {
+        let shown = self.shown_terminals();
+        for &id in &shown {
             if let Some(p) = self.pane_mut(id) {
                 p.cell = (cell_w, cell_h);
             }
@@ -820,7 +827,6 @@ impl Workbench {
         let Some(p) = self.terminal.as_mut() else {
             return div().into_any_element();
         };
-        p.cell = (cell_w, cell_h);
         let active_id = p.id;
         let focused = p.focus.is_focused(window);
         let focus = p.focus.clone();
@@ -993,57 +999,49 @@ impl Workbench {
             .child(bounds_probe(me.clone(), active_id))
             .children(layers);
 
-        // The other half of a split: drawn the same way; a click makes it the active one.
-        let split_body = split_id.and_then(|id| {
-            let p = self.term_tabs.iter().find(|p| p.id == id)?;
-            let layers = pane_layers(p, &look, false, &theme);
-            Some(
-                div()
-                    .id("terminal-split")
-                    .relative()
-                    .size_full()
-                    .overflow_hidden()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            this.switch_terminal(id, window, cx)
-                        }),
-                    )
-                    .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _w, cx| {
-                        if let Some(p) = this.pane_mut(id) {
-                            let ch = px(p.cell.1);
-                            let lines = (ev.delta.pixel_delta(ch).y / ch).round() as isize;
-                            if lines != 0 && !p.term.modes().alternate_screen {
-                                p.term.scroll_by(lines);
-                                cx.notify();
-                            }
-                        }
-                    }))
-                    .child(bounds_probe(me.clone(), id))
-                    .children(layers),
-            )
-        });
+        let (split, can_split) = (shown.len() > 1, self.term_split.has_room(None));
+        // The other panes of a split: drawn the same way; a click makes one the active one.
         let term_colors = TermColors::current(cx);
-        let active_left = split_id.is_none() || !self.term_split_left;
-        let area: AnyElement = match split_body {
-            None => body.into_any_element(),
-            Some(other) => {
-                let half = |d: AnyElement| div().flex_1().min_w_0().h_full().child(d);
-                let line = div().w(px(1.)).h_full().mx_1().bg(theme.border);
-                let (a, b) = if active_left {
-                    (body.into_any_element(), other.into_any_element())
-                } else {
-                    (other.into_any_element(), body.into_any_element())
-                };
-                div()
-                    .size_full()
-                    .flex()
-                    .child(half(a))
-                    .child(line)
-                    .child(half(b))
-                    .into_any_element()
+        let mut body = Some(body.into_any_element());
+        let mut area = div().size_full().flex();
+        for (i, &id) in shown.iter().enumerate() {
+            if i > 0 {
+                area = area.child(div().w(px(1.)).h_full().mx_1().bg(theme.border));
             }
-        };
+            let pane = if id == active_id {
+                body.take()
+            } else {
+                let p = self.term_tabs.iter().find(|p| p.id == id);
+                p.map(|p| {
+                    let layers = pane_layers(p, &look, false, &theme);
+                    div()
+                        .id(("terminal-split", id as usize))
+                        .relative()
+                        .size_full()
+                        .overflow_hidden()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.switch_terminal(id, window, cx)
+                            }),
+                        )
+                        .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _w, cx| {
+                            if let Some(p) = this.pane_mut(id) {
+                                let ch = px(p.cell.1);
+                                let lines = (ev.delta.pixel_delta(ch).y / ch).round() as isize;
+                                if lines != 0 && !p.term.modes().alternate_screen {
+                                    p.term.scroll_by(lines);
+                                    cx.notify();
+                                }
+                            }
+                        }))
+                        .child(bounds_probe(me.clone(), id))
+                        .children(layers)
+                        .into_any_element()
+                })
+            };
+            area = area.child(div().flex_1().min_w_0().h_full().children(pane));
+        }
 
         self.panel_edge(
             div().size_full().flex().flex_col(),
@@ -1065,7 +1063,7 @@ impl Workbench {
                 .overflow_hidden();
             for (id, title, active) in self.terminal_tab_list() {
                 let ids = (id as usize) * 10;
-                let shown = active || Some(id) == split_id;
+                let shown = shown.contains(&id);
                 let lifted = self.dragging_term == Some(id);
                 let me = cx.entity().downgrade();
                 strip = strip.child(
@@ -1168,6 +1166,20 @@ impl Workbench {
                             )),
                     ),
                 )
+                // First, so that the others stay under the pointer.
+                .when(split, |d| {
+                    d.child(
+                        crate::widgets::icon_button(
+                            "term-unsplit",
+                            gpui_kit::assets::IconName::Square,
+                            "End the split: the others stay as tabs",
+                        )
+                        .on_click(cx.listener(|this, _, _w, cx| {
+                            this.term_split.end();
+                            cx.notify();
+                        })),
+                    )
+                })
                 .child(
                     crate::widgets::icon_button(
                         "term-new",
@@ -1180,16 +1192,14 @@ impl Workbench {
                     crate::widgets::icon_button(
                         "term-split",
                         gpui_kit::assets::IconName::PanelRight,
-                        if split_id.is_some() {
-                            "Close the split"
+                        if can_split {
+                            "Split: another terminal side by side"
                         } else {
-                            "Split: a second terminal side by side"
+                            "No room for another terminal side by side"
                         },
                     )
-                    .selected(split_id.is_some())
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.toggle_terminal_split(window, cx)),
-                    ),
+                    .disabled(!can_split)
+                    .on_click(cx.listener(|this, _, window, cx| this.split_terminal(window, cx))),
                 )
                 .child(
                     crate::widgets::icon_button(
@@ -1279,14 +1289,24 @@ impl Workbench {
                     .on_drag_move(cx.listener(
                         |this, e: &DragMoveEvent<super::tab_drag::DraggedTermTab>, _w, cx| {
                             let p = e.event.position;
-                            // A single terminal has nothing to split with.
-                            let alone = this.term_tabs.is_empty();
-                            let hint = (!alone && e.bounds.contains(&p)).then(|| {
-                                split_on_left(
+                            let dragged = e.drag(cx).id;
+                            let shown = this.shown_terminals();
+                            let over = e.bounds.contains(&p).then(|| {
+                                let (i, left) = drop_spot(
                                     f32::from(p.x),
                                     f32::from(e.bounds.origin.x),
                                     f32::from(e.bounds.size.width),
-                                )
+                                    shown.len(),
+                                );
+                                Some((*shown.get(i)?, left))
+                            });
+                            let hint = over.flatten().filter(|(beside, _)| {
+                                if *beside == dragged {
+                                    // The only one on screen makes room for a neighbour.
+                                    shown.len() == 1 && !this.term_tabs.is_empty()
+                                } else {
+                                    this.term_split.has_room(Some(dragged))
+                                }
                             });
                             this.term_area = e.bounds;
                             if hint != this.term_split_hint {
@@ -1297,8 +1317,8 @@ impl Workbench {
                     ))
                     .on_drop(
                         cx.listener(|this, d: &super::tab_drag::DraggedTermTab, _w, cx| {
-                            if let Some(left) = this.term_split_hint {
-                                this.split_terminal_with(d.id, left, cx);
+                            if let Some((beside, left)) = this.term_split_hint {
+                                this.split_terminal_with(d.id, beside, left, cx);
                             }
                         }),
                     )
@@ -1309,26 +1329,23 @@ impl Workbench {
     }
 }
 
-/// Whether a pointer at `x` is over the left half of an area starting at `left`, `width` wide.
-fn split_on_left(x: f32, left: f32, width: f32) -> bool {
-    x < left + width / 2.
-}
-
 impl Workbench {
-    /// The rounded outline over the half a dragged terminal tab would split into.
+    /// The rounded outline over the half of a pane that a dragged terminal tab would take.
     fn view_split_hint(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !cx.has_active_drag() || self.dragging_term.is_none() {
             self.term_split_hint = None;
             return None;
         }
-        let left = self.term_split_hint?;
+        let (beside, left) = self.term_split_hint?;
+        let shown = self.shown_terminals();
+        let at = shown.iter().position(|id| *id == beside)? as f32;
         let theme = cx.theme().clone();
         let hi = theme.primary;
-        let w = f32::from(self.term_area.size.width);
+        let w = f32::from(self.term_area.size.width) / shown.len() as f32;
         let h = f32::from(self.term_area.size.height);
         const INSET: f32 = 4.;
         let half = (w / 2. - INSET * 1.5).max(0.);
-        let x0 = if left { INSET } else { w / 2. + INSET / 2. };
+        let x0 = w * at + if left { INSET } else { w / 2. + INSET / 2. };
         Some(
             div()
                 .absolute()
@@ -1352,7 +1369,7 @@ impl Workbench {
                         .child(if left { "Split left" } else { "Split right" }),
                 )
                 .with_animation(
-                    SharedString::from(if left { "term-split-l" } else { "term-split-r" }),
+                    SharedString::from(format!("term-split-{beside}-{left}")),
                     Animation::new(std::time::Duration::from_millis(200))
                         .with_easing(ease_out_quint()),
                     move |d, t| {
@@ -1369,7 +1386,7 @@ impl Workbench {
     }
 }
 
-/// How terminal text is drawn (the same for both halves of a split).
+/// How terminal text is drawn (the same for every pane of a split).
 struct Look {
     cell_w: f32,
     cell_h: f32,
@@ -1509,12 +1526,6 @@ mod tests {
         // `İ` lowercases to two characters; the match after it must keep its real column.
         let m = find_matches(&["İx error".to_string()], "ERROR");
         assert_eq!((m[0].col, m[0].len), (3, 5));
-    }
-
-    #[core::prelude::v1::test]
-    fn split_side_is_the_half_under_the_pointer() {
-        assert!(super::split_on_left(110., 100., 400.));
-        assert!(!super::split_on_left(300., 100., 400.));
     }
 
     #[core::prelude::v1::test]

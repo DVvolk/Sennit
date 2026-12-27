@@ -4,6 +4,7 @@ use super::{EditorConfig, Screen, SidebarMode, Tab, Workbench};
 use crate::bridge;
 use crate::encoding::Encoding;
 use crate::indent::FileStyle;
+use crate::untitled::is_untitled;
 use crate::workspace::{self, Entry};
 use gpui_kit::component::input::{EditorState, InputEvent, Position, TabSize};
 use gpui_kit::*;
@@ -164,9 +165,7 @@ impl Workbench {
         let from = self.project();
         self.leave_project(window, cx);
         if self.remote.is_some() {
-            self.tabs.clear();
-            self.closed_tabs.clear();
-            self.active = 0;
+            self.drop_tabs();
             self.remote = None;
             self.mount = None;
             self.remote_lost = false;
@@ -197,13 +196,28 @@ impl Workbench {
 
     /// Whether tabs may be dropped for a workspace switch (refuses with unsaved edits).
     fn leave_workspace_ok(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.tabs.iter().any(|t| t.dirty) {
+        // An untitled file belongs to no folder and stays open (`drop_tabs`).
+        let holds = |t: &Tab| {
+            if is_untitled(&t.path) {
+                t.saving
+            } else {
+                t.dirty
+            }
+        };
+        if self.tabs.iter().any(holds) {
             self.editor_notice =
                 "Save or close the files with unsaved changes before switching folders.".into();
             cx.notify();
             return false;
         }
         true
+    }
+
+    /// Closes the tabs of the computer that is left, all but unsaved untitled files.
+    fn drop_tabs(&mut self) {
+        self.tabs.retain(|t| t.dirty && is_untitled(&t.path));
+        self.closed_tabs.clear();
+        self.active = 0;
     }
 
     /// Shows the Reconnect banner when an error says the connection is gone.
@@ -231,9 +245,7 @@ impl Workbench {
         let from = self.project();
         self.leave_project(window, cx);
         if !same_host {
-            self.tabs.clear();
-            self.closed_tabs.clear();
-            self.active = 0;
+            self.drop_tabs();
             self.pending_close = None;
         }
         if self
@@ -278,9 +290,7 @@ impl Workbench {
         self.mount = None; // unmount before the connection goes away
         self.remote_lost = false;
         let _ = self.db.set_setting("last_remote", "");
-        self.tabs.clear();
-        self.closed_tabs.clear();
-        self.active = 0;
+        self.drop_tabs();
         self.pending_close = None;
         self.overwrite_ok = None;
         self.tree_selected = None;
@@ -798,7 +808,7 @@ impl Workbench {
             cx.subscribe_in(
                 &editor,
                 window,
-                move |this, _, ev: &InputEvent, window, cx| {
+                move |this, editor, ev: &InputEvent, window, cx| {
                     if matches!(ev, InputEvent::Focus) {
                         this.half_focused(id, cx);
                     }
@@ -811,13 +821,18 @@ impl Workbench {
                             cx.notify();
                         }
                         let mut pending: Option<(PathBuf, u64)> = None;
+                        let empty = editor.read(cx).text().len() == 0;
                         if let Some(t) = this.tabs.iter_mut().find(|t| t.editor.entity_id() == id) {
                             t.edit_gen += 1;
-                            pending = Some((t.path.clone(), t.edit_gen));
+                            // An untitled file has nowhere to be saved to on its own, and
+                            // nothing to lose while it is empty.
+                            let untitled = is_untitled(&t.path);
+                            pending = (!untitled).then(|| (t.path.clone(), t.edit_gen));
+                            let dirty = !(untitled && empty);
                             // Editing a preview keeps it.
                             t.preview = false;
-                            if !t.dirty {
-                                t.dirty = true;
+                            if t.dirty != dirty {
+                                t.dirty = dirty;
                                 cx.notify();
                             }
                         }
@@ -982,7 +997,9 @@ impl Workbench {
 
     /// Notes a tab the user closes, for Ctrl+Shift+T.
     fn remember_closed(&mut self, i: usize, cx: &App) {
-        let Some(t) = self.tabs.get(i) else { return };
+        let Some(t) = self.tabs.get(i).filter(|t| !is_untitled(&t.path)) else {
+            return;
+        };
         let line = t.in_use().read(cx).cursor_position().line as usize;
         let path = t.path.clone();
         self.closed_tabs.retain(|(p, _)| p != &path);
@@ -1088,7 +1105,11 @@ impl Workbench {
     /// Saves the tab with the keyboard focus (either side of a split), else the active one.
     pub(crate) fn save_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let i = self.focused_tab(window, cx).unwrap_or(self.active);
-        if self.settings.bool("format_on_save") && self.tabs.get(i).is_some_and(|t| !t.saving) {
+        if self.tabs.get(i).is_some_and(|t| is_untitled(&t.path)) {
+            self.open_save_as(i, window, cx);
+        } else if self.settings.bool("format_on_save")
+            && self.tabs.get(i).is_some_and(|t| !t.saving)
+        {
             self.format_tab(i, true, window, cx);
         } else {
             self.save_tab(i, false, window, cx);
@@ -1209,7 +1230,12 @@ impl Workbench {
         }
     }
 
-    fn reconfigure_tab(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn reconfigure_tab(
+        &mut self,
+        i: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let cfg = self.editor_config(self.tabs[i].lines, &self.tabs[i].style);
         if cfg != self.tabs[i].applied {
             let editors: Vec<_> = self.tabs[i].editors().cloned().collect();
@@ -1258,6 +1284,44 @@ impl Workbench {
         .detach();
     }
 
+    /// What an explicit save writes: `text` with the whitespace cleaned up as the settings
+    /// and `.editorconfig` ask for.
+    pub(super) fn tidied(&self, text: &str, style: &FileStyle) -> String {
+        let style = self.style_in_use(style);
+        let trim = style
+            .trim
+            .unwrap_or(self.settings.bool("trim_trailing_whitespace"));
+        match style.final_newline {
+            // `.editorconfig` only asks for a newline at the end, not for a single one.
+            Some(add) => {
+                let mut text = workspace::prepare_for_save(text, trim, false);
+                if add && !text.is_empty() && !text.ends_with('\n') {
+                    text.push_str(if text.contains("\r\n") { "\r\n" } else { "\n" });
+                }
+                text
+            }
+            None => workspace::prepare_for_save(text, trim, self.settings.bool("final_newline")),
+        }
+    }
+
+    /// Shows the text that was saved, keeping the cursor where it was.
+    pub(super) fn show_saved(
+        &mut self,
+        i: usize,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tabs[i].mirror.is_some() {
+            return self.set_tab_text(i, text, window, cx);
+        }
+        self.tabs[i].editor.update(cx, |e, cx| {
+            let pos = e.cursor_position();
+            e.set_value(text, window, cx);
+            e.set_cursor_position(pos, window, cx);
+        });
+    }
+
     /// Saves one tab. `auto` marks an automatic save: it writes the text as typed (no
     /// whitespace cleanup under your cursor) and never overwrites a file that changed on the
     /// server; only an explicit save can do that.
@@ -1271,6 +1335,12 @@ impl Workbench {
         let Some(tab) = self.tabs.get(index).filter(|t| t.image.is_none()) else {
             return;
         };
+        if is_untitled(&tab.path) {
+            if !auto {
+                self.open_save_as(index, window, cx);
+            }
+            return;
+        }
         if tab.saving {
             // An explicit save must not be lost behind an automatic one (it may trim
             // whitespace, or overwrite after a conflict): run it when that one is done.
@@ -1281,29 +1351,11 @@ impl Workbench {
         }
         let (path, editor, saved_gen) = (tab.path.clone(), tab.editor.clone(), tab.edit_gen);
         let encoding = tab.encoding;
-        let style = self.style_in_use(&tab.style);
         let original = editor.read(cx).value().to_string();
         let text = if auto {
             original.clone()
         } else {
-            let trim = style
-                .trim
-                .unwrap_or(self.settings.bool("trim_trailing_whitespace"));
-            match style.final_newline {
-                // `.editorconfig` only asks for a newline at the end, not for a single one.
-                Some(add) => {
-                    let mut text = workspace::prepare_for_save(&original, trim, false);
-                    if add && !text.is_empty() && !text.ends_with('\n') {
-                        text.push_str(if text.contains("\r\n") { "\r\n" } else { "\n" });
-                    }
-                    text
-                }
-                None => workspace::prepare_for_save(
-                    &original,
-                    trim,
-                    self.settings.bool("final_newline"),
-                ),
-            }
+            self.tidied(&original, &tab.style)
         };
         let bytes = match crate::encoding::encode(&text, encoding) {
             Ok(b) => b,
@@ -1320,17 +1372,7 @@ impl Workbench {
         };
         self.tabs[index].saving = true;
         if text != original {
-            // Show what is saved, keeping the cursor where it was.
-            let shown = text.clone();
-            if self.tabs[index].mirror.is_some() {
-                self.set_tab_text(index, shown, window, cx);
-            } else {
-                editor.update(cx, |e, cx| {
-                    let pos = e.cursor_position();
-                    e.set_value(shown, window, cx);
-                    e.set_cursor_position(pos, window, cx);
-                });
-            }
+            self.show_saved(index, text.clone(), window, cx);
         }
         let remote = self.remote.clone();
         // After a conflict the user saves again to overwrite: drop the stamp check.

@@ -8,9 +8,11 @@ use crate::encoding::Encoding;
 use crate::indent::FileStyle;
 use crate::launch::{self, Launch};
 use crate::recovery::{key, Backup, Store};
+use crate::untitled;
 use gpui_kit::component::input::Position;
 use gpui_kit::*;
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -175,7 +177,7 @@ impl Workbench {
     ) {
         let active = self.tabs.get(self.active).map(|t| t.path.clone());
         let (mut back, mut moved_on) = (Vec::new(), Vec::new());
-        for (b, disk) in copies.into_iter().zip(read) {
+        for (mut b, disk) in copies.into_iter().zip(read) {
             let style = match disk.file {
                 // The edits were saved after all: nothing to bring back.
                 Some(Opened::Text(text, enc, _)) if text == b.text && enc == b.encoding => {
@@ -185,8 +187,12 @@ impl Workbench {
                 Some(Opened::Text(_, _, style)) => style,
                 _ => FileStyle::default(),
             };
-            let name = file_name(&b.path);
             self.recovery.kept.entry(b.key()).or_insert(None);
+            // An untitled file started since then has the name: it is not the same one.
+            if untitled::is_untitled(&b.path) && self.tabs.iter().any(|t| t.path == b.path) {
+                b.path = untitled::free_name(|n| self.tabs.iter().any(|t| t.path == n));
+            }
+            let name = file_name(&b.path);
             match self.tabs.iter().position(|t| t.path == b.path) {
                 // Edited again already.
                 Some(i) if self.tabs[i].dirty => continue,
@@ -240,16 +246,22 @@ impl Workbench {
         }
     }
 
+    /// The server the file of a tab is on. An untitled file is nowhere yet.
+    fn host_of(&self, path: &Path) -> Option<String> {
+        let r = self.remote.as_ref()?;
+        (!untitled::is_untitled(path)).then(|| r.label())
+    }
+
     /// Brings the copies on disk in step with the tabs: writes edits made since the last
     /// time, deletes copies of tabs that were saved or closed. Runs every two seconds.
     pub(crate) fn keep_unsaved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(store) = self.recovery.store.clone().filter(|_| !self.recovery.busy) else {
             return;
         };
-        let host = self.remote.as_ref().map(|r| r.label());
         let mut wanted = HashSet::new();
         let (mut changed, mut marks) = (Vec::new(), HashMap::new());
         for t in self.tabs.iter().filter(|t| t.dirty && t.image.is_none()) {
+            let host = self.host_of(&t.path);
             let k = key(host.as_deref(), &t.path);
             wanted.insert(k.clone());
             let mark = (t.editor.entity_id(), t.edit_gen, t.encoding);
@@ -260,7 +272,6 @@ impl Workbench {
             let pos = e.cursor_position();
             changed.push(Backup {
                 path: t.path.clone(),
-                host: host.clone(),
                 text: e.value().to_string(),
                 encoding: t.encoding,
                 line: pos.line,
@@ -269,6 +280,7 @@ impl Workbench {
                     Some(_) => t.stamp.as_ref().map(|s| s.0.clone()),
                     None => t.disk.map(|(m, len)| disk_stamp(m, len)),
                 },
+                host,
             });
             marks.insert(k, mark);
         }
@@ -315,14 +327,13 @@ impl Workbench {
         let Some(store) = &self.recovery.store else {
             return;
         };
-        let host = self.remote.as_ref().map(|r| r.label());
         // Every tab, as a copy may be on its way to the disk right now.
-        let gone = self
+        let mut gone: HashSet<String> = self
             .tabs
             .iter()
-            .map(|t| key(host.as_deref(), &t.path))
-            .chain(self.recovery.kept.drain().map(|(k, _)| k))
+            .map(|t| key(self.host_of(&t.path).as_deref(), &t.path))
             .collect();
+        gone.extend(self.recovery.kept.drain().map(|(k, _)| k));
         if let Ok(mut s) = store.lock() {
             s.close(&gone);
         }
@@ -337,6 +348,7 @@ impl Workbench {
 }
 
 /// What a file holds now (`None` = missing or unreadable).
+#[derive(Default)]
 struct OnDisk {
     file: Option<Opened>,
     /// Local files only.
@@ -349,6 +361,10 @@ async fn read_all(session: Option<Arc<remote::Session>>, copies: &[Backup]) -> V
     let read = bridge::run(async move {
         let mut out = Vec::with_capacity(paths.len());
         for p in paths {
+            if untitled::is_untitled(&p) {
+                out.push(OnDisk::default());
+                continue;
+            }
             let stamp = match (&session, tokio::fs::metadata(&p).await) {
                 (None, Ok(m)) => m.modified().ok().map(|t| disk_stamp(t, m.len())),
                 _ => None,
@@ -360,14 +376,7 @@ async fn read_all(session: Option<Arc<remote::Session>>, copies: &[Backup]) -> V
     })
     .await;
     // Even if reading failed as a whole, every copy still comes back.
-    read.unwrap_or_else(|_| {
-        (0..n)
-            .map(|_| OnDisk {
-                file: None,
-                stamp: None,
-            })
-            .collect()
-    })
+    read.unwrap_or_else(|_| (0..n).map(|_| OnDisk::default()).collect())
 }
 
 #[cfg(test)]
