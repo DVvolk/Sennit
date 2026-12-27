@@ -23,7 +23,7 @@ pub fn open(what: &str) -> Result<Option<String>> {
     let names = programs.iter().map(|(name, _)| name.as_str());
     let names: Vec<&str> = names.chain(games.iter().map(|g| g.0.as_str())).collect();
     let Some(i) = best(&names, &wanted) else {
-        return Ok(None);
+        return open_kind(what, &wanted);
     };
     match programs.get(i) {
         Some((_, program)) => system::start(program)?,
@@ -34,6 +34,48 @@ pub fn open(what: &str) -> Result<Option<String>> {
     }
     Ok(Some(names[i].to_string()))
 }
+
+/// Opens the program of this kind, such as "calculator", when there is only one.
+fn open_kind(what: &str, wanted: &str) -> Result<Option<String>> {
+    let kinds = system::kinds();
+    let fit = of_kind(&kinds, wanted);
+    match fit[..] {
+        [] => Ok(None),
+        [(name, program)] => system::start(program).map(|()| Some(name.to_string())),
+        _ => {
+            let names: Vec<_> = fit.iter().take(8).map(|(name, _)| *name).collect();
+            Err(format!(
+                "several programs are a \u{201c}{what}\u{201d}, open one by its name: {}",
+                names.join(", ")
+            ))
+        }
+    }
+}
+
+/// Name and file of the programs whose kind is `wanted`, or a sort of it: a "Scientific
+/// Calculator" is a calculator. A program has a kind in every language.
+fn of_kind<'a>(kinds: &'a [Kind], wanted: &str) -> Vec<(&'a str, &'a Path)> {
+    let fits = |exactly: bool| {
+        let mut found: Vec<(&str, &Path)> = Vec::new();
+        for (kind, name, file) in kinds {
+            let kind = plain(kind);
+            let fits = kind == wanted || (!exactly && wanted.len() >= 4 && kind.ends_with(wanted));
+            if fits && !found.iter().any(|(known, _)| known == name) {
+                found.push((name, file));
+            }
+        }
+        found
+    };
+    let exact = fits(true);
+    if exact.is_empty() {
+        fits(false)
+    } else {
+        exact
+    }
+}
+
+/// What a program is, what it is called, and what starts it.
+type Kind = (String, String, PathBuf);
 
 /// The name that is `wanted`, else the shortest one that starts with it or has it as its start.
 fn best(names: &[&str], wanted: &str) -> Option<usize> {
@@ -141,6 +183,26 @@ mod system {
 
     /// Name and desktop entry of each program in the menu.
     pub fn programs() -> Vec<(String, PathBuf)> {
+        let each = |(entry, text): (PathBuf, String)| {
+            let names = names(&text, "Name");
+            names.into_iter().map(move |n| (n, entry.clone()))
+        };
+        entries().into_iter().flat_map(each).collect()
+    }
+
+    pub fn kinds() -> Vec<Kind> {
+        let each = |(entry, text): (PathBuf, String)| {
+            let name = names(&text, "Name").into_iter().next().unwrap_or_default();
+            let kinds = names(&text, "GenericName");
+            kinds
+                .into_iter()
+                .map(move |k| (k, name.clone(), entry.clone()))
+        };
+        entries().into_iter().flat_map(each).collect()
+    }
+
+    /// The desktop entries and what is in them.
+    fn entries() -> Vec<(PathBuf, String)> {
         let home = std::env::home_dir().unwrap_or_default();
         let own = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
         let shared = std::env::var_os("XDG_DATA_DIRS").filter(|d| !d.is_empty());
@@ -152,16 +214,17 @@ mod system {
         let entries = dirs
             .iter()
             .flat_map(|d| files(&d.join("applications"), "desktop"));
-        let mut programs = Vec::new();
-        for entry in entries {
-            let text = std::fs::read_to_string(&entry).unwrap_or_default();
-            programs.extend(names(&text).into_iter().map(|n| (n, entry.clone())));
-        }
-        programs
+        entries
+            .map(|entry| {
+                let text = std::fs::read_to_string(&entry).unwrap_or_default();
+                (entry, text)
+            })
+            .collect()
     }
 
-    /// What the menu calls it, in every language. None for hidden entries.
-    pub fn names(entry: &str) -> Vec<String> {
+    /// What the menu says for `wanted` (`Name`: what it is called, `GenericName`: what it is), in
+    /// every language. None for hidden entries.
+    pub fn names(entry: &str, wanted: &str) -> Vec<String> {
         let own = entry
             .lines()
             .skip_while(|l| l.trim() != "[Desktop Entry]")
@@ -176,7 +239,7 @@ mod system {
             if (key == "NoDisplay" || key == "Hidden") && value == "true" {
                 return Vec::new();
             }
-            if key == "Name" || key.starts_with("Name[") {
+            if key.split('[').next() == Some(wanted) {
                 names.push(value.to_string());
             }
         }
@@ -209,6 +272,11 @@ mod system {
             (name.to_string_lossy().into_owned(), p.clone())
         })
         .collect()
+    }
+
+    /// Not told on macOS.
+    pub fn kinds() -> Vec<Kind> {
+        Vec::new()
     }
 
     pub fn start(app: &Path) -> Result<()> {
@@ -245,6 +313,11 @@ mod system {
         programs
     }
 
+    /// Not told on Windows.
+    pub fn kinds() -> Vec<Kind> {
+        Vec::new()
+    }
+
     pub fn start(shortcut: &Path) -> Result<()> {
         detached(Command::new("explorer").arg(shortcut))
     }
@@ -262,6 +335,26 @@ mod tests {
         assert_eq!(best(&names, "fire"), Some(0));
         assert_eq!(best(&names, "ka"), None);
         assert_eq!(best(&names, "photoshop"), None);
+    }
+
+    #[test]
+    fn finds_programs_by_what_they_are() {
+        let kind = |kind: &str, name: &str| (kind.into(), name.into(), PathBuf::from(name));
+        let kinds = [
+            kind("Scientific Calculator", "KCalc"),
+            kind("Text Editor", "Kate"),
+            kind("Texteditor", "Kate"),
+            kind("Text Editor", "KWrite"),
+            kind("Editor", "Nano"),
+        ];
+        let find = |wanted| {
+            let found = of_kind(&kinds, wanted);
+            found.into_iter().map(|(n, _)| n).collect::<Vec<_>>()
+        };
+        assert_eq!(find("calculator"), ["KCalc"]);
+        assert_eq!(find("texteditor"), ["Kate", "KWrite"]);
+        assert_eq!(find("editor"), ["Nano"], "exactly that goes first");
+        assert!(find("calc").is_empty() && find("tor").is_empty());
     }
 
     #[test]
@@ -283,8 +376,9 @@ mod tests {
     #[test]
     fn reads_menu_entries() {
         let entry =
-            "[Desktop Entry]\nName=Files\nName[nl]=Bestanden\nExec=x\n[Desktop Action a]\nName=New";
-        assert_eq!(system::names(entry), ["Files", "Bestanden"]);
-        assert!(system::names("[Desktop Entry]\nName=A\nNoDisplay=true").is_empty());
+            "[Desktop Entry]\nName=Files\nName[nl]=Bestanden\nGenericName=File Manager\nExec=x\n[Desktop Action a]\nName=New";
+        assert_eq!(system::names(entry, "Name"), ["Files", "Bestanden"]);
+        assert_eq!(system::names(entry, "GenericName"), ["File Manager"]);
+        assert!(system::names("[Desktop Entry]\nName=A\nNoDisplay=true", "Name").is_empty());
     }
 }
