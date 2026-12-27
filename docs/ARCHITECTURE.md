@@ -189,6 +189,19 @@ Chats from before the column got the folder their agent last worked in.
 A chat's title is the start of its first message and is only written then, so a name the user gives it
 (`workbench/chat_rename.rs`) stays. Renaming does not move the chat in the list.
 
+### Notifications
+
+`workbench/notify.rs` posts a system notification (gpui's own API, so no extra crate) when a chat's reply
+is over or failed, or the agent asks something, while the main window is not active. `on_agent_event`
+only notes what happened; `notify_away` decides at its end, when it is known whether a queued message
+already went out (then nothing is posted). A run that only waited for background work was reported when
+its reply ended, and the chat in the assistant's bubble is left out. The notification holds the chat's
+name and a fixed line, never text of the reply. A click brings the window forward with that chat.
+
+- Windows shows none without an app id: `brand::WINDOWS_ID`, also on the installer's shortcuts.
+- Linux cannot take a notification back or replace it, and the desktop may only mark the window
+  as wanting attention after a click, because gpui does not pass on the click's activation token.
+
 ### Agent view
 
 The window has two arrangements, switched in the title bar or with Ctrl+E: the editor with its docked

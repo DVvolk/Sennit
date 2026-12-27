@@ -1,4 +1,5 @@
 //! Chat logic: sending, resuming vs. replaying, agent events, retry.
+use super::notify::News;
 use super::{ActiveRun, ChangeRow, Queued, Status, ToolCard, Workbench};
 use crate::bridge;
 use agents::transcript::{self, Speaker, Turn};
@@ -1064,6 +1065,7 @@ impl Workbench {
         let Some(run) = self.runs.get_mut(&chat_id) else {
             return;
         };
+        let mut news = None;
         match ev {
             AgentEvent::Started { session_id } => {
                 run.session_id = Some(session_id);
@@ -1087,6 +1089,7 @@ impl Workbench {
             }
             AgentEvent::BackgroundCommands(now) => run.commands = now,
             AgentEvent::TurnDone { text, session_id } => {
+                news = Some(News::Replied);
                 run.waiting = true;
                 let refused = run.denied[run.asked..].to_vec();
                 let unasked = run.not_asked_yet();
@@ -1152,6 +1155,7 @@ impl Workbench {
             AgentEvent::Asks(q) => {
                 if run.questions.is_empty() {
                     run.question_since = Some(std::time::Instant::now());
+                    news = Some(News::Asks);
                 }
                 run.questions.push(q);
                 if !shown {
@@ -1210,6 +1214,12 @@ impl Workbench {
             } => {
                 let Some(mut run) = self.runs.remove(&chat_id) else {
                     return;
+                };
+                news = if is_error {
+                    Some(News::Failed)
+                } else {
+                    // One that only waited for background work had its reply reported before.
+                    (!run.waiting).then_some(News::Replied)
                 };
                 self.end_subagents(chat_id, cx);
                 if !shown {
@@ -1273,6 +1283,7 @@ impl Workbench {
                 self.proof_turn_ended(chat_id, window, cx);
             }
             AgentEvent::Error(e) => {
+                news = Some(News::Failed);
                 if let Some(run) = self.runs.remove(&chat_id) {
                     self.end_subagents(chat_id, cx);
                     self.record_session_use(chat_id, &run);
@@ -1288,6 +1299,10 @@ impl Workbench {
                 self.attempt_turn_ended(chat_id, window, cx);
                 self.proof_turn_ended(chat_id, window, cx);
             }
+        }
+        // Last, when it is known whether a queued message went out.
+        if let Some(news) = news {
+            self.notify_away(chat_id, news, window, cx);
         }
         if follow {
             self.scroll_chat_to_end(window);

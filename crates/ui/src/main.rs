@@ -94,6 +94,7 @@ fn main() {
         launch::send(launch::Launch::from_paths(urls, std::path::Path::new("/")))
     });
     app.run(move |cx| {
+        cx.set_app_identity(brand::WINDOWS_ID, brand::APP_NAME);
         gpui_kit::init(cx);
         theme::install(cx);
         // Shortcuts are installed by the workbench once it has read the user's changes.

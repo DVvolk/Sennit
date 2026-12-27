@@ -38,6 +38,11 @@ fn pick_data_dir(new: PathBuf, old: PathBuf) -> PathBuf {
 /// and icon (the Linux `StartupWMClass`).
 pub const APP_ID: &str = "sennit";
 
+/// Who the app is to Windows (its AppUserModelID), which shows no notifications without one. The
+/// shortcuts in `packaging/windows/installer.iss` carry the same id: with another one, the window
+/// would not join its pinned taskbar button.
+pub const WINDOWS_ID: &str = "NotExenis.Sennit";
+
 const LOGO_PNG: &[u8] = include_bytes!("../assets/icon-64.png");
 
 /// The app logo, decoded once.

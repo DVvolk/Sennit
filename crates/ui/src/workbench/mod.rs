@@ -47,6 +47,7 @@ mod keys_view;
 mod launch_chat;
 mod mcp_view;
 mod models;
+mod notify;
 mod palette;
 mod pasted;
 mod project;
@@ -1254,6 +1255,7 @@ impl Workbench {
             })
             .unwrap_or(true)
         });
+        this.open_from_notifications(window, cx);
         this.check_all_accounts(window, cx);
         // Usage changes while you work elsewhere (other tools share the account): ask again now and then.
         cx.spawn_in(window, async move |this, cx| loop {

@@ -257,6 +257,8 @@ pub const DEFS: &[Def] = &[
     },
     n("chat_font_size", "Chat and agent", "Chat font size", "Text size of the conversation.", 14, 11, 22, 1, "px"),
     b("show_tool_calls", "Chat and agent", "Show tool calls", "List the files the agent read and the commands it ran in the conversation.", true),
+    b("notify_replies", "Chat and agent", "Notify when a chat needs you", "Shows a system notification when a chat finishes, fails or waits for your OK while another window is in front. It shows the chat's name, not the reply. Click it to go to the chat.", true),
+    b("notify_sound", "Chat and agent", "Sound with the notification", "Also plays the system's alert sound.", false),
     b("allow_edits", "Chat and agent", "Agent may edit files", "Lets the agent create and change files in the open folder. Same as the toggle in the title bar.", true),
     Def {
         key: "voice_language",

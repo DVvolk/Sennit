@@ -46,9 +46,10 @@ Type: files; Name: "{app}\claude-ide.exe"
 Type: files; Name: "{autoprograms}\claude-ide.lnk"
 Type: files; Name: "{autodesktop}\claude-ide.lnk"
 
+; The id is WINDOWS_ID in crates/ui/src/brand.rs.
 [Icons]
-Name: "{autoprograms}\Sennit"; Filename: "{app}\sennit.exe"
-Name: "{autodesktop}\Sennit"; Filename: "{app}\sennit.exe"; Tasks: desktopicon
+Name: "{autoprograms}\Sennit"; Filename: "{app}\sennit.exe"; AppUserModelID: "NotExenis.Sennit"
+Name: "{autodesktop}\Sennit"; Filename: "{app}\sennit.exe"; AppUserModelID: "NotExenis.Sennit"; Tasks: desktopicon
 
 ; Lists the app under "Open with" in Explorer (it does not become the default for anything).
 [Registry]

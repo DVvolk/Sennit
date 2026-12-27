@@ -25,6 +25,8 @@ finish-args:
   - --talk-name=org.freedesktop.Flatpak
   # File manager "reveal" and the file picker.
   - --talk-name=org.freedesktop.FileManager1
+  # A chat that finished while another window is in front.
+  - --talk-name=org.freedesktop.Notifications
   # Host programs and the host shell are reached through /app/libexec/host-bin.
   - --env=PATH=/app/libexec/host-bin:/app/bin:/usr/bin
   - --env=SHELL=/app/libexec/host-bin/host-shell
