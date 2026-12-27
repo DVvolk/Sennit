@@ -51,21 +51,72 @@ pub(crate) struct MenuTarget {
 
 type Action = fn(&mut Workbench, &Path, &mut Window, &mut Context<Workbench>);
 
+/// A menu item that runs `action` on the path the menu was opened for.
+fn action_item(
+    t: &MenuTarget,
+    me: &WeakEntity<Workbench>,
+    label: &str,
+    icon: IconName,
+    action: Action,
+) -> PopupMenuItem {
+    let (me, path) = (me.clone(), t.path.clone());
+    PopupMenuItem::new(label.to_string())
+        .icon(Icon::new(icon))
+        .on_click(move |_, window, cx| {
+            me.update(cx, |this, cx| action(this, &path, window, cx))
+                .ok();
+        })
+}
+
+/// The "More" menu in the explorer's heading: what concerns the open folder as a whole.
+pub(crate) fn build_root_menu(
+    menu: PopupMenu,
+    t: &MenuTarget,
+    me: &WeakEntity<Workbench>,
+) -> PopupMenu {
+    let item =
+        |label: &str, icon: IconName, action: Action| action_item(t, me, label, icon, action);
+    let mut menu = menu
+        .item(item("Refresh", IconName::RefreshCw, |w, _, win, cx| {
+            w.refresh_tree(win, cx)
+        }))
+        .item(item("Collapse All", IconName::ChevronsUp, |w, _, _, cx| {
+            w.collapse_all(cx)
+        }))
+        .separator()
+        .item(
+            item("Go Up One Folder", IconName::FolderUp, |w, _, win, cx| {
+                w.workspace_up(win, cx)
+            })
+            .disabled(t.path.parent().is_none()),
+        )
+        .item(item("Copy Path", IconName::Link, |w, p, _, cx| {
+            w.copy_path(p, false, cx)
+        }));
+    if t.remote {
+        menu = menu.separator().item(item(
+            "Trash on the Server…",
+            IconName::Trash,
+            |w, _, win, cx| w.show_remote_trash(win, cx),
+        ));
+    } else {
+        menu = menu.item(item(
+            "Reveal in File Manager",
+            IconName::FolderSearch,
+            |_, p, _, cx| cx.reveal_path(p),
+        ));
+    }
+    menu
+}
+
 /// Builds the menu for a row (or, with `is_dir` and `is_root`, for the empty area).
 pub(crate) fn build_menu(
     mut menu: PopupMenu,
     t: &MenuTarget,
     me: &WeakEntity<Workbench>,
 ) -> PopupMenu {
-    let item = |label: &str, icon: IconName, action: Action| -> PopupMenuItem {
-        let (me, path) = (me.clone(), t.path.clone());
-        PopupMenuItem::new(label.to_string())
-            .icon(Icon::new(icon))
-            .on_click(move |_, window, cx| {
-                me.update(cx, |this, cx| action(this, &path, window, cx))
-                    .ok();
-            })
-    };
+    let item =
+        |label: &str, icon: IconName, action: Action| action_item(t, me, label, icon, action);
     if t.is_dir {
         menu = menu
             .item(item("New File…", IconName::FilePlus, |w, p, win, cx| {

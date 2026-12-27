@@ -348,19 +348,6 @@ impl Workbench {
         }
     }
 
-    /// Makes the folder selected in the tree the new root.
-    pub(crate) fn open_selected_as_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.tree_selected.clone() {
-            Some(p) if self.path_is_dir(&p) && self.workspace.as_ref() != Some(&p) => {
-                self.open_dir_as_root(p, window, cx)
-            }
-            _ => {
-                self.editor_notice = "Select a folder in the tree first.".into();
-                cx.notify();
-            }
-        }
-    }
-
     /// Re-reads the root and every expanded folder.
     pub(crate) fn refresh_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut dirs: Vec<PathBuf> = self.expanded.iter().cloned().collect();

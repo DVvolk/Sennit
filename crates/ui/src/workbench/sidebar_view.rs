@@ -8,6 +8,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::Size;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -256,6 +257,11 @@ impl Workbench {
         actions: impl IntoElement,
         theme: &Theme,
     ) -> Div {
+        self.sidebar_heading(div().truncate().child(section_label(title, theme)), actions)
+    }
+
+    /// The same row with a heading of its own.
+    fn sidebar_heading(&self, heading: impl IntoElement, actions: impl IntoElement) -> Div {
         div()
             .flex()
             .items_center()
@@ -263,13 +269,7 @@ impl Workbench {
             .flex_none()
             .pl_4()
             .pr_2()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(section_label(title, theme)),
-            )
+            .child(div().flex_1().min_w_0().child(heading))
             .child(actions)
     }
 
@@ -571,8 +571,19 @@ impl Workbench {
         self.tree_flat = flat;
         let prompt = self.view_fs_prompt(cx);
         let trash = self.view_remote_trash(window, cx);
+        let full_path = match &self.remote {
+            Some(r) => format!("{}:{}", r.label(), remote::posix_path(&root)),
+            None => root.display().to_string(),
+        };
+        // Only what is used all the time; what works on one entry is in its right-click menu.
+        let name = div()
+            .id("explorer-root")
+            .truncate()
+            .child(section_label(file_name(&root), &theme))
+            .tooltip(move |window, cx| Tooltip::new(full_path.clone()).build(window, cx));
         let actions = div()
             .flex()
+            .flex_none()
             .items_center()
             .child(
                 icon_button("t-newfile", IconName::FilePlus, "New file").on_click(
@@ -585,59 +596,17 @@ impl Workbench {
                 ),
             )
             .child(
-                icon_button("t-rename", IconName::Pencil, "Rename selected").on_click(
-                    cx.listener(|this, _, window, cx| this.begin_fs(FsKind::Rename, window, cx)),
-                ),
-            )
-            .child(
-                icon_button("t-delete", IconName::Trash, "Move selected to trash").on_click(
-                    cx.listener(|this, _, window, cx| this.begin_fs(FsKind::Delete, window, cx)),
-                ),
-            );
-        let full_path = match &self.remote {
-            Some(r) => format!("{}:{}", r.label(), remote::posix_path(&root)),
-            None => root.display().to_string(),
-        };
-        let nav = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .pl_4()
-            .pr_2()
-            .pb_1()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(full_path),
-            )
-            .child(
-                icon_button("t-up", IconName::FolderUp, "Go up one folder")
-                    .on_click(cx.listener(|this, _, window, cx| this.workspace_up(window, cx))),
-            )
-            .child(
-                icon_button(
-                    "t-root",
-                    IconName::FolderOpen,
-                    "Open selected folder as root",
-                )
-                .on_click(
-                    cx.listener(|this, _, window, cx| this.open_selected_as_root(window, cx)),
-                ),
-            )
-            .child(
-                icon_button("t-refresh", IconName::RefreshCw, "Refresh")
-                    .on_click(cx.listener(|this, _, window, cx| this.refresh_tree(window, cx))),
+                icon_button("t-more", IconName::Ellipsis, "More").dropdown_menu({
+                    let target = self.menu_target(&root, true);
+                    let me = cx.entity().downgrade();
+                    move |menu, _w, _cx| super::context_menu::build_root_menu(menu, &target, &me)
+                }),
             );
         div()
             .size_full()
             .flex()
             .flex_col()
-            .child(self.sidebar_header(file_name(&root), actions, &theme))
-            .child(nav)
+            .child(self.sidebar_heading(name, actions))
             .children(self.remote_lost.then(|| {
                 div()
                     .flex()
