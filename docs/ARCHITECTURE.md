@@ -177,15 +177,13 @@ one-turn permissions and file changes are kept per chat id (`runs`, `approvals`,
 `changes`), so events always land in their own chat, on screen or not. `current`, `messages`,
 `selected` and the composer belong to the chat on screen; the others' draft, attachments and
 account wait in `parked`. The account picked for a chat is stored in `chats.account_id`, and the
-open tabs in the session. Closing a tab does not stop its reply.
+open tabs in the session. Closing a tab does not stop its reply. If two chats changed the same
+file, reverting it takes out only that chat's parts instead of restoring the whole file.
 
 What was written but not sent (`workbench/drafts.rs`: text, attachments, queued messages, the message being edited) is stored with
 its chat (table `drafts`, written on the 2 s tick when it changed) and read when the chat is first shown, so it does not depend on
 tabs or on the setting that reopens folders. A new chat has no id yet: its draft is stored per project (setting `draft:<key>`). On
 a switch it comes along, unless the other project has one of its own. `Session::unsent` is only read, from 0.1.24 and older.
-
- If two chats changed the same
-file, reverting it takes out only that chat's parts instead of restoring the whole file.
 
 A chat belongs to the project it was started in (`chats.folder`, `NULL` without one; it then joins the
 project it is next used in). The Chats list shows the open project's chats, with a button for all of
