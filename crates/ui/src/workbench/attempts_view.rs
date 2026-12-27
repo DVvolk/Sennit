@@ -31,6 +31,7 @@ pub(crate) struct Attempts {
     pub(crate) starting: bool,
     /// "Discard all" was clicked once for this group.
     pub(crate) confirm_discard: Option<i64>,
+    pub(crate) proof_turn: super::attempt_proof::Turn,
 }
 
 pub(crate) struct Group {
@@ -45,11 +46,13 @@ pub(crate) struct Entry {
     /// What its copy changed, once looked at.
     pub(crate) changes: Option<Result<Changes, String>>,
     pub(crate) checking: bool,
+    /// How much of that is proven, once asked for.
+    pub(crate) proof: Option<super::attempt_proof::AttemptProof>,
 }
 
 impl Group {
     /// Where the open folder sits inside each copy.
-    fn prefix(&self) -> PathBuf {
+    pub(super) fn prefix(&self) -> PathBuf {
         Path::new(&self.row.folder)
             .strip_prefix(&self.row.repo)
             .map(Path::to_path_buf)
@@ -71,6 +74,7 @@ impl Attempts {
                         row,
                         changes: None,
                         checking: false,
+                        proof: None,
                     })
                     .collect(),
                 busy: false,
@@ -90,6 +94,7 @@ impl Attempts {
             notice: String::new(),
             starting: false,
             confirm_discard: None,
+            proof_turn: Default::default(),
         }
     }
 }
@@ -186,7 +191,7 @@ impl Workbench {
         })
     }
 
-    fn find_attempt(&mut self, group: i64, attempt: i64) -> Option<(&mut Group, usize)> {
+    pub(super) fn find_attempt(&mut self, group: i64, attempt: i64) -> Option<(&mut Group, usize)> {
         let g = self
             .attempts
             .groups
@@ -354,6 +359,7 @@ impl Workbench {
                 row,
                 changes: None,
                 checking: false,
+                proof: None,
             });
         }
         let chats: Vec<i64> = entries.iter().filter_map(|e| e.row.chat_id).collect();
@@ -430,6 +436,7 @@ impl Workbench {
             return;
         }
         e.checking = true;
+        e.proof = None;
         let dir = PathBuf::from(&e.row.dir);
         let base = g.row.base.clone();
         let command = check.then(|| g.row.check.clone()).filter(|c| !c.is_empty());
@@ -1015,6 +1022,25 @@ impl Workbench {
                     })),
             );
         }
+        let proving = e.proof.as_ref().is_some_and(|p| p.running());
+        if done && changed && e.row.check_ok == Some(true) && !proving {
+            buttons = buttons.child(
+                Button::new(("attempt-prove", key))
+                    .small()
+                    .ghost()
+                    .label("Proof view")
+                    .tooltip("Take out each change alone and run the check, to see how many of them it notices. Uses no AI.")
+                    .on_click(
+                        cx.listener(move |this, _, _w, cx| this.prove_attempt(gid, aid, cx)),
+                    ),
+            );
+        }
+        let folder = Path::new(&e.row.dir).join(g.prefix());
+        let proof = e
+            .proof
+            .as_ref()
+            .filter(|_| state == State::Done)
+            .map(|p| self.attempt_proof_line(p, &folder, (gid, aid), key, cx));
 
         div()
             .flex_1()
@@ -1053,6 +1079,7 @@ impl Workbench {
                     .child(widgets::dot(c))
                     .child(text)
             }))
+            .children(proof)
             .child(files)
             .children(output)
             .child(buttons)

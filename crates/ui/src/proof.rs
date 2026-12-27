@@ -76,7 +76,8 @@ impl From<String> for End {
 fn judge_all(job: &Job, stop: &AtomicBool, mut report: impl FnMut(usize, Mark)) -> Result<(), End> {
     let repo = attempts::repo_of(&job.folder)?;
     let base = attempts::snapshot(&repo.root, &job.data.join("proof").join("tmp"))?;
-    let copy = Copy::make(&job.data, &repo.root, &base)?;
+    // An attempt's folder may be removed while this runs.
+    let copy = Copy::make(&job.data, &attempts::main_root(&repo.root), &base)?;
     let run_in = copy.dir.join(&repo.prefix);
 
     let mut todo = Vec::new();
@@ -92,6 +93,7 @@ fn judge_all(job: &Job, stop: &AtomicBool, mut report: impl FnMut(usize, Mark)) 
     let mut bench = Bench {
         job,
         stop,
+        root: repo.root,
         copy,
         run_in,
         base,
@@ -152,6 +154,8 @@ fn judge_all(job: &Job, stop: &AtomicBool, mut report: impl FnMut(usize, Mark)) 
 struct Bench<'a> {
     job: &'a Job,
     stop: &'a AtomicBool,
+    /// The top of the user's folder, or of the attempt.
+    root: PathBuf,
     copy: Copy,
     run_in: PathBuf,
     base: String,
@@ -185,7 +189,7 @@ impl Bench<'_> {
 
     fn link_packages(&self) {
         if !installs(&self.job.command) {
-            link_packages(&self.copy.root, &self.copy.dir);
+            link_packages(&self.root, &self.copy.dir);
             link_packages(&self.job.folder, &self.run_in);
         }
     }
@@ -603,6 +607,45 @@ pub fn clean_up(data: &Path) {
     }
 }
 
+/// The parts of a git patch made at `root` (without renames). Functions written side by side are
+/// told apart, as in what an agent's CLI reports.
+pub fn parts_of_patch(patch: &str, root: &Path) -> Vec<Part> {
+    let mut parts: Vec<Part> = Vec::new();
+    let (mut created, mut in_hunk, mut path) = (false, false, None);
+    for l in patch.lines() {
+        if l.starts_with("diff --git ") {
+            (created, in_hunk, path) = (false, false, None);
+        } else if in_hunk && l.starts_with([' ', '+', '-']) {
+            if let Some(Part { hunk: Some(h), .. }) = parts.last_mut() {
+                h.lines.push(l.into());
+            }
+        } else if l.starts_with("new file") {
+            created = true;
+        } else if let Some(name) = l.strip_prefix("--- a/").or(l.strip_prefix("+++ b/")) {
+            // Git ends a name that has spaces in it with a tab.
+            path = Some(root.join(name.trim_end_matches('\t')));
+        } else if let Some(path) = path.as_ref().filter(|_| l.starts_with("@@")) {
+            in_hunk = true;
+            parts.push(Part {
+                path: path.clone(),
+                hunk: (!created).then(|| Hunk { lines: Vec::new() }),
+            });
+        }
+    }
+    let split = |p: Part| match p.hunk {
+        Some(h) if !is_prose(&p.path) => {
+            let path = p.path;
+            let part = |h| Part {
+                path: path.clone(),
+                hunk: Some(h),
+            };
+            h.split().into_iter().map(part).collect()
+        }
+        _ => vec![p],
+    };
+    parts.into_iter().flat_map(split).collect()
+}
+
 /// What the agent is asked when the user wants a loose part proven.
 pub fn prove_prompt(rel: &str, part: &Part, command: &str) -> String {
     const MAX: usize = 150;
@@ -740,34 +783,70 @@ mod tests {
 
     /// The parts of what changed in `repo` since `base`, as git tells it.
     fn parts_since(repo: &Path, base: &str) -> Vec<Part> {
-        let out = Command::new("git")
-            .args(["diff", "--no-color", "--no-ext-diff", "--no-renames", base])
-            .current_dir(repo)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "no such commit: {base}");
-        let mut parts: Vec<Part> = Vec::new();
-        let (mut created, mut in_hunk, mut path) = (false, false, PathBuf::new());
-        for l in String::from_utf8_lossy(&out.stdout).lines() {
-            if l.starts_with("diff --git ") {
-                (created, in_hunk) = (false, false);
-            } else if in_hunk && l.starts_with([' ', '+', '-']) {
-                if let Some(Part { hunk: Some(h), .. }) = parts.last_mut() {
-                    h.lines.push(l.into());
-                }
-            } else if l.starts_with("new file") {
-                created = true;
-            } else if let Some(name) = l.strip_prefix("+++ b/") {
-                path = repo.join(name);
-            } else if l.starts_with("@@") {
-                in_hunk = true;
-                parts.push(Part {
-                    path: path.clone(),
-                    hunk: (!created).then(|| hunk(&[])),
-                });
-            }
-        }
-        parts
+        let scratch = std::env::temp_dir().join(format!("sennit-since-{}", std::process::id()));
+        let changes = attempts::changes(repo, base, &scratch).unwrap();
+        let _ = std::fs::remove_dir_all(scratch);
+        parts_of_patch(&changes.patch, repo)
+    }
+
+    #[core::prelude::v1::test]
+    fn a_patch_falls_into_parts() {
+        let patch = "\
+diff --git a/src/a b.py b/src/a b.py
+index 1..2 100644
+--- a/src/a b.py\t
++++ b/src/a b.py\t
+@@ -1,2 +1,7 @@
+ x = 1
+--- old
++++ new
++
++def one():
++    pass
++
++def two():
++    pass
+\\ No newline at end of file
+@@ -20 +25 @@ def later():
+-a
++b
+diff --git a/new.py b/new.py
+new file mode 100644
+--- /dev/null
++++ b/new.py
+@@ -0,0 +1,2 @@
++one
++two
+diff --git a/gone.py b/gone.py
+deleted file mode 100644
+--- a/gone.py
++++ /dev/null
+@@ -1 +0,0 @@
+-x
+diff --git a/pic.png b/pic.png
+index 1..2 100644
+GIT binary patch
+literal 3
+Kcmb
+";
+        let parts = parts_of_patch(patch, Path::new("/p"));
+        let seen: Vec<(&str, usize)> = parts
+            .iter()
+            .map(|p| {
+                let lines = p.hunk.as_ref().map_or(0, |h| h.lines.len());
+                (p.path.to_str().unwrap(), lines)
+            })
+            .collect();
+        assert_eq!(
+            seen[..2].iter().map(|s| s.0).collect::<Vec<_>>(),
+            ["/p/src/a b.py"; 2]
+        );
+        assert!(seen.contains(&("/p/src/a b.py", 2)), "{seen:?}");
+        assert!(seen.contains(&("/p/new.py", 0)), "a new file is one part");
+        assert!(seen.contains(&("/p/gone.py", 1)));
+        assert!(!seen
+            .iter()
+            .any(|(p, _)| p.contains("png") || p.contains("null")));
     }
 
     /// Tries it on a real project and prints the marks, for example on this one:
@@ -951,6 +1030,26 @@ mod tests {
         assert!(in_rust_tests(text, &text.replace("    fn t() {}\n", "")));
         assert!(in_rust_tests(text, "fn a() {}\nfn b() {}\n"));
         assert!(!in_rust_tests(text, &text.replace("fn b() {}\n", "")));
+    }
+
+    #[cfg(unix)]
+    #[core::prelude::v1::test]
+    fn nothing_stays_behind_when_the_attempt_goes_during_its_check() {
+        let (d, repo) = project("gone", &[("app.sh", "used\n")]);
+        let base = attempts::snapshot(&repo, &d.join("tmp")).unwrap();
+        let attempt = d.join("attempt");
+        attempts::add_copy(&repo, &attempt, &base).unwrap();
+        let job = Job {
+            data: d.join("data"),
+            folder: attempt.clone(),
+            command: format!("rm -rf '{}'; grep used app.sh", attempt.display()),
+            parts: vec![part(attempt.join("app.sh"), &["+used"])],
+        };
+        let (r, marks) = marks(&job, &AtomicBool::new(false));
+        assert_eq!(r, Ok(()));
+        assert!(matches!(marks[0], Mark::Proven(_)), "{marks:?}");
+        assert_eq!(worktrees(&repo), 1);
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[cfg(unix)]

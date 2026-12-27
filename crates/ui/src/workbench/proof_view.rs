@@ -155,47 +155,72 @@ fn place_of(rows: &[ChangeRow], part: &Part) -> Option<(usize, Option<usize>)> {
 
 /// The marks of the parts that are still in place.
 #[derive(Debug, Default, PartialEq)]
-struct Tally {
-    proven: usize,
+pub(super) struct Tally {
+    pub(super) proven: usize,
     /// Only the build needs them, as far as the check shows.
     builds: usize,
-    loose: usize,
-    unread: usize,
+    pub(super) loose: usize,
+    pub(super) unread: usize,
     fine: usize,
     unknown: usize,
 }
 
 fn tally<'a>(rows: &[ChangeRow], items: impl Iterator<Item = &'a Item>) -> Tally {
-    let mut t = Tally::default();
-    for i in items.filter(|i| place_of(rows, &i.part).is_some()) {
-        match i.mark {
-            Mark::Proven(_) => t.proven += 1,
-            Mark::Builds(_) => t.builds += 1,
-            Mark::Loose | Mark::Unread if i.fine => t.fine += 1,
-            Mark::Loose => t.loose += 1,
-            Mark::Unread => t.unread += 1,
-            Mark::Unknown(_) => t.unknown += 1,
-            Mark::Waiting | Mark::Checking => {}
+    let in_place = items.filter(|i| place_of(rows, &i.part).is_some());
+    Tally::of(in_place.map(|i| (&i.mark, i.fine)))
+}
+
+impl Tally {
+    /// Counts marks, each with whether the user said the part is fine as it is.
+    pub(super) fn of<'a>(marks: impl Iterator<Item = (&'a Mark, bool)>) -> Self {
+        let mut t = Self::default();
+        for (mark, fine) in marks {
+            match mark {
+                Mark::Proven(_) => t.proven += 1,
+                Mark::Builds(_) => t.builds += 1,
+                Mark::Loose | Mark::Unread if fine => t.fine += 1,
+                Mark::Loose => t.loose += 1,
+                Mark::Unread => t.unread += 1,
+                Mark::Unknown(_) => t.unknown += 1,
+                Mark::Waiting | Mark::Checking => {}
+            }
         }
+        t
     }
-    t
+
+    /// The counts after the first two, those that are not zero.
+    fn others(&self) -> Vec<String> {
+        [
+            (self.builds, "build only"),
+            (self.unread, "not read"),
+            (self.fine, "fine"),
+            (self.unknown, "not checked"),
+        ]
+        .iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| format!("{n} {what}"))
+        .collect()
+    }
 }
 
 fn summary(t: &Tally) -> String {
-    let mut out = format!("{} proven · {} loose", t.proven, t.loose);
-    if t.builds > 0 {
-        out.push_str(&format!(" · {} build only", t.builds));
-    }
-    if t.unread > 0 {
-        out.push_str(&format!(" · {} not read", t.unread));
-    }
-    if t.fine > 0 {
-        out.push_str(&format!(" · {} fine", t.fine));
-    }
-    if t.unknown > 0 {
-        out.push_str(&format!(" · {} not checked", t.unknown));
-    }
-    out
+    let mut out = vec![format!("{} proven", t.proven), format!("{} loose", t.loose)];
+    out.extend(t.others());
+    out.join(" · ")
+}
+
+/// For comparing attempts: how many of the parts that could be judged are proven, and what the
+/// others are.
+pub(super) fn score(t: &Tally) -> (String, String) {
+    let judged = t.proven + t.builds + t.loose + t.unread + t.fine;
+    let text = match judged {
+        0 => "No change could be judged".to_string(),
+        1 => format!("{} of 1 change proven", t.proven),
+        n => format!("{} of {n} changes proven", t.proven),
+    };
+    let loose = (t.loose > 0).then(|| format!("{} loose", t.loose));
+    let rest: Vec<String> = loose.into_iter().chain(t.others()).collect();
+    (text, rest.join(" · "))
 }
 
 impl Workbench {
@@ -853,6 +878,15 @@ mod tests {
         assert_eq!(
             summary(&t),
             "1 proven · 1 loose · 1 build only · 1 not read · 1 fine"
+        );
+        let (text, rest) = score(&t);
+        assert_eq!(text, "1 of 5 changes proven");
+        assert_eq!(rest, "1 loose · 1 build only · 1 not read · 1 fine");
+        let tests_only = Mark::Unknown("This is a test itself.".into());
+        let t = Tally::of([(&tests_only, false)].into_iter());
+        assert_eq!(
+            score(&t),
+            ("No change could be judged".into(), "1 not checked".into())
         );
     }
 }

@@ -59,7 +59,7 @@ impl<'a> Git<'a> {
             .arg(self.dir)
             // Files go in and out byte for byte. Git for Windows turns this on, which would
             // rewrite the line endings in the copies and in the files a kept attempt touches.
-            .args(["-c", "core.autocrlf=false"])
+            .args(["-c", "core.autocrlf=false", "-c", "core.quotepath=false"])
             .args(args)
             .envs(IDENTITY)
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -135,6 +135,19 @@ pub fn repo_of(folder: &Path) -> Result<Repo, String> {
         .map(Path::to_path_buf)
         .unwrap_or_default();
     Ok(Repo { root, prefix })
+}
+
+/// The repository's first folder, if `root` is a copy made with `git worktree`: that one stays
+/// when the copy goes.
+pub fn main_root(root: &Path) -> PathBuf {
+    let list = Git::at(root).run(&["worktree", "list", "--porcelain"]);
+    let first = list.ok().and_then(|l| {
+        let first = l.lines().next()?.strip_prefix("worktree ")?;
+        Some(PathBuf::from(first))
+    });
+    first
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| root.to_path_buf())
 }
 
 /// A commit of the repository's files as they are now, saved to git or not (ignored files
@@ -268,7 +281,19 @@ pub fn changes(dir: &Path, base: &str, scratch: &Path) -> Result<Changes, String
     git().run(&["read-tree", base])?;
     git().run(&["add", "-A", "--", "."])?;
     let numstat = git().run(&["diff", "--cached", "--numstat", "--no-renames", base])?;
-    let patch = git().run(&["diff", "--cached", "--binary", "--no-renames", base])?;
+    // The user's git settings can change what a patch looks like, up to one that does not apply.
+    let patch = git().run(&[
+        "diff",
+        "--cached",
+        "--binary",
+        "--no-renames",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        base,
+    ])?;
     Ok(Changes {
         files: parse_numstat(&numstat),
         patch,

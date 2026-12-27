@@ -12,6 +12,7 @@ mod accounts;
 mod agent_view;
 pub(crate) mod assistant;
 mod assistant_view;
+mod attempt_proof;
 mod attempts_view;
 mod change_preview;
 mod chat;

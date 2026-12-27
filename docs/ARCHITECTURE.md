@@ -127,6 +127,9 @@ builds stay incremental.
   them. Marks are not stored.
 - Git ignores installed packages, so the copy gets links to `node_modules` and `.venv`, unless the
   command installs packages itself (it would do so in the user's folder).
+- On the Attempts page (`workbench/attempt_proof.rs`) it judges everything an attempt changed, taken from the attempt's diff
+  (`proof::parts_of_patch`) and not from what the CLI reported. Attempts are judged one after the other. The result is forgotten when
+  the attempt changes or is checked again, and is not stored.
 - A locked `<name>.lock` marks a copy as in use; `proof::clean_up` removes the ones a crashed app
   left, at startup. Local git folders only.
 
