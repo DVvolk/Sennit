@@ -89,8 +89,6 @@ your programs until you close it or Sennit; it never appears by itself at startu
 soon as it thinks of it, shows with a pointer of its own where it works, and answers in a bubble. Ask it to show
 you how, and it points without clicking. It asks before it presses something that sends, deletes or
 pays. It only listens when you ask it to; a setting lets it listen again after each reply.
-Another one, "Interrupt the assistant by talking", keeps the microphone open while it reads a reply aloud: start talking and
-it goes silent and listens (Linux with PipeWire for now; short words like "stop" are sometimes missed over its voice). A "yes" or "okay" in between does not stop it. The bubble shows it whenever the microphone is open.
 Settings also has its place on the screen (top middle, left or right) and its Claude model. Stop, Escape in the bubble, or the same shortcut ends it at
 once; on macOS, Windows and X11 moving your mouse does too. You can also type. It asks for permission each time you start Sennit.
 `sennit --talk` does the same as the shortcut. On Linux it presses buttons by name in
@@ -110,7 +108,7 @@ NVIDIA's Parakeet v3, which knows 25 European languages and finds out itself whi
 Turkish, Chinese, Japanese and Korean, pick the language in Settings and it uses OpenAI's Whisper instead.
 In our small test in Dutch and English, Parakeet made about a third of the mistakes Whisper did and was
 3 to 4 times as fast. The model is downloaded once (415 MB, or 190 MB for Whisper), after asking you.
-Settings also has sending right away and reading replies aloud. Intel and AMD processors need AVX2.
+Settings also has sending right away. Replies are text; Sennit does not read them aloud. Intel and AMD processors need AVX2.
 Only tested on Linux so far.
 
 ### Attempts: one task, several accounts
@@ -276,7 +274,7 @@ Optional: the OpenSSH client (Windows feature) for remote work.
 
 Optional runtime tools: the `claude` CLI, `cursor-agent`, `codex` (`npm install -g @openai/codex`), `git` (skill and extension import),
 `ssh`, and `sshfs` (AI on remote folders; Linux/macOS). For speech on Linux: `pw-record`, `parecord` or
-`arecord` (microphone), and `espeak-ng` (reading replies aloud).
+`arecord` (microphone).
 
 ## Layout
 
@@ -289,7 +287,7 @@ crates/
   terminal/    shell in a PTY + VT emulation
   remote/      SSH hosts, remote file operations, sshfs mounts
   desktop/     screen, mouse and keyboard control for the agent
-  voice/       microphone, speech recognition, reading aloud
+  voice/       microphone, speech recognition
   lsp/         language server client
   extensions/  extension packages, install-time checks, WebAssembly sandbox
 extensions-sdk/   SDK and example for writing extensions

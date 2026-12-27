@@ -972,7 +972,6 @@ impl Workbench {
     }
 
     pub(crate) fn stop_chat(&mut self, chat_id: i64, cx: &mut Context<Self>) {
-        self.voice.quiet();
         self.cut_off(chat_id, STOPPED, cx);
         cx.notify();
     }

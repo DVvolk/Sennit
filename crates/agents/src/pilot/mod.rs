@@ -708,7 +708,7 @@ impl Turn<'_> {
         self.said.push(text.to_string());
     }
 
-    /// Says the last thing, and gives what is to be read aloud.
+    /// Says the last thing, and gives everything it said.
     async fn finish(&mut self, text: String) -> String {
         let last = self.said.last().is_some_and(|s| *s == text.trim());
         if !last {

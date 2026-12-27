@@ -1,20 +1,16 @@
-//! Talking to the agent: records the microphone, turns speech into text on this computer, and
-//! reads text aloud with the system's voice. Recordings stay in memory and are never saved or sent.
+//! Talking to the agent: records the microphone, and turns speech into text on this
+//! computer. Recordings stay in memory and are never saved or sent.
 //! The speech model is downloaded once, only when the user agrees to it (`model::download`).
 mod ear;
-mod echo;
 pub mod model;
 mod parakeet;
 mod record;
-mod speak;
 mod text;
 
 pub use ear::Hearing;
-pub use echo::{only_stops, Echo};
 use model::Model;
 use parakeet::Parakeet;
 pub use record::Recorder;
-pub use speak::Speech;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};

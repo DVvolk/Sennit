@@ -1,5 +1,4 @@
 //! Follows the sound while it is recorded: how loud it is, and whether someone spoke and stopped.
-use crate::RATE;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,45 +25,19 @@ pub struct Ear {
 pub struct Hearing {
     /// How loud it is now, 0 to 1.
     pub level: f32,
-    /// How much speech there was since the recording started.
-    pub loud: Duration,
-    /// Someone has spoken: enough of it to be no click or cough.
+    /// Someone has spoken since the recording started.
     pub spoke: bool,
     /// How long it has been quiet.
     pub quiet: Duration,
 }
 
 impl Ear {
-    pub fn start_over(&self) {
-        self.loud_ms.store(0, Ordering::Relaxed);
-        self.quiet_ms.store(0, Ordering::Relaxed);
-    }
-
     pub fn hearing(&self) -> Hearing {
-        let loud = self.loud_ms.load(Ordering::Relaxed);
         Hearing {
             level: f32::from_bits(self.level.load(Ordering::Relaxed)),
-            loud: Duration::from_millis(loud.into()),
-            spoke: loud >= SPEECH_MS,
+            spoke: self.loud_ms.load(Ordering::Relaxed) >= SPEECH_MS,
             quiet: Duration::from_millis(self.quiet_ms.load(Ordering::Relaxed).into()),
         }
-    }
-}
-
-/// The part of a recording at `RATE` in which there is sound, with a moment around it: a short word
-/// in seconds of silence is easily missed. Empty when it is quiet throughout.
-pub fn sounding(samples: &[f32]) -> &[f32] {
-    let part = (RATE * PART_MS / 1000) as usize;
-    let around = RATE as usize * 3 / 10;
-    let loud = |c: &[f32]| c.iter().map(|s| s * s).sum::<f32>() > QUIET * QUIET * c.len() as f32;
-    let first = samples.chunks(part).position(loud);
-    let last = samples.chunks(part).rposition(loud);
-    match (first, last) {
-        (Some(first), Some(last)) => {
-            let end = (last + 1) * part + around;
-            &samples[(first * part).saturating_sub(around)..end.min(samples.len())]
-        }
-        _ => &[],
     }
 }
 
@@ -139,18 +112,6 @@ mod tests {
         assert!(now.spoke && now.quiet.is_zero() && now.level > 0.3);
         play(&mut l, 0.001, 900);
         assert_eq!(ear.hearing().quiet, Duration::from_millis(900));
-    }
-
-    #[test]
-    fn a_short_word_is_cut_out_of_the_silence() {
-        let mut sound = vec![0.0005; 5 * 16_000];
-        assert!(sounding(&sound).is_empty() && sounding(&[]).is_empty());
-        sound[48_000..50_400].fill(0.05);
-        assert_eq!(sounding(&sound).len(), 4800 + 2400 + 4800);
-        // At the edges there is less around it.
-        sound[..800].fill(0.05);
-        sound.truncate(50_400);
-        assert_eq!(sounding(&sound).len(), 50_400);
     }
 
     #[test]

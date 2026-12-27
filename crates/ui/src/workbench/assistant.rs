@@ -24,7 +24,7 @@ const HELD: Duration = Duration::from_millis(400);
 pub(crate) const NOTE: &str =
     "The user talks to you through a small assistant that floats on their \
 screen, near an edge. They usually speak, so words may be misheard: go by what makes sense. \
-They read your answer in a small bubble or hear it: answer in one to three short, plain sentences, \
+They read your answer in a small bubble: answer in one to three short, plain sentences, \
 without headings, tables or lists unless asked. When they ask for something on their computer, do \
 it rather than explain how. Your bubble is on your screenshots too: never click or type in it, and \
 move or scroll a window when it covers something you need.";
@@ -58,11 +58,6 @@ pub(crate) struct Assistant {
 impl Assistant {
     pub fn shown(&self) -> bool {
         self.window.is_some()
-    }
-
-    /// A spoken conversation is going on in the open bubble.
-    pub fn talks(&self) -> bool {
-        self.open && self.allowed && self.talking && self.shown()
     }
 
     /// A problem in its chat, which is shown in the bubble.
@@ -268,7 +263,7 @@ impl Workbench {
         cx.notify();
     }
 
-    /// Stops listening and reading aloud, if that was for the assistant.
+    /// Stops listening, if that was for the assistant.
     pub(crate) fn assistant_hush(&mut self, cx: &mut Context<Self>) {
         if self.voice.assistant {
             self.cancel_voice(cx);
@@ -306,10 +301,10 @@ impl Workbench {
         text: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) {
         let text = text.trim();
         if text.is_empty() {
-            return false;
+            return;
         }
         self.assistant.problem.clear();
         self.voice.forget_problem();
@@ -322,7 +317,7 @@ impl Workbench {
                          Accounts."
                             .into();
                     cx.notify();
-                    return false;
+                    return;
                 };
                 match self.db.create_chat(&super::chat::title_from(text)) {
                     Ok(chat) => {
@@ -333,7 +328,7 @@ impl Workbench {
                     Err(e) => {
                         self.assistant.problem = format!("Could not start a chat: {e}");
                         cx.notify();
-                        return false;
+                        return;
                     }
                 }
             }
@@ -365,7 +360,6 @@ impl Workbench {
             }
         }
         cx.notify();
-        true
     }
 
     /// Its reply is there. Returns whether a spoken conversation goes on after it.
@@ -384,7 +378,7 @@ impl Workbench {
     /// Listens for the next thing the user says, unless something else came up.
     pub(crate) fn assistant_listens_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
-            // The turn is still being wrapped up, and the voice may echo.
+            // The turn is still being wrapped up.
             cx.background_executor()
                 .timer(Duration::from_millis(350))
                 .await;
