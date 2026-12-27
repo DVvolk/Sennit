@@ -295,6 +295,9 @@ above the composer; allowing one resumes the session in a new run with the extra
   again, the bar says so and offers no more buttons (`refused_again`).
 - When other tools worked after the refusal (`worked_around`), the bar only says the agent went on, not that it
   reached the goal, and saving a rule does not run anything again.
+- Cursor has no such rules: "Cursor may run shell commands" (`--force`) allows every command, and without it the CLI
+  refuses most of them without telling the model why. So each message then says so (`cursor::prompt`), or it keeps
+  trying, and a note in the chat names the setting, once per chat (`explain_refused_commands`).
 
 ### Queue and "send now"
 

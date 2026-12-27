@@ -404,6 +404,22 @@ impl Workbench {
         self.approvals.insert(chat_id, approval);
     }
 
+    /// Cursor cannot ask during a reply: it refuses commands unless a setting allows them all.
+    /// Says so once per chat, or the failed commands look like a fault.
+    fn explain_refused_commands(&mut self, chat_id: i64, run: &super::ActiveRun) {
+        if run.account.provider != Provider::Cursor
+            || run.denied.is_empty()
+            || self.settings.bool("cursor_shell")
+            || !self.settings.bool("allow_edits")
+        {
+            return;
+        }
+        let messages = self.db.messages(chat_id).unwrap_or_default();
+        if messages.iter().all(|m| m.content != CURSOR_REFUSED) {
+            self.add_note(chat_id, CURSOR_REFUSED);
+        }
+    }
+
     /// Messages sent into a turn that ended before the agent read them go first in the queue.
     fn requeue_unread(&mut self, steered: Vec<Queued>) {
         put_first(&mut self.queued, steered);
@@ -1279,6 +1295,7 @@ impl Workbench {
                         // Says so, and leaves the message unanswered so it can be retried.
                         self.add_note(chat_id, NO_REPLY);
                     }
+                    self.explain_refused_commands(chat_id, &run);
                     if let Some(sid) = session_id.or(run.session_id.take()) {
                         let cwd = run.cwd.to_string_lossy();
                         let _ = self.db.set_session(chat_id, run.account.id, &sid, &cwd);
@@ -1546,6 +1563,9 @@ impl Workbench {
 /// earlier" adds. Every shown message is laid out again on every render, so a long chat
 /// made every click in the app slower.
 pub(crate) const CHAT_WINDOW: usize = 24;
+
+/// Under a reply in which Cursor refused commands. Names the setting as the settings page does.
+const CURSOR_REFUSED: &str = "Cursor refused to run commands. To allow all of them, turn on “Cursor may run shell commands” in Settings, under Chat and agent.";
 
 /// Whether a chat other than `chat_id` also changed `path` in its latest turn.
 fn changed_elsewhere(

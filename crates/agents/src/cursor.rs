@@ -5,6 +5,7 @@
 //! Cursor account on this machine shares one login. We never read credentials.
 use crate::backend::{AgentBackend, Run};
 use crate::event::{AgentEvent, FileChange, RunRequest};
+use crate::permissions::Denial;
 use crate::process::spawn_cli;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -140,17 +141,29 @@ impl AgentBackend for CursorBackend {
             cmd.current_dir(cwd);
         }
         cmd.env("CURSOR_CONFIG_DIR", &req.config_dir);
-        let prompt = if req.resume.is_none() && !req.instructions.trim().is_empty() {
-            format!(
-                "Standing instructions:\n{}\n\n{}",
-                req.instructions.trim(),
-                req.prompt
-            )
-        } else {
-            req.prompt
-        };
-        spawn_cli(cmd, "cursor-agent", prompt, parse_line)
+        spawn_cli(cmd, "cursor-agent", prompt(&req), parse_line)
     }
+}
+
+/// Without `--force` the CLI refuses most commands and does not tell the model why, so it
+/// tries again and again (20 times in one recorded run).
+const NO_COMMANDS: &str = "Note from the app you run in: during this reply most shell commands \
+    are refused, and nobody can approve them. If one is rejected, do not try it again or in \
+    another form. Go on without it and say at the end which command the user should run.";
+
+/// What the CLI is given: the message, with the user's standing instructions in a new session.
+fn prompt(req: &RunRequest) -> String {
+    let instructions = req.instructions.trim();
+    let mut out = String::new();
+    if req.resume.is_none() && !instructions.is_empty() {
+        out = format!("Standing instructions:\n{instructions}\n\n");
+    }
+    // Every time, as the user can change this between two messages.
+    if req.allow_edits && !req.allow_shell {
+        out.push_str(NO_COMMANDS);
+        out.push_str("\n\n");
+    }
+    out + &req.prompt
 }
 
 /// Parses one stream-json line into zero or more events. Unknown or malformed
@@ -214,11 +227,19 @@ fn parse_tool_call(v: &Value) -> Vec<AgentEvent> {
             } else {
                 None
             };
-            vec![AgentEvent::ToolResult {
+            let refused = body["result"].get("rejected").map(|_| {
+                AgentEvent::Denied(vec![Denial {
+                    tool: tool_name(kind),
+                    detail: body["args"]["command"].as_str().unwrap_or("").to_owned(),
+                    tool_use_id: id.clone(),
+                }])
+            });
+            let result = AgentEvent::ToolResult {
                 id,
                 is_error: !ok,
                 change,
-            }]
+            };
+            std::iter::once(result).chain(refused).collect()
         }
         _ => vec![],
     }
@@ -307,8 +328,8 @@ fn diff_lines(diff: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{diff_lines, parse_line, parse_logged_in, parse_models};
-    use crate::event::AgentEvent;
+    use super::{diff_lines, parse_line, parse_logged_in, parse_models, prompt, NO_COMMANDS};
+    use crate::event::{AgentEvent, RunRequest};
 
     fn events(raw: &str) -> Vec<AgentEvent> {
         raw.lines().flat_map(parse_line).collect()
@@ -386,6 +407,45 @@ mod tests {
                 ..
             }
         )));
+        // Told apart from a command that ran and failed.
+        let refused: Vec<_> = ev
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::Denied(list) => Some(list[0].detail.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(refused, ["echo ran > c.txt"; 2]);
+    }
+
+    #[test]
+    fn says_when_commands_are_refused() {
+        let mut req = RunRequest {
+            config_dir: "cfg".into(),
+            prompt: "Fix it".into(),
+            resume: None,
+            cwd: None,
+            allow_edits: true,
+            model: None,
+            effort: None,
+            allowed_tools: Vec::new(),
+            ask: false,
+            approved_removals: Vec::new(),
+            allow_shell: false,
+            instructions: "Be brief".into(),
+            mcp_config: None,
+            mcp_own: Vec::new(),
+            extra_args: Vec::new(),
+            images: Vec::new(),
+        };
+        assert_eq!(
+            prompt(&req),
+            format!("Standing instructions:\nBe brief\n\n{NO_COMMANDS}\n\nFix it")
+        );
+        req.resume = Some("s".into());
+        assert_eq!(prompt(&req), format!("{NO_COMMANDS}\n\nFix it"));
+        req.allow_shell = true;
+        assert_eq!(prompt(&req), "Fix it");
     }
 
     #[test]
