@@ -87,7 +87,11 @@ impl Workbench {
         place(self.panes.shown, self.panes.area.over, window_width(window))
     }
 
-    pub(super) fn toggle_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn pane_visible(&self, window: &Window) -> bool {
+        self.pane_place(window) != Place::Hidden
+    }
+
+    pub(crate) fn toggle_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.pane_place(window) {
             Place::Beside => self.panes.shown = false,
             // It comes back by itself when the window is wide enough.
@@ -117,35 +121,7 @@ impl Workbench {
         self.follow_project(window, cx);
         self.follow_app(cx);
         match place {
-            Place::Hidden => {
-                let offer = self.panes.running.is_some()
-                    && self.screen == Screen::Workbench
-                    && !self.zen_shown();
-                if !offer {
-                    return main;
-                }
-                let border = cx.theme().border;
-                div()
-                    .size_full()
-                    .flex()
-                    .child(div().flex_1().min_w_0().h_full().child(main))
-                    .child(
-                        div()
-                            .flex_none()
-                            .h_full()
-                            .pt_2()
-                            .px_1()
-                            .border_l_1()
-                            .border_color(border)
-                            .child(
-                                icon_button("pane-show", IconName::PanelRightOpen, "Show the pane")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_pane(window, cx)
-                                    })),
-                            ),
-                    )
-                    .into_any_element()
-            }
+            Place::Hidden => main,
             Place::Over => self.view_pane(true, window, cx),
             Place::Beside => {
                 let width = *self.panes.area.width.get_or_insert_with(|| {
