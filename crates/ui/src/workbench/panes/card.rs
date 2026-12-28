@@ -325,10 +325,10 @@ impl Workbench {
         }
     }
 
-    /// Whether this program is in the pane and runs.
+    /// Whether this program is in the pane and runs, or is being started.
     pub(super) fn program_runs(&self, name: &str) -> bool {
         let running = self.panes.running.as_ref();
-        running.is_some_and(|r| r.spec.name == name && r.program.is_some())
+        running.is_some_and(|r| r.spec.name == name && !r.ended() && !r.stopping)
     }
 
     /// Shows a program of the list in the pane, and starts it when it does not run.
