@@ -196,6 +196,29 @@ and commands (with their own settings and shortcuts, which never take one you al
 written by anyone as a folder (optionally with sandboxed WebAssembly code), checked before installing and limited to
 the permissions you approve. See [docs/EXTENSIONS.md](EXTENSIONS.md).
 
+### Panes: your own programs in the window
+
+A program of yours can fill a column to the right of the editor or the Agent view: a chart to point at, a
+table, a small tutor, anything it draws. Claude can get its tools too, so you both work on the same thing.
+
+- **Add one:** Settings > Panes > "Add from folder" for a program that comes with a `pane.toml`, or "Add by hand"
+  with a title and a command. You see the exact command before it is saved, and are asked again when the command
+  in the `pane.toml` changed.
+- **Open and close:** the frame button in the title bar, or "Show or hide the program pane" in the command palette (you can give it a
+  shortcut in Settings). Hiding does not stop the program; the square button does, and the arrow next to it starts it again.
+  In a window narrower than 1000 pixels the pane takes the place of the main view until you go back.
+- **Change program or see its log:** click the title of the pane. It shows one program at a time.
+- **Per project:** a program works for the open project and stops when you open another one. Each project remembers which program
+  you used last. "Start with project" in Settings starts it when you open the project; otherwise it starts when you open the pane.
+- **Add to message:** a program can offer a text and a picture for the chat, for example the spot you clicked in a chart. It goes into your
+  message only when you press that button, and you still send it yourself.
+- **Tools for Claude:** chats with Claude in the open project get the tools of the running program, and Claude asks before it uses them. A
+  reply that is already under way does not get them. Attempts, the assistant on screen, Cursor and OpenAI do not have them.
+- **Keyboard:** when a program that draws its own pane has the keyboard, Shift+Escape gives it back.
+
+A pane program is **not an extension**: it runs outside the sandbox with all your rights, so add only what you trust. Not available in the
+Flatpak version. Used in the real app on Windows only so far. To write one, see [PANES.md](PANES.md).
+
 ## Privacy and safety
 
 - The app makes **no network connections of its own** and has no telemetry. Only the CLIs you
@@ -217,6 +240,7 @@ the permissions you approve. See [docs/EXTENSIONS.md](EXTENSIONS.md).
   those terms (some plans are meant for one person, for example).
 - Extension code runs only in a WebAssembly sandbox: no network, no programs, files only inside
   the folder you have open and only if you approved it. See [SECURITY.md](../SECURITY.md).
+- Programs you add to the pane run with all your rights and may use the network. Sennit starts one only after you saw its command.
 
 ## Platforms
 
@@ -226,6 +250,7 @@ the permissions you approve. See [docs/EXTENSIONS.md](EXTENSIONS.md).
 | Claude CLI | yes | yes (native installer) | yes |
 | Cursor CLI | yes | **no** (Cursor ships no Windows CLI) | yes |
 | OpenAI Codex CLI (ChatGPT sign-in) | yes (**not yet tried with a real account**) | OpenAI calls native Windows experimental | yes |
+| Panes (your own programs) | tests pass; **not yet used by hand** | yes (tried by hand) | **not run yet** |
 | SSH remote (files, search, terminal) | yes | yes, **key/agent logins only** (OpenSSH for Windows cannot share a connection) | yes |
 | AI on remote folders (`sshfs`) | yes | no | needs macFUSE (untested) |
 
@@ -314,8 +339,10 @@ crates/
   voice/       microphone, speech recognition
   lsp/         language server client
   extensions/  extension packages, install-time checks, WebAssembly sandbox
+  panes/       the user's programs in the pane: starting, ending, messages
 extensions-sdk/   SDK and example for writing extensions
-docs/             architecture, roadmap, extension guide
+pane-sdk/         Python helper and example for writing pane programs
+docs/             architecture, roadmap, guides for extensions and panes
 ```
 
 More in [docs/ARCHITECTURE.md](ARCHITECTURE.md). Contributing: [CONTRIBUTING.md](../CONTRIBUTING.md).

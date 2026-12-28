@@ -48,12 +48,12 @@ Write `./dice.py`, not `dice.py`. The program works in the folder of the open pr
 - **Widgets:** `column`, `row`, `scroll`, `text`, `button`, `checkbox`, `input`, `slider`, `select`, `table`, `progress`, `image`, `divider`. `show(...)` replaces everything shown. Call it as often as you like.
 - **What the user set** stays while the id does. `value(id)` reads it. A new `value=` in the next `show` changes it, and so does `set(id, value)`. The text of an `input` is always the user's.
 - **Pictures:** `picture(id, source)` fills `image(id)`. The source is PNG or JPEG bytes, a figure or a Pillow image. `png(width, height, rgb)` makes one from raw pixels. Clicks and hovers arrive in pixels of the picture, from its top left.
-- **For the chat:** `offer(text, image=id)` shows a card. Only the user can add it to a message.
+- **For the chat:** `offer(text, image=id)` shows a card. Only the user can add it to a message. Works only right after a click, so not from a tool.
 - **The project:** `folder()`, `open_file(path, line)`, `@on("saved")`. Opening a file and `copy(text)` work only right after a click.
 - **Own files:** `data_dir()`. Two windows can run the same program, so use `with lock():` around changes.
 - **Everything else:** `send(message, data)` and `@on(kind)`.
 
-`print` goes to the program's log. After `run()` returns you have about a second to save.
+`print` goes to the program's log. After `run()` returns you have about a second to save, and only a tenth of that when Sennit itself quits.
 
 ## Slow work and timers
 
@@ -105,6 +105,8 @@ with Sennit("dice.py") as app:
     app.wait_for("1 | ")
     print(app.call("roll", sides=20).text)
 ```
+
+As in the app, `offer`, `open_file` and `copy` are refused when the user did nothing in the last second. What was refused is in `app.refused`.
 
 For a canvas, `app.size(width, height)` resizes the pane and `app.frames` holds what was drawn. `Sennit(..., answer_frames=False)` refuses frames; with `None` each waits until `app.drawn()`.
 

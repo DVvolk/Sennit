@@ -303,7 +303,10 @@ class Pane:
 
     def offer(self, text, image=None):
         """Shows a card with something the user may add to the chat message. `image`: the id of a
-        picture to go with it."""
+        picture to go with it.
+
+        Works only within a second after the user clicked, chose or typed in the pane, or Sennit
+        answers with an error. So not from a tool: return the text there instead."""
         message = {"type": "offer", "text": str(text)}
         if image is not None:
             if image != "canvas" and image not in self._pictures:
@@ -312,14 +315,16 @@ class Pane:
         self.send(message)
 
     def open_file(self, path, line=None):
-        """Opens a file of the project, at a line counted from 1. Only right after a click."""
+        """Opens a file of the project, at a line counted from 1. Works only within a second after the
+        user did something in the pane, as `offer` does."""
         message = {"type": "open_file", "path": os.fspath(path)}
         if line is not None:
             message["line"] = int(line)
         self.send(message)
 
     def copy(self, text):
-        """Puts text on the clipboard. Only right after a click."""
+        """Puts text on the clipboard. Works only within a second after the user did something in
+        the pane, as `offer` does."""
         self.send({"type": "copy", "text": str(text)})
 
     # What Sennit said.

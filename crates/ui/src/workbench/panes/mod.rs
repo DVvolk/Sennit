@@ -9,7 +9,7 @@ pub(super) mod servers;
 mod widgets;
 
 use super::Workbench;
-use ::panes::{Format, Program, ToProgram, Widget};
+use ::panes::{Format, PointerKind, Program, ToProgram, Widget};
 use gpui_kit::*;
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
@@ -66,6 +66,8 @@ struct Running {
     ready: bool,
     /// It has not read its messages for a while.
     stuck: bool,
+    /// Its process is being started.
+    starting: bool,
     /// The app ended it and waits for that.
     stopping: bool,
     /// The size it was told, in real pixels, and the scale.
@@ -75,6 +77,8 @@ struct Running {
     log: VecDeque<String>,
     title: String,
     view: Option<Widget>,
+    /// Set while the program draws the pane itself, instead of `view`.
+    canvas: Option<canvas::Canvas>,
     pictures: HashMap<String, Picture>,
     /// What the user did in the widgets.
     kept: widgets::Kept,
@@ -91,7 +95,7 @@ struct Running {
 impl Running {
     /// Whether nothing of it is left.
     fn ended(&self) -> bool {
-        self.program.is_none() && !self.stopping
+        self.program.is_none() && !self.starting && !self.stopping
     }
 }
 
@@ -138,6 +142,12 @@ impl Panes {
                 | ToProgram::Toggle { .. }
                 | ToProgram::Submit { .. }
                 | ToProgram::Point { .. }
+                | ToProgram::Text { .. }
+                | ToProgram::Key { down: true, .. }
+                | ToProgram::Pointer {
+                    kind: PointerKind::Down | PointerKind::Up,
+                    ..
+                }
         ) {
             self.input.set(Some(Instant::now()));
         }
@@ -173,9 +183,7 @@ fn decode(bytes: &[u8], format: Format) -> Result<Picture, String> {
         .map_err(|e| format!("Could not read the picture: {e}"))?
         .into_rgba8();
     // gpui takes BGRA.
-    for p in pixels.as_chunks_mut::<4>().0 {
-        p.swap(0, 2);
-    }
+    ::panes::swap_red_blue(&mut pixels);
     Ok(Picture {
         image: Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])),
     })

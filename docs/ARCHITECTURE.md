@@ -30,9 +30,10 @@
 | `desktop` | screen control: an MCP server over stdio with screenshot, mouse and keyboard tools | ashpd, enigo, xcap |
 | `voice` | microphone, speech recognition (whisper.cpp), model download | whisper-rs, cc (build), cpal |
 | `lsp` | language server client: finds installed servers, JSON-RPC over stdio, document sync, typed requests | tokio, lsp-types |
+| `panes` | the user's pane programs: messages and their limits, `pane.toml`, the saved list, starting and ending them | `agents`, tokio, toml |
 | `ui` | the gpui application; `workbench/` holds the views and state | all of the above |
 
-`agents`, `store`, `skills`, `terminal`, `remote`, `extensions`, `desktop`, `voice` and `lsp` never depend on gpui.
+`agents`, `store`, `skills`, `terminal`, `remote`, `extensions`, `desktop`, `voice`, `lsp` and `panes` never depend on gpui.
 
 ## Editor features
 
@@ -650,6 +651,38 @@ user set for an extension, then the manifests' suggestions in order of installat
 and to a longer or shorter shortcut that starts the same way. What loses is not bound and shown
 as a conflict. All of them run the action `RunExtCommand` and are off in the terminal. See
 [EXTENSIONS.md](EXTENSIONS.md) and [SECURITY.md](../SECURITY.md).
+
+## Panes
+
+A program of the user's fills a column beside the whole main view (`beside_pane` in `workbench/panes/area.rs`), so it works in the
+editor and the Agent view and leaves tabs and docking alone. The messages are JSON lines on stdin and stdout, some followed by raw
+bytes; [PANES.md](PANES.md) describes them for authors. The `panes` crate runs the program and checks what it sends, `workbench/panes/` draws it.
+
+- **Reading** (`io.rs`, `limits.rs`): sizes are checked before the bytes are read, pictures by their header before they are decoded. A
+  message with wrong fields is answered with `error`; only when the start of the next one is unknown is the program stopped. Events
+  go to the UI one at a time and pictures are converted on worker threads, so a program that is too fast has to wait.
+- **Writing** (`process/queue.rs`): limited by bytes. From 64 KB on, mouse moves, scrolling and sizes are merged, never past another message.
+- **The guard** (`guard.rs`): the app starts itself as `--pane-guard <its process id> <command>`, and that starts the program, which has the guard's
+  stdin, stdout and stderr. On Windows the guard puts itself in a job object before it starts the program, so everything ends with the guard, and
+  it waits for the app's process. Elsewhere it leads a process group and checks twice a second whether the app is still its parent; stop the **group**, never
+  the guard alone. How the program ended comes back as a marked line on stderr. It is started from `current_exe()`, not from the AppImage file.
+- **Stopping:** `bye`, then 2 s. On quit all programs together get 150 ms (`end_all`), as gpui allows quit handlers only 200 ms; the guards end the rest.
+- **What may start** (`card.rs`): the list is the setting `pane_programs`, with the command the user agreed to (`Saved::approved`). The command is worked out
+  again before every start and compared; another one brings the question back. Exactly the command that was shown is saved and started.
+  `pane_open:<project>` remembers the last program of a project. Nothing is read from the project itself.
+- **Canvas** (`canvas.rs`): every `frame` gets one `drawn`, also when it was skipped or unusable. It is sent after the window was presented, and says
+  `shown: false` for a frame of another size, although that is drawn. Its key context `PaneCanvas` gives up the same shortcuts as the terminal.
+- **After input:** `offer`, `open_file` and `copy` work for 1 s after the user did something in the pane (`Panes::send` notes it).
+
+**Tools for Claude** (`servers.rs`). The program is an MCP server on `127.0.0.1` with a random token per program and window, kept in memory while the
+app runs and replaced when the command changes. `Case::gets_tools` decides who gets it: a Claude chat of the open local project, working in its folder, no attempt and
+not the assistant, while the program that was started for this project is ready. Such a run gets a config file of its own with the user's MCP servers and
+`pane-<name>`, written just before the CLI starts to `<data>/mcp/runs/<random>/<random>.json` (mode 0600 on Linux and macOS) and passed with `--mcp-config`. So the token is never on a
+command line. The file is removed when the run ends and the folder when the app quits; a lock file in it tells the next start which folders were left by a crash.
+Names that start with `pane-` are reserved. If a server with the pane's name exists anyway, also in the project's `.mcp.json`, the run goes without the tools and the chat
+says so, because permissions go by name. They are taken back when the command changes or the program is removed (`forget_pane_permission`).
+
+Debug builds start a program in the pane with `SENNIT_PANE="python demo.py"`, without asking.
 
 ## Platform notes
 

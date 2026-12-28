@@ -14,3 +14,10 @@ pub use manifest::{Manifest, ManifestError};
 pub use messages::{Format, FromProgram, Mods, PointerKind, TextStyle, Theme, ToProgram, Widget};
 pub use process::{end_all, start, Error, Event, Program, Start};
 pub use saved::{Saved, Source};
+
+/// Turns RGBA pixels into BGRA, which the app draws, or back.
+pub fn swap_red_blue(pixels: &mut [u8]) {
+    for p in pixels.as_chunks_mut::<4>().0 {
+        p.swap(0, 2);
+    }
+}
