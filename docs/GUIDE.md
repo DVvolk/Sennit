@@ -213,7 +213,8 @@ table, a small tutor, anything it draws. Claude can get its tools too, so you bo
 - **Add to message:** a program can offer a text and a picture for the chat, for example the spot you clicked in a chart. It goes into your
   message only when you press that button, and you still send it yourself.
 - **Tools for Claude:** chats with Claude in the open project get the tools of the running program, and Claude asks before it uses them. A
-  reply that is already under way does not get them. Attempts, the assistant on screen, Cursor and OpenAI do not have them.
+  reply that is already under way does not get them. The small robot at the top of the pane says that Claude has them in this chat, the
+  loose plug that it does not. If Claude only waits for background work, click the plug to end that; your next message has the tools. Attempts, the assistant on screen, Cursor and OpenAI do not have them.
 - **Keyboard:** when a program that draws its own pane has the keyboard, Shift+Escape gives it back.
 
 A pane program is **not an extension**: it runs outside the sandbox with all your rights, so add only what you trust. Not available in the

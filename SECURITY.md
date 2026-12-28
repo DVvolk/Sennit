@@ -33,7 +33,8 @@ acknowledgement within a few days. Until a fix is released please keep details p
   before a start when the command in its `pane.toml` changed. In scope: a program that starts
   without that yes, or with another command than the one shown; an open project that adds or
   starts one; one that keeps running after Stop or after the app is gone; its tools
-  reaching a chat that should not have them, or permission given to one program counting for another;
+  reaching a chat that should not have them, or permission given to one program counting for another, or for
+  a server of the same name that a project brings along;
   the token of its tools on a command line, in a log or in a file that stays; an offer that gets
   into a message without the user or attaches a file; opening files outside the project.
   **Not noticed**, and not claimed to be: changes in the program's own files, or in what a plain

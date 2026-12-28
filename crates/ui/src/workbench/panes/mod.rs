@@ -10,6 +10,7 @@ mod widgets;
 
 use super::Workbench;
 use ::panes::{Format, PointerKind, Program, ToProgram, Widget};
+use agents::mcp::McpServer;
 use gpui_kit::*;
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
@@ -108,6 +109,8 @@ pub(crate) struct Panes {
     access: HashMap<String, Access>,
     programs: card::Programs,
     files: servers::RunFiles,
+    /// The server that the last run of a chat got.
+    given: HashMap<i64, McpServer>,
     /// When the user last did something in the pane.
     input: Cell<Option<Instant>>,
 }
@@ -131,6 +134,7 @@ impl Panes {
             access: HashMap::new(),
             programs: Default::default(),
             files,
+            given: HashMap::new(),
             input: Cell::new(None),
         }
     }

@@ -1,5 +1,5 @@
 //! SQLite persistence: accounts now, chat history later.
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use std::path::Path;
 
 #[derive(Debug, thiserror::Error)]
@@ -390,6 +390,20 @@ impl Db {
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![key, value],
         )?;
+        Ok(())
+    }
+
+    /// Changes a setting from what is stored now. No other window writes in between, also not
+    /// between what `change` reads here and the end.
+    pub fn update_setting(
+        &self,
+        key: &str,
+        change: impl FnOnce(Option<String>) -> String,
+    ) -> Result<()> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let value = change(self.get_setting(key)?);
+        self.set_setting(key, &value)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1316,6 +1330,15 @@ mod tests {
         assert_eq!(db.disabled_skills(a.id).unwrap(), ["lang-rust"]);
         db.remove_account(a.id).unwrap();
         assert!(db.disabled_skills(a.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_setting_is_changed_from_what_is_stored() {
+        let db = Db::open_in_memory().unwrap();
+        let add = |old: Option<String>| old.unwrap_or_default() + "a";
+        db.update_setting("k", add).unwrap();
+        db.update_setting("k", add).unwrap();
+        assert_eq!(db.get_setting("k").unwrap().as_deref(), Some("aa"));
     }
 
     #[test]
