@@ -207,8 +207,8 @@ to the program; others, such as F11, stay with the app. **Shift+Escape** always 
 - `copy` puts text on the clipboard.
 
 All three work only within **1 second** after the user did something in the pane: `click`, `toggle`,
-`submit`, `point`, `text`, a key press, or a mouse button on the canvas. Moving the mouse, scrolling and `changed` do not
-count, so neither does choosing in a `select`. Otherwise the program gets an `error`. A tool that Claude calls can
+`submit`, `point`, a choice in a `select`, `text`, a key press, or a mouse button on the canvas.
+Moving the mouse, scrolling, typing in an `input` and dragging a `slider` do not count. Otherwise the program gets an `error`. A tool that Claude calls can
 therefore not make an offer: return the text from the tool instead.
 
 ## Tools for Claude
