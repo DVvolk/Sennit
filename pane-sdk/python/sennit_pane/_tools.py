@@ -17,7 +17,8 @@ class WrongArgument(Exception):
 
 
 class Tool:
-    def __init__(self, function, read_only=False):
+    def __init__(self, function, read_only=False, background=False):
+        self.background = background
         self.function = function
         self.name = function.__name__
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", self.name):

@@ -62,9 +62,24 @@ _WIDGETS = {
 
 
 class Sennit:
-    """Starts a program and plays the app. `program`: a Python file, or a command as a list."""
+    """Starts a program and plays the app. `program`: a Python file, or a command as a list.
 
-    def __init__(self, program, folder=None, data_dir=None, mcp_port=None, timeout=10):
+    `answer_frames`: whether a frame of a canvas counts as shown. True: at once. False: it is
+    refused, as for a hidden pane. None: it waits until the test calls `drawn`. The attribute of
+    the same name changes it later."""
+
+    def __init__(
+        self,
+        program,
+        folder=None,
+        data_dir=None,
+        mcp_port=None,
+        timeout=10,
+        answer_frames=True,
+    ):
+        self.answer_frames = answer_frames
+        self.canvas = None
+        self._unanswered = None
         self.timeout = timeout
         self.token = "token-for-tests"
         self.title = None
@@ -187,14 +202,22 @@ class Sennit:
             self.title = m["title"]
         elif kind == "view":
             _check_widgets(m["root"])
-            self.root = m["root"]
+            self.root, self.canvas = m["root"], None
         elif kind == "image":
             assert len(data) <= MAX_PICTURE, f"the picture {m['id']} is larger than 16 MB"
             assert _pictures.kind(data) == m["format"], f"the picture {m['id']} is no {m['format']}"
             self.pictures[m["id"]] = data
+        elif kind == "canvas":
+            self.root, self.canvas = None, m.get("label", "")
         elif kind == "frame":
+            assert self.canvas is not None, "a frame without a canvas"
+            assert self._unanswered is None, "a frame before the last one was answered"
+            _pictures.check_frame(m, len(data))
+            assert max(m["width"], m["height"]) <= 4096, "a frame has at most 4096 pixels on a side"
             self.frames.append((m, data))
-            self.send(type="drawn", seq=m["seq"], shown=True)
+            self._unanswered = m["seq"]
+            if self.answer_frames is not None:
+                self._answer(self.answer_frames)
         elif kind == "offer":
             image = m.get("image")
             assert image in (None, "canvas") or image in self.pictures, f"no picture {image}"
@@ -206,12 +229,24 @@ class Sennit:
         elif kind == "log":
             self.log.append(m["text"])
 
+    def _answer(self, shown):
+        seq, self._unanswered = self._unanswered, None
+        self.send(type="drawn", seq=seq, shown=shown)
+
+    def drawn(self, shown=True):
+        """Answers the frame that waits, with `answer_frames=None`. Waits for one."""
+        self.wait_for(lambda: self._unanswered is not None)
+        with self._news:
+            self._answer(shown)
+
     def _fail(self, text):
         time.sleep(0.1)  # for the last lines of the log
         raise AssertionError("\n".join([text, "Shown:", self.text(), "Log:", *self.log[-20:]]))
 
     def text(self):
-        """Everything shown, as text."""
+        """Everything shown, as text. Of a canvas, its label."""
+        if self.canvas is not None:
+            return self.canvas
         return _widgets.describe(self.root) if self.root else ""
 
     def wait_for(self, what, timeout=None):
@@ -251,6 +286,10 @@ class Sennit:
             self.process.stdin.flush()
         except OSError:
             pass  # It ended. Whoever waits for something will notice.
+
+    def size(self, width, height, scale=1.0):
+        """Resizes the pane, in real pixels."""
+        self.send(type="size", width=width, height=height, scale=scale)
 
     def _use(self, id, *kinds):
         w = self.find(id)

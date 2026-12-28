@@ -51,15 +51,47 @@ Write `./dice.py`, not `dice.py`. The program works in the folder of the open pr
 - **For the chat:** `offer(text, image=id)` shows a card. Only the user can add it to a message.
 - **The project:** `folder()`, `open_file(path, line)`, `@on("saved")`. Opening a file and `copy(text)` work only right after a click.
 - **Own files:** `data_dir()`. Two windows can run the same program, so use `with lock():` around changes.
-- **Everything else,** such as drawing a canvas yourself: `send(message, data)` and `@on(kind)`.
+- **Everything else:** `send(message, data)` and `@on(kind)`.
 
-Your functions run one at a time, on the thread that called `run()`. For long work start a thread; `show`, `picture` and the other functions can be called from it. `print` goes to the program's log. After `run()` returns you have about a second to save.
+`print` goes to the program's log. After `run()` returns you have about a second to save.
+
+## Slow work and timers
+
+Your functions run one at a time, on the thread that called `run()`. While one runs, the pane does not react. For long work start a thread. `show`, `picture` and the other functions can be called from it.
+
+`later(function)` gets back to the thread of `run()`, so that your own data is changed in one place only. `later(function, seconds)` is a timer. It runs once; call `later` again at the end of the function to repeat it. Both return a `Future`: `cancel()` stops it, and in another thread `result()` waits for what the function returned.
+
+## Draw the pane yourself
+
+```python
+pane.send({"type": "canvas", "label": "A red square"})  # the label is for screen readers
+
+@pane.on("size")
+def draw(size):
+    w, h = size["width"], size["height"]
+    frame = {"type": "frame", "seq": 1, "format": "rgba", "width": w, "height": h}
+    pane.send(frame, b"\xff\0\0\xff" * (w * h))
+```
+
+`format` is `bgra`, `rgba`, `png` or `jpeg`. A frame is sent once Sennit has answered the one before. Of the frames that come meanwhile only the newest is kept. Each one gets an answer, `@on("drawn")` with its `seq` and whether it was `shown`, so an animation draws its next frame there.
+
+`pointer`, `wheel`, `key` and `text` arrive through `@on`. While your program is busy, mouse moves are merged into the last one and scrolling is added up, but never past a click or a key.
 
 ## Tools for the agent
 
 `@tool` offers a function to the agent. The docstring says what it does, the type hints what it takes: `str`, `int`, `float`, `bool`, `list`, `dict`, `Literal`, `Optional`. `Annotated[int, "in days"]` explains one argument. Return text, a picture, a list of both, or anything that fits in JSON. An exception reaches the agent as an error it can react to.
 
-`look` is always there. It gives the agent the text and pictures the user sees. Your tools can return `look()` too.
+A slow tool gets `@tool(background=True)`. It runs on its own thread, so the pane stays usable, and it may run more than once at the same time:
+
+```python
+@pane.tool(background=True)
+def train(epochs: int):
+    """Trains the network and shows the result."""
+    result = slow_training(epochs)
+    return pane.later(lambda: show_result(result)).result()
+```
+
+`look` is always there. It gives the agent the text and pictures the user sees, or the last frame of a canvas. Your tools can return `look()` too.
 
 The tools listen on `127.0.0.1` only and want the token Sennit made. The helper takes care of both.
 
@@ -73,5 +105,7 @@ with Sennit("dice.py") as app:
     app.wait_for("1 | ")
     print(app.call("roll", sides=20).text)
 ```
+
+For a canvas, `app.size(width, height)` resizes the pane and `app.frames` holds what was drawn. `Sennit(..., answer_frames=False)` refuses frames; with `None` each waits until `app.drawn()`.
 
 [`examples/heatmap.py`](examples/heatmap.py) is a complete program. The tests of this package run with `python -m unittest` in this folder.
