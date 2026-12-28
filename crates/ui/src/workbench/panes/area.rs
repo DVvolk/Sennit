@@ -183,7 +183,7 @@ impl Workbench {
             .on_click(cx.listener(|this, _, window, cx| this.pane_again(window, cx)))
         });
         // Left of the other: nothing moves under the mouse when it is gone.
-        let stop = running.filter(|r| r.program.is_some()).map(|_| {
+        let stop = running.filter(|r| !r.ended() && !r.stopping).map(|_| {
             icon_button("pane-stop", IconName::Square, "Stop the program")
                 .on_click(cx.listener(|this, _, _, cx| this.stop_pressed(cx)))
         });

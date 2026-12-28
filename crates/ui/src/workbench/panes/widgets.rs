@@ -20,6 +20,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 pub(super) use picture::to_png;
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 /// The most room a list or table takes when others are above and below it.
 const MOST_HEIGHT: f32 = 320.;
@@ -79,7 +80,7 @@ impl Item {
     }
 }
 
-fn children(w: &Widget) -> &[Widget] {
+pub(super) fn children(w: &Widget) -> &[Widget] {
     match w {
         Widget::Column { children } | Widget::Row { children } | Widget::Scroll { children } => {
             children
@@ -233,6 +234,8 @@ impl Item {
                         let SelectEvent::Confirm(Some(value)) = e else {
                             return;
                         };
+                        // A choice of the user, unlike the changes of an input.
+                        this.panes.input.set(Some(Instant::now()));
                         this.panes.send(ToProgram::Changed {
                             id: id.clone(),
                             value: value.clone().into(),

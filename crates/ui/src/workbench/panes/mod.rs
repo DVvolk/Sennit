@@ -66,6 +66,8 @@ struct Running {
     ready: bool,
     /// It has not read its messages for a while.
     stuck: bool,
+    /// Its process is being started.
+    starting: bool,
     /// The app ended it and waits for that.
     stopping: bool,
     /// The size it was told, in real pixels, and the scale.
@@ -93,7 +95,7 @@ struct Running {
 impl Running {
     /// Whether nothing of it is left.
     fn ended(&self) -> bool {
-        self.program.is_none() && !self.stopping
+        self.program.is_none() && !self.starting && !self.stopping
     }
 }
 

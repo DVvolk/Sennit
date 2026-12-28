@@ -2,11 +2,12 @@
 //! and takes in what it sends.
 use super::super::{data_root, Workbench};
 use super::canvas::{decode_frame, Canvas, Place};
+use super::widgets::children;
 use super::{decode, Picture, Running, Spec};
 use crate::bridge;
 use crate::colors::hex;
 use ::panes::messages::{SavedBy, PROTOCOL};
-use ::panes::{limits, Event, FromProgram, Start, Theme as PaneTheme, ToProgram};
+use ::panes::{limits, Event, FromProgram, Program, Start, Theme as PaneTheme, ToProgram, Widget};
 use gpui_kit::component::*;
 use gpui_kit::*;
 use std::collections::{HashMap, VecDeque};
@@ -71,6 +72,11 @@ fn data_dir(root: &Path, name: &str, folder: Option<&Path>) -> PathBuf {
     root.join("panes").join(name).join(project)
 }
 
+fn shows_picture(w: &Widget, picture: &str) -> bool {
+    matches!(w, Widget::Image { id, .. } if id == picture)
+        || children(w).iter().any(|w| shows_picture(w, picture))
+}
+
 /// The file a program wants to open, if it is in the project, also after links are followed.
 fn file_in_project(folder: &Path, path: &str) -> Option<PathBuf> {
     let path = folder.join(path);
@@ -132,11 +138,15 @@ impl Workbench {
 
     pub(super) fn end_pane(&mut self, why: String) {
         if let Some(r) = &mut self.panes.running {
+            if r.ended() || r.stopping {
+                return;
+            }
+            // While it is being started, `pane_started` ends it.
             if let Some(program) = r.program.take() {
                 program.stop();
-                r.stopping = true;
-                r.note = why;
             }
+            r.stopping = true;
+            r.note = why;
         }
     }
 
@@ -151,6 +161,7 @@ impl Workbench {
             program: None,
             ready: false,
             stuck: false,
+            starting: true,
             stopping: false,
             size: None,
             look: Some(look),
@@ -190,66 +201,93 @@ impl Workbench {
                 mcp_port: access.port,
             },
         };
-        let started = std::fs::create_dir_all(&data)
-            .map_err(|e| format!("Could not create the folder for its files: {e}"))
-            .and_then(|()| {
-                let _guard = bridge::enter();
-                ::panes::start(start).map_err(|e| format!("The program was not started: {e}."))
-            });
-        match started {
-            Err(e) => running.note = e,
-            Ok((program, mut events)) => {
-                running.program = Some(program);
-                running._events = cx.spawn_in(window, async move |this, cx| {
-                    while let Some(event) = events.recv().await {
-                        // One after the other: a program that is too fast has to wait.
-                        let taken = match event {
-                            Event::Message(FromProgram::Image { id, format }, bytes) => {
-                                let picture = cx
-                                    .background_spawn(async move { decode(&bytes, format) })
-                                    .await;
-                                this.update(cx, |this, cx| this.pane_picture(id, picture, cx))
-                            }
-                            Event::Message(
-                                FromProgram::Frame {
-                                    seq,
-                                    format,
-                                    width,
-                                    height,
-                                },
-                                bytes,
-                            ) => {
-                                let picture = cx
-                                    .background_spawn(async move {
-                                        decode_frame(bytes, format, width, height)
-                                    })
-                                    .await;
-                                this.update(cx, |this, cx| this.pane_frame(seq, picture, cx))
-                            }
-                            event => this.update_in(cx, |this, window, cx| {
-                                this.pane_event(event, window, cx)
-                            }),
-                        };
-                        if taken.is_err() {
-                            break;
-                        }
+        // Looks for folders and the program: slow on some drives.
+        let started = cx.background_spawn(async move {
+            std::fs::create_dir_all(&data)
+                .map_err(|e| format!("Could not create the folder for its files: {e}"))?;
+            let _guard = bridge::enter();
+            ::panes::start(start).map_err(|e| format!("The program was not started: {e}."))
+        });
+        running._events = cx.spawn_in(window, async move |this, cx| {
+            let mut events = match started.await {
+                Ok((program, events)) => {
+                    let taken = this.update(cx, |this, cx| this.pane_started(program, cx));
+                    if taken.is_err() {
+                        return;
                     }
-                });
-                let name = running.spec.name.clone();
-                running._ready = cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(READY_TIME).await;
-                    this.update(cx, |this, cx| {
-                        let late = |r: &Running| !r.ready && r.spec.name == name;
-                        if this.panes.running.as_ref().is_some_and(late) {
-                            this.end_pane("The program did not say it was ready in time.".into());
-                            cx.notify();
-                        }
+                    events
+                }
+                Err(why) => {
+                    this.update_in(cx, |this, window, cx| {
+                        this.pane_event(Event::Exited(why), window, cx)
                     })
                     .ok();
-                });
+                    return;
+                }
+            };
+            while let Some(event) = events.recv().await {
+                // One after the other: a program that is too fast has to wait.
+                let taken = match event {
+                    Event::Message(FromProgram::Image { id, format }, bytes) => {
+                        let picture = cx
+                            .background_spawn(async move { decode(&bytes, format) })
+                            .await;
+                        this.update(cx, |this, cx| this.pane_picture(id, picture, cx))
+                    }
+                    Event::Message(
+                        FromProgram::Frame {
+                            seq,
+                            format,
+                            width,
+                            height,
+                        },
+                        bytes,
+                    ) => {
+                        let picture = cx
+                            .background_spawn(
+                                async move { decode_frame(bytes, format, width, height) },
+                            )
+                            .await;
+                        this.update(cx, |this, cx| this.pane_frame(seq, picture, cx))
+                    }
+                    event => {
+                        this.update_in(cx, |this, window, cx| this.pane_event(event, window, cx))
+                    }
+                };
+                if taken.is_err() {
+                    break;
+                }
             }
-        }
+        });
+        let name = running.spec.name.clone();
+        running._ready = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(READY_TIME).await;
+            this.update(cx, |this, cx| {
+                let late = |r: &Running| !r.ready && r.spec.name == name;
+                if this.panes.running.as_ref().is_some_and(late) {
+                    this.end_pane("The program did not say it was ready in time.".into());
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
         self.panes.running = Some(running);
+        cx.notify();
+    }
+
+    fn pane_started(&mut self, program: Program, cx: &mut Context<Self>) {
+        let Some(r) = &mut self.panes.running else {
+            return;
+        };
+        r.starting = false;
+        if r.stopping {
+            program.stop();
+            return;
+        }
+        r.program = Some(program);
+        // What it would have been told in the meantime.
+        r.size = None;
+        r.visible = false;
         cx.notify();
     }
 
@@ -264,10 +302,17 @@ impl Workbench {
         };
         let fits = picture.and_then(|p| {
             let (w, h) = p.size();
-            let others = r.pictures.iter().filter(|(other, _)| **other != id);
-            limits::room_for(others.map(|(_, p)| p.size()), w, h)
-                .map(|()| p)
-                .map_err(|e| e.to_string())
+            let room = |pictures: &HashMap<String, Picture>| {
+                let others = pictures.iter().filter(|(other, _)| **other != id);
+                limits::room_for(others.map(|(_, p)| p.size()), w, h)
+            };
+            if room(&r.pictures).is_err() {
+                // Those of earlier views: a program may use a new id for every chart.
+                let view = r.view.as_ref();
+                r.pictures
+                    .retain(|id, _| view.is_some_and(|v| shows_picture(v, id)));
+            }
+            room(&r.pictures).map(|()| p).map_err(|e| e.to_string())
         });
         match fits {
             Ok(picture) => {
@@ -287,6 +332,8 @@ impl Workbench {
             return;
         };
         match event {
+            // It was told to end; what it still says does not count.
+            Event::Message(..) if r.stopping => return,
             Event::Message(message, _) => match message {
                 FromProgram::Ready { protocol, mcp_port } => {
                     if protocol != PROTOCOL {
@@ -352,6 +399,7 @@ impl Workbench {
             }
             Event::Exited(why) => {
                 r.program = None;
+                r.starting = false;
                 // Why the app ended it says more.
                 if !std::mem::take(&mut r.stopping) {
                     r.note = why;
@@ -374,6 +422,9 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let Some(folder) = self.workspace.clone().filter(|_| self.remote.is_none()) else {
+            self.panes.send(ToProgram::Error {
+                text: "No files can be opened here.".into(),
+            });
             return;
         };
         cx.spawn_in(window, async move |this, cx| {
@@ -462,6 +513,19 @@ mod tests {
         assert_ne!(dir(Some("a")), dir(Some("b")));
         assert_eq!(dir(Some("a")), dir(Some("a")));
         assert!(dir(None).starts_with(Path::new("d").join("panes").join("tutor")));
+    }
+
+    #[core::prelude::v1::test]
+    fn pictures_are_found_in_the_view() {
+        let image = |id: &str| -> Widget {
+            serde_json::from_value(serde_json::json!({"type": "image", "id": id})).unwrap()
+        };
+        let view = Widget::Column {
+            children: vec![Widget::Row {
+                children: vec![image("a")],
+            }],
+        };
+        assert!(shows_picture(&view, "a") && !shows_picture(&view, "b"));
     }
 
     #[core::prelude::v1::test]
