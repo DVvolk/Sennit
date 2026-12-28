@@ -1,7 +1,7 @@
 //! Where the pane is: a column to the right of the editor or the Agent view, or on top of them
 //! when the window is too narrow for both.
 use super::super::{Screen, Workbench};
-use crate::widgets::{banner, empty_state, icon_button, section_label};
+use crate::widgets::{banner, empty_state, icon_button};
 use ::panes::ToProgram;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::resizable::{
@@ -87,7 +87,11 @@ impl Workbench {
         place(self.panes.shown, self.panes.area.over, window_width(window))
     }
 
-    pub(super) fn toggle_pane(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn pane_visible(&self, window: &Window) -> bool {
+        self.pane_place(window) != Place::Hidden
+    }
+
+    pub(crate) fn toggle_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.pane_place(window) {
             Place::Beside => self.panes.shown = false,
             // It comes back by itself when the window is wide enough.
@@ -96,6 +100,7 @@ impl Workbench {
                 self.screen = Screen::Workbench;
                 self.panes.shown = true;
                 self.panes.area.over = true;
+                self.pane_opened(window, cx);
             }
         }
         cx.notify();
@@ -113,37 +118,10 @@ impl Workbench {
             self.panes.area.over = false;
         }
         self.tell_pane_visible(place != Place::Hidden);
+        self.follow_project(window, cx);
         self.follow_app(cx);
         match place {
-            Place::Hidden => {
-                let offer = self.panes.running.is_some()
-                    && self.screen == Screen::Workbench
-                    && !self.zen_shown();
-                if !offer {
-                    return main;
-                }
-                let border = cx.theme().border;
-                div()
-                    .size_full()
-                    .flex()
-                    .child(div().flex_1().min_w_0().h_full().child(main))
-                    .child(
-                        div()
-                            .flex_none()
-                            .h_full()
-                            .pt_2()
-                            .px_1()
-                            .border_l_1()
-                            .border_color(border)
-                            .child(
-                                icon_button("pane-show", IconName::PanelRightOpen, "Show the pane")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_pane(window, cx)
-                                    })),
-                            ),
-                    )
-                    .into_any_element()
-            }
+            Place::Hidden => main,
             Place::Over => self.view_pane(true, window, cx),
             Place::Beside => {
                 let width = *self.panes.area.width.get_or_insert_with(|| {
@@ -186,11 +164,6 @@ impl Workbench {
 
     fn view_pane(&mut self, over: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let title = self
-            .panes
-            .running
-            .as_ref()
-            .map_or("Pane".to_string(), |r| r.title.clone());
         let close = if over {
             icon_button("pane-back", IconName::ArrowLeft, "Back to the main view")
         } else {
@@ -204,18 +177,18 @@ impl Workbench {
                 IconName::RefreshCw,
                 "Start the program again",
             )
-            .on_click(cx.listener(|this, _, window, cx| this.restart_pane(window, cx)))
+            .on_click(cx.listener(|this, _, window, cx| this.pane_again(window, cx)))
         });
         // Left of the other: nothing moves under the mouse when it is gone.
         let stop = running.filter(|r| r.program.is_some()).map(|_| {
             icon_button("pane-stop", IconName::Square, "Stop the program")
-                .on_click(cx.listener(|this, _, _, cx| this.stop_pane(cx)))
+                .on_click(cx.listener(|this, _, _, cx| this.stop_pressed(cx)))
         });
         let title = div()
             .flex_1()
             .min_w_0()
-            .truncate()
-            .child(section_label(title, &theme));
+            .flex()
+            .child(self.pane_menu(&theme, cx));
         let header = div()
             .flex()
             .flex_none()
@@ -229,17 +202,16 @@ impl Workbench {
                 if over {
                     d.child(close).child(title).children(stop).children(restart)
                 } else {
-                    d.child(title.pl_2())
-                        .children(stop)
-                        .children(restart)
-                        .child(close)
+                    d.child(title).children(stop).children(restart).child(close)
                 }
             });
-        let mut notice = None;
+        let mut notice = self.pane_problem();
+        let instead = self.view_instead(&theme, cx);
         let body = match &self.panes.running {
+            _ if instead.is_some() => div().size_full().children(instead).into_any_element(),
             Some(r) if r.view.is_some() => {
                 // Its last content stays, but nothing answers any more.
-                notice = r.notice();
+                notice = notice.or(r.notice());
                 self.view_pane_widgets(window, cx)
             }
             Some(r) => empty_state(
@@ -249,13 +221,7 @@ impl Workbench {
                 &theme,
             )
             .into_any_element(),
-            None => empty_state(
-                IconName::Frame,
-                "No program yet",
-                "Programs you add can show their own content here.",
-                &theme,
-            )
-            .into_any_element(),
+            None => self.view_no_program(&theme, cx),
         };
         div()
             .id("pane")
