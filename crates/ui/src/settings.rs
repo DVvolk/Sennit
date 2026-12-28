@@ -154,6 +154,28 @@ pub const DEFS: &[Def] = &[
     b("show_status_bar", "General", "Show the status bar", "The thin bar at the bottom with account health and file info.", true),
     b("confirm_delete", "General", "Ask before moving files to the trash", "Local files only. Deleting on a server always asks.", true),
     // ---- Appearance ----
+    b("follow_system", "Appearance", "Follow the system's light and dark mode", "Switches between two themes together with your desktop. Choose the two above when this is on.", false),
+    Def {
+        key: "corners",
+        category: "Appearance",
+        title: "Corners",
+        desc: "Of buttons, cards, messages and menus.",
+        kind: Kind::Choice {
+            default: "round",
+            options: &[("round", "Round"), ("slight", "Slightly round"), ("square", "Square")],
+        },
+    },
+    Def {
+        key: "density",
+        category: "Appearance",
+        title: "Space in lists",
+        desc: "Height of the rows in the file tree, the chat list and Source Control.",
+        kind: Kind::Choice {
+            default: "normal",
+            options: &[("compact", "Compact"), ("normal", "Normal"), ("roomy", "Roomy")],
+        },
+    },
+    b("file_icon_colors", "Appearance", "Colored file icons", "Gives the icons in the file tree and on tabs a color per kind of file.", false),
     n("ui_font_size", "Appearance", "Interface font size", "Text size of the whole interface (not the editor or terminal).", 14, 11, 20, 1, "px"),
     Def {
         key: "ui_font",
@@ -181,6 +203,8 @@ pub const DEFS: &[Def] = &[
     b("soft_wrap", "Editor", "Soft wrap", "Wrap long lines instead of scrolling sideways. Not used on files over 2,000 lines (it would freeze the editor).", false),
     b("line_numbers", "Editor", "Line numbers", "Show the line number gutter.", true),
     n("editor_font_size", "Editor", "Font size", "Text size of the code. Ctrl+mouse wheel over the code changes it too, Ctrl+0 resets it.", 13, 8, 32, 1, "px"),
+    n("line_height", "Editor", "Line spacing", "Height of a line of code, compared to its text size.", 150, 110, 220, 5, "%"),
+    b("ligatures", "Editor", "Ligatures", "Draws pairs such as -> and != as one sign, in code and the terminal, if the code font has them.", true),
     n("tab_size", "Editor", "Tab size", "Columns per indent level.", 4, 1, 8, 1, "columns"),
     b("insert_spaces", "Editor", "Indent with spaces", "Insert spaces when you press Tab. Turn off to insert tab characters.", true),
     b("file_indent", "Editor", "Follow each file's own style", "Use the indentation a project's .editorconfig asks for, or else what the file already has. Tab size and Indent with spaces are for files that show neither. The .editorconfig also decides about trailing whitespace and the final newline.", true),
@@ -247,6 +271,7 @@ pub const DEFS: &[Def] = &[
     n("search_max_file_kb", "Search", "Largest file searched", "Bigger files are skipped by project search.", 1024, 64, 8192, 64, "KB"),
     // ---- Terminal ----
     n("terminal_font_size", "Terminal", "Font size", "Text size inside the terminal.", 13, 8, 28, 1, "px"),
+    n("terminal_line_height", "Terminal", "Line spacing", "Height of a line, compared to its text size.", 145, 100, 200, 5, "%"),
     Def {
         key: "terminal_shell",
         category: "Terminal",

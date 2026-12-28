@@ -1,6 +1,7 @@
 //! "Open folder" for remote workspaces: type a path or click through the server's folders.
 use super::*;
 use crate::bridge;
+use crate::shape::Corners as _;
 use crate::widgets;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
@@ -143,7 +144,7 @@ impl Workbench {
                 .gap_2()
                 .px_2()
                 .py_1p5()
-                .rounded_md()
+                .corners_md()
                 .cursor_pointer()
                 .hover(|d| d.bg(theme.list_hover))
                 .child(widgets::glyph(icon, &theme))
@@ -188,7 +189,7 @@ impl Workbench {
         let me = cx.entity().downgrade();
         let mut card = div()
             .w(px(560.))
-            .rounded_xl()
+            .corners_xl()
             .border_1()
             .border_color(theme.border)
             .bg(theme.popover)

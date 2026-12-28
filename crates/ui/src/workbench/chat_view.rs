@@ -3,6 +3,7 @@ use super::fs_ops::DraggedPath;
 use super::{Status, Workbench};
 use crate::disk_changes::Kind;
 use crate::layout::Panel;
+use crate::shape::Corners as _;
 use crate::usage::{self, Severity};
 use crate::widgets::{banner, chip, empty_state, icon_button};
 use gpui_kit::assets::IconName;
@@ -303,7 +304,7 @@ impl Workbench {
                             .id(("attach-img", i))
                             .relative()
                             .size(px(56.))
-                            .rounded_md()
+                            .corners_md()
                             .overflow_hidden()
                             .border_1()
                             .border_color(theme.border)
@@ -365,7 +366,7 @@ impl Workbench {
             .flex_col()
             .gap_1()
             .p_2()
-            .rounded_xl()
+            .corners_xl()
             .border_1()
             .border_color(theme.input)
             .bg(theme.secondary)
@@ -1013,7 +1014,7 @@ impl Workbench {
             .gap_1p5()
             .p_3()
             .when(!pane, |d| {
-                d.rounded_xl()
+                d.corners_xl()
                     .border_1()
                     .border_color(theme.border)
                     .bg(theme.secondary)
@@ -1144,7 +1145,7 @@ impl Workbench {
                     .overflow_y_scroll()
                     .p_2()
                     .pr_4() // room for the scroll bar
-                    .rounded_md()
+                    .corners_md()
                     .bg(if pane {
                         theme.secondary
                     } else {
@@ -1252,7 +1253,7 @@ pub(super) fn tool_line(summary: &str, state: Option<Option<bool>>, theme: &Them
                 .max_w_full()
                 .px_2p5()
                 .py_1()
-                .rounded_md()
+                .corners_md()
                 .bg(theme.muted)
                 .text_xs()
                 .font_family(theme.mono_font_family.clone())

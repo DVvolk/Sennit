@@ -1,6 +1,7 @@
 //! Settings > Keyboard: every command with its shortcut, and recording a new one.
 use super::Workbench;
 use crate::keymap::{self, CATEGORIES, COMMANDS};
+use crate::shape::Corners as _;
 use crate::widgets;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
@@ -134,7 +135,7 @@ impl Workbench {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded_md()
+                        .corners_md()
                         .border_1()
                         .border_b_2()
                         .border_color(theme.border)
@@ -196,7 +197,7 @@ impl Workbench {
                 div()
                     .px_3()
                     .py_2()
-                    .rounded_md()
+                    .corners_md()
                     .bg(theme.primary.opacity(0.1))
                     .text_sm()
                     .child(self.keys_notice.clone()),
@@ -235,7 +236,7 @@ impl Workbench {
                         .h(px(24.))
                         .flex()
                         .items_center()
-                        .rounded_md()
+                        .corners_md()
                         .border_1()
                         .border_color(theme.primary)
                         .bg(theme.primary.opacity(0.12))
@@ -267,7 +268,7 @@ impl Workbench {
                         .gap_3()
                         .px_2()
                         .py_1p5()
-                        .rounded_md()
+                        .corners_md()
                         .when(recording, |d| d.bg(theme.list_active))
                         .when(!recording, |d| d.hover(|d| d.bg(theme.list_hover)))
                         .child(

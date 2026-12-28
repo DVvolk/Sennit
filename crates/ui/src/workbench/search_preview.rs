@@ -1,5 +1,6 @@
 //! The card shown when hovering a project-search result: where the hit is, and a few lines
 //! of code around it with the search text marked.
+use crate::shape::Corners as _;
 use crate::widgets::file_icon;
 use gpui_kit::component::Size;
 use gpui_kit::component::*;
@@ -116,7 +117,7 @@ impl Render for SearchPreview {
         div()
             .min_w(px(300.))
             .max_w(px(560.))
-            .rounded_lg()
+            .corners_lg()
             .border_1()
             .border_color(theme.border)
             .bg(theme.popover)
@@ -157,7 +158,7 @@ impl Render for SearchPreview {
                         div()
                             .flex_none()
                             .px_1p5()
-                            .rounded_sm()
+                            .corners_sm()
                             .bg(theme.primary.opacity(0.15))
                             .text_color(theme.primary)
                             .child(format!("Ln {}", self.line + 1)),

@@ -1,6 +1,7 @@
 //! The skills library screen and syncing skills into each account.
 use super::{Screen, Workbench};
 use crate::bridge;
+use crate::shape::Corners as _;
 use crate::widgets::{self, chip};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
@@ -685,7 +686,7 @@ fn preview_box(
         .max_h(px(260.))
         .overflow_y_scroll()
         .p_3()
-        .rounded_lg()
+        .corners_lg()
         .border_1()
         .border_color(theme.border)
         .bg(theme.background)

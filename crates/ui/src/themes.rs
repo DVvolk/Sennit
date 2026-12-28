@@ -243,7 +243,12 @@ pub fn code_color(code: &Preset, id: &str, on: Hsla) -> Hsla {
     if light && !colorful {
         c.l = 1. - c.l;
     }
-    let least = if id == "comment" { 4. } else { 4.5 };
+    readable(c, on, if id == "comment" { 4. } else { 4.5 })
+}
+
+/// `c`, moved away from the background `on` until the contrast is at least `least`.
+pub fn readable(mut c: Hsla, on: Hsla, least: f32) -> Hsla {
+    let light = contrast(on, BLACK) > contrast(on, gpui_kit::white());
     while contrast(c, on) < least && c.l > 0. && c.l < 1. {
         c.l = (c.l + if light { -0.01 } else { 0.01 }).clamp(0., 1.);
     }
@@ -275,6 +280,21 @@ pub fn default_color(id: &str) -> Hsla {
     static THEME: OnceLock<Value> = OnceLock::new();
     let theme = THEME.get_or_init(crate::theme::built_in);
     colors::current(theme, id).unwrap_or_default()
+}
+
+/// Whether a saved choice is one of the light themes here. Themes of extensions count as dark.
+pub fn is_light(choice: &str) -> bool {
+    chosen(choice).is_some_and(|p| p.color("window").l > 0.5)
+}
+
+/// The theme for the system's light or dark mode while the user has not picked one for it:
+/// what they use now if that fits, or else the plainest.
+pub fn default_for(light: bool, now: &str) -> String {
+    match (light, is_light(now)) {
+        (true, true) | (false, false) => now.into(),
+        (true, false) => format!("{SAVED}light"),
+        (false, true) => String::new(),
+    }
 }
 
 /// The theme that was saved as `choice`, if it is one of these.
@@ -410,5 +430,23 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "\n{}", bad.join("\n"));
+    }
+
+    #[core::prelude::v1::test]
+    fn each_mode_of_the_system_starts_with_a_theme_that_fits() {
+        assert_eq!(default_for(true, "preset:plum"), "preset:light");
+        assert_eq!(default_for(false, "preset:plum"), "preset:plum");
+        assert_eq!(default_for(true, "preset:sand"), "preset:sand");
+        assert_eq!(default_for(false, "preset:sand"), "");
+        assert!(is_light(&default_for(true, "")));
+    }
+
+    #[core::prelude::v1::test]
+    fn readable_moves_a_color_only_as_far_as_needed() {
+        let (dark, light) = (BLACK, gpui_kit::white());
+        let c = colors::parse("#808080").unwrap();
+        assert_eq!(readable(c, dark, 3.), c);
+        assert!(readable(c, light, 7.).l < c.l);
+        assert!(contrast(readable(c, light, 7.), light) >= 7.);
     }
 }

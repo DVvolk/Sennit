@@ -1,5 +1,6 @@
 //! Small styled building blocks shared by the workbench views. Colors come only
 //! from the active theme; nothing here owns state.
+use crate::shape::Corners as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
 use gpui_kit::component::Size;
@@ -84,7 +85,7 @@ pub fn chip(
         .gap_1p5()
         .h(px(26.))
         .px_2p5()
-        .rounded_full()
+        .corners_pill()
         .border_1()
         .text_xs()
         .cursor_pointer()
@@ -133,7 +134,7 @@ pub fn banner(text: impl Into<SharedString>, color: Hsla) -> Div {
     div()
         .px_3()
         .py_2()
-        .rounded_lg()
+        .corners_lg()
         .border_1()
         .border_color(color.opacity(0.35))
         .bg(color.opacity(0.1))
@@ -164,7 +165,7 @@ pub fn empty_state(
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded_xl()
+                .corners_xl()
                 .bg(theme.muted)
                 .child(
                     Icon::new(icon)
@@ -195,7 +196,7 @@ pub fn card(theme: &Theme) -> Div {
         .flex_col()
         .gap_2()
         .p_4()
-        .rounded_xl()
+        .corners_xl()
         .border_1()
         .border_color(theme.border)
         .bg(theme.secondary)
@@ -245,6 +246,21 @@ pub fn file_icon(name: &str) -> IconName {
         "toml" | "json" | "yaml" | "yml" | "lock" => IconName::FileCog,
         _ => IconName::File,
     }
+}
+
+/// The color that goes with a kind of file; none for kinds that nobody looks for.
+pub fn file_icon_color(name: &str, theme: &Theme) -> Option<Hsla> {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    Some(match ext.as_deref()? {
+        "rs" | "java" | "html" | "htm" | "rb" | "swift" => theme.red,
+        "js" | "jsx" | "mjs" | "cjs" | "py" | "sql" => theme.yellow,
+        "ts" | "tsx" | "c" | "h" | "cpp" | "hpp" | "cc" | "go" | "md" => theme.blue,
+        "css" | "scss" | "cs" | "kt" | "php" | "lua" => theme.magenta,
+        "sh" | "bash" | "zsh" | "fish" | "ps1" | "vue" | "csv" => theme.green,
+        "toml" | "json" | "yaml" | "yml" | "xml" | "ini" | "png" | "jpg" | "jpeg" | "gif"
+        | "webp" | "svg" => theme.cyan,
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

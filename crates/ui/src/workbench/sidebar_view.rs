@@ -1,8 +1,11 @@
+use super::bars_view::Which;
 use super::chat_tabs::ChatState;
 use super::files::file_name;
 use super::fs_ops::{DragGhost, DraggedPath};
 use super::{FsKind, Screen, SidebarMode, Status, Workbench};
 use crate::git::FileState;
+use crate::shape;
+use crate::shape::Corners as _;
 use crate::widgets::{self, dot, file_icon, glyph, icon_button, rail_button, section_label};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
@@ -31,19 +34,14 @@ impl Workbench {
     /// The narrow icon strip on the far left: sidebar modes on top, pages below.
     pub(crate) fn view_rail(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let on_bench = self.screen == Screen::Workbench;
-        let mode = |this: &Self, m: SidebarMode| on_bench && this.rail_shows(m);
-        let files = mode(self, SidebarMode::Files);
-        let search = mode(self, SidebarMode::Search);
-        let chats = mode(self, SidebarMode::Chats);
-        let git = mode(self, SidebarMode::Git);
-        let skills = self.screen == Screen::Skills;
-        let accounts = self.screen == Screen::Accounts;
-        let hosts = self.screen == Screen::Hosts;
-        let settings = self.screen == Screen::Settings;
-        let exts = self.screen == Screen::Extensions;
-        let attempts = self.screen == Screen::Attempts;
-
+        let buttons = |this: &Self, part: u8, cx: &mut Context<Self>| -> Vec<AnyElement> {
+            let ids = this.bars.rail.shown(part);
+            ids.into_iter()
+                .filter_map(|id| this.rail_item(id, cx))
+                .collect()
+        };
+        let top = buttons(self, 0, cx);
+        let bottom = buttons(self, 1, cx);
         div()
             .w(px(RAIL_WIDTH))
             .h_full()
@@ -56,23 +54,46 @@ impl Workbench {
             .bg(theme.title_bar)
             .border_r_1()
             .border_color(theme.sidebar_border)
-            .child(rail_button(
+            .children(top)
+            .child(div().flex_1())
+            .children(bottom)
+            .context_menu(self.bar_menu(Which::Rail, cx))
+    }
+
+    fn rail_item(&self, id: &'static str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme().clone();
+        let on_bench = self.screen == Screen::Workbench;
+        let mode = |this: &Self, m: SidebarMode| on_bench && this.rail_shows(m);
+        let files = mode(self, SidebarMode::Files);
+        let search = mode(self, SidebarMode::Search);
+        let chats = mode(self, SidebarMode::Chats);
+        let git = mode(self, SidebarMode::Git);
+        let skills = self.screen == Screen::Skills;
+        let accounts = self.screen == Screen::Accounts;
+        let hosts = self.screen == Screen::Hosts;
+        let settings = self.screen == Screen::Settings;
+        let exts = self.screen == Screen::Extensions;
+        let attempts = self.screen == Screen::Attempts;
+        Some(match id {
+            "files" => rail_button(
                 "rail-files",
                 IconName::Files,
                 "Explorer",
                 files,
                 &theme,
                 cx.listener(|this, _, _w, cx| this.rail_sidebar(SidebarMode::Files, cx)),
-            ))
-            .child(rail_button(
+            )
+            .into_any_element(),
+            "search" => rail_button(
                 "rail-search",
                 IconName::Search,
                 "Search",
                 search,
                 &theme,
                 cx.listener(|this, _, _w, cx| this.rail_sidebar(SidebarMode::Search, cx)),
-            ))
-            .child(rail_button(
+            )
+            .into_any_element(),
+            "git" => rail_button(
                 "rail-git",
                 IconName::GitBranch,
                 "Source Control",
@@ -85,16 +106,18 @@ impl Workbench {
                         this.show_source_control(window, cx);
                     }
                 }),
-            ))
-            .child(rail_button(
+            )
+            .into_any_element(),
+            "chats" => rail_button(
                 "rail-chats",
                 IconName::MessageSquare,
                 "Chats",
                 chats,
                 &theme,
                 cx.listener(|this, _, _w, cx| this.rail_sidebar(SidebarMode::Chats, cx)),
-            ))
-            .child(rail_button(
+            )
+            .into_any_element(),
+            "attempts" => rail_button(
                 "rail-attempts",
                 IconName::Columns2,
                 "Attempts: one task, several accounts",
@@ -108,17 +131,18 @@ impl Workbench {
                         this.open_attempts(window, cx);
                     }
                 }),
-            ))
-            .child(rail_button(
+            )
+            .into_any_element(),
+            "assistant" => rail_button(
                 "rail-assistant",
                 IconName::Bot,
                 "Assistant on your screen: talk to it, it does the work",
                 self.assistant.shown(),
                 &theme,
                 cx.listener(|this, _, window, cx| this.toggle_assistant(window, cx)),
-            ))
-            .child(div().flex_1())
-            .child(rail_button(
+            )
+            .into_any_element(),
+            "hosts" => rail_button(
                 "rail-hosts",
                 IconName::Globe,
                 "Remote hosts",
@@ -132,8 +156,9 @@ impl Workbench {
                     };
                     cx.notify();
                 }),
-            ))
-            .child(rail_button(
+            )
+            .into_any_element(),
+            "skills" => rail_button(
                 "rail-skills",
                 IconName::Wand,
                 "Skills",
@@ -147,8 +172,9 @@ impl Workbench {
                         this.open_skills(window, cx);
                     }
                 }),
-            ))
-            .child(rail_button(
+            )
+            .into_any_element(),
+            "extensions" => rail_button(
                 "rail-extensions",
                 IconName::Puzzle,
                 "Extensions",
@@ -162,8 +188,9 @@ impl Workbench {
                     };
                     cx.notify();
                 }),
-            ))
-            .child(rail_button(
+            )
+            .into_any_element(),
+            "settings" => rail_button(
                 "rail-settings",
                 IconName::Settings,
                 "Settings",
@@ -177,8 +204,9 @@ impl Workbench {
                     };
                     cx.notify();
                 }),
-            ))
-            .child(rail_button(
+            )
+            .into_any_element(),
+            "accounts" => rail_button(
                 "rail-accounts",
                 IconName::CircleUser,
                 "Accounts",
@@ -192,7 +220,10 @@ impl Workbench {
                     };
                     cx.notify();
                 }),
-            ))
+            )
+            .into_any_element(),
+            _ => return None,
+        })
     }
 
     /// Clicking the rail icon of the side bar view already showing hides the side bar.
@@ -403,10 +434,10 @@ impl Workbench {
             .flex_none()
             .items_center()
             .gap_2()
-            .h(px(if is_sub { 28. } else { 32. }))
+            .h(shape::row(if is_sub { 28. } else { 32. }))
             .pl_2p5()
             .pr_1()
-            .rounded_md()
+            .corners_md()
             .cursor_pointer()
             .text_sm()
             .when(is_sub, |d| d.ml_4())
@@ -616,7 +647,7 @@ impl Workbench {
                     .mb_2()
                     .px_3()
                     .py_2()
-                    .rounded_lg()
+                    .corners_lg()
                     .border_1()
                     .border_color(theme.warning)
                     .child(
@@ -761,19 +792,23 @@ impl Workbench {
         let kind_color = if is_dir {
             theme.primary.opacity(0.85)
         } else {
-            theme.muted_foreground
+            let color = self.settings.bool("file_icon_colors");
+            let color = color
+                .then(|| crate::widgets::file_icon_color(&e.name, theme))
+                .flatten();
+            color.unwrap_or(theme.muted_foreground)
         };
         div()
             .id(SharedString::from(e.path.to_string_lossy().into_owned()))
             .w_full()
-            .h(px(ROW_HEIGHT))
+            .h(shape::row(ROW_HEIGHT))
             .flex_none()
             .flex()
             .items_center()
             .gap_1p5()
             .pl(px(6. + depth as f32 * 14.))
             .pr_2()
-            .rounded_md()
+            .corners_md()
             .text_sm()
             .cursor_pointer()
             .when(is_active, |d| {
@@ -926,7 +961,7 @@ impl Workbench {
             .items_center()
             .gap_2()
             .px_3()
-            .rounded_md()
+            .corners_md()
             .border_1()
             .border_color(theme.border)
             .bg(theme.muted)
@@ -943,7 +978,7 @@ impl Workbench {
                 div()
                     .text_xs()
                     .px_1p5()
-                    .rounded_sm()
+                    .corners_sm()
                     .border_1()
                     .border_color(theme.border)
                     .child(if cfg!(target_os = "macos") {
@@ -1118,6 +1153,7 @@ impl Workbench {
                 .cursor_pointer()
                 .hover(|d| d.bg(theme.list_hover).text_color(theme.foreground))
         };
+        let bar = self.bars.status.clone();
         div()
             .flex_none()
             .flex()
@@ -1131,16 +1167,16 @@ impl Workbench {
             .border_color(theme.sidebar_border)
             .text_xs()
             .text_color(theme.muted_foreground)
-            .child(
+            .children(bar.shows("accounts").then(|| {
                 item("status-accounts")
                     .on_click(cx.listener(|this, _, _w, cx| {
                         this.screen = Screen::Accounts;
                         cx.notify();
                     }))
                     .child(dot(health))
-                    .child(format!("{ready}/{total} accounts ready")),
-            )
-            .children(selected.map(|(text, tip)| {
+                    .child(format!("{ready}/{total} accounts ready"))
+            }))
+            .children(selected.filter(|_| bar.shows("usage")).map(|(text, tip)| {
                 div()
                     .id("status-usage")
                     .px_2()
@@ -1167,19 +1203,19 @@ impl Workbench {
                 }
                 _ => None,
             })
-            .children(branch.map(|b| item("status-git").child(b)))
+            .children(branch.filter(|_| bar.shows("git")).map(|b| item("status-git").child(b)))
             .children(self.view_blame(cx))
             .child(div().flex_1())
             .children({
                 let (errors, warnings) = self.problem_counts();
-                (errors + warnings > 0).then(|| {
+                (errors + warnings > 0 && bar.shows("problems")).then(|| {
                     item("status-problems")
                         .on_click(cx.listener(|this, _, window, cx| this.show_problems(window, cx)))
                         .when(errors > 0, |d| d.text_color(theme.danger))
                         .child(format!("{errors} errors  ·  {warnings} warnings"))
                 })
             })
-            .children(self.lsp_status().map(|(text, bad)| {
+            .children(self.lsp_status().filter(|_| bar.shows("lsp")).map(|(text, bad)| {
                 div()
                     .px_2()
                     .max_w(px(360.))
@@ -1187,7 +1223,7 @@ impl Workbench {
                     .when(bad, |d| d.text_color(theme.warning))
                     .child(text)
             }))
-            .children(indent)
+            .children(indent.filter(|_| bar.shows("indent")))
             .children(encoding.map(|label| {
                 let active = self.active;
                 item("status-encoding")
@@ -1200,7 +1236,11 @@ impl Workbench {
                     .on_click(cx.listener(move |this, _, _w, cx| this.convert_to_utf8(active, cx)))
                     .child(label)
             }))
-            .children(file.map(|f| div().px_2().truncate().child(f)))
+            .children(
+                file.filter(|_| bar.shows("file"))
+                    .map(|f| div().px_2().truncate().child(f)),
+            )
+            .context_menu(self.bar_menu(Which::Status, cx))
     }
 }
 

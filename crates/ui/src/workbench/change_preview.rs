@@ -1,6 +1,7 @@
 //! The card shown when hovering a changed file (the chat's "Agent changed N files" panel and
 //! the Source Control lists): what kind of change it is, how many lines, and the first lines
 //! of the diff.
+use crate::shape::Corners as _;
 use crate::widgets::file_icon;
 use gpui_kit::component::Size;
 use gpui_kit::component::*;
@@ -194,7 +195,7 @@ impl Render for ChangePreview {
         div()
             .min_w(px(300.))
             .max_w(px(560.))
-            .rounded_lg()
+            .corners_lg()
             .border_1()
             .border_color(theme.border)
             .bg(theme.popover)
@@ -235,7 +236,7 @@ impl Render for ChangePreview {
                         div()
                             .flex_none()
                             .px_1p5()
-                            .rounded_sm()
+                            .corners_sm()
                             .bg(theme.muted)
                             .text_color(theme.muted_foreground)
                             .child(n)
@@ -244,7 +245,7 @@ impl Render for ChangePreview {
                         div()
                             .flex_none()
                             .px_1p5()
-                            .rounded_sm()
+                            .corners_sm()
                             .bg(badge_color.opacity(0.15))
                             .text_color(badge_color)
                             .child(badge),

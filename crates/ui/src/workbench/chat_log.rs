@@ -10,6 +10,7 @@ use super::chat_rows::{heights_between, Look, Part, Rows};
 use super::chat_view::tool_line;
 use super::choices::is_answer;
 use super::Workbench;
+use crate::shape::Corners as _;
 use crate::widgets::icon_button;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
@@ -439,7 +440,8 @@ impl Workbench {
         self.settings.int("chat_font_size").hash(&mut h);
         let theme = cx.theme();
         format!(
-            "{:?}{:?}{:?}{:?}{:?}",
+            "{:?}{:?}{:?}{:?}{:?}{:?}",
+            theme.radius,
             theme.background,
             theme.foreground,
             theme.primary,
@@ -536,7 +538,7 @@ fn bubble(
                     .max_w(relative(0.88))
                     .px_3()
                     .py_2()
-                    .rounded_xl()
+                    .corners_xl()
                     .bg(theme.primary.opacity(0.14))
                     .border_1()
                     .border_color(theme.primary.opacity(0.28))

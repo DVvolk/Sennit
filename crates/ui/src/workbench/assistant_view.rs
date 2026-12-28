@@ -1,6 +1,7 @@
 //! How the floating assistant looks: a round button that unfolds into a bubble. It has a window of
 //! its own above all others, as large as what it shows, so it blocks nothing else.
 use super::Workbench;
+use crate::shape::Corners as _;
 use crate::widgets::icon_button;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
@@ -574,7 +575,7 @@ fn notice(text: &str, color: Hsla) -> Div {
     div()
         .px_3()
         .py_2()
-        .rounded_lg()
+        .corners_lg()
         .bg(color.opacity(0.12))
         .text_xs()
         .child(text.to_string())

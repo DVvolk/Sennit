@@ -4,6 +4,7 @@ use super::{Screen, Workbench};
 use crate::bridge;
 use crate::ext_completions::ExtCompletions;
 use crate::ext_info::ExtSource;
+use crate::shape::Corners as _;
 use crate::widgets;
 use extensions::{CallContext, Installed, Integrity, Permission, Report, Risk, Runtime, Snippet};
 use gpui_kit::assets::IconName;
@@ -260,15 +261,6 @@ impl Workbench {
             };
         let provider = self.completion_hook(path, provider);
         editor.update(cx, |e, _| e.lsp_mut().completion_provider = provider);
-    }
-
-    // ---- themes ----
-
-    pub(crate) fn choose_theme(&mut self, choice: String, cx: &mut Context<Self>) {
-        let _ = self.db.set_setting("theme", &choice);
-        self.theme_choice = choice;
-        self.refresh_look(cx);
-        cx.notify();
     }
 
     // ---- install flow ----
@@ -606,7 +598,7 @@ impl Workbench {
                     .gap_2()
                     .px_2()
                     .py_1p5()
-                    .rounded_md()
+                    .corners_md()
                     .cursor_pointer()
                     .hover(|d| d.bg(theme.list_hover))
                     .child(
@@ -654,7 +646,7 @@ impl Workbench {
                 .child(
                     div()
                         .w(px(520.))
-                        .rounded_xl()
+                        .corners_xl()
                         .border_1()
                         .border_color(theme.border)
                         .bg(theme.popover)

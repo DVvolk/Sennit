@@ -25,6 +25,8 @@ pub struct Look {
     pub code_font: String,
     /// A background picture is shown behind the panels.
     pub picture: bool,
+    /// The setting `corners`; `crate::shape` holds what it means.
+    pub corners: String,
 }
 
 /// The fonts before the user chose any.
@@ -124,8 +126,8 @@ pub fn apply(cx: &mut App, look: &Look) -> Result<Value, String> {
     }
     theme_now.font_size = px(look.font_size);
     theme_now.mono_font_size = px(13.);
-    theme_now.radius = px(8.);
-    theme_now.radius_lg = px(12.);
+    theme_now.radius = crate::shape::radius(8.);
+    theme_now.radius_lg = crate::shape::radius(12.);
     theme_now.shadow = false;
     Ok(theme)
 }

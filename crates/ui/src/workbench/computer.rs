@@ -2,6 +2,7 @@
 //! `desktop` crate does the work, in a process of its own that Claude talks to). There is one mouse,
 //! so one chat has it at a time. Off by default and never saved: a restart turns it off.
 use super::Workbench;
+use crate::shape::Corners as _;
 use crate::widgets::icon_button;
 use agents::mcp::{McpServer, Transport};
 use gpui_kit::assets::IconName;
@@ -165,7 +166,7 @@ impl Workbench {
                 .gap_2()
                 .px_3()
                 .py_2()
-                .rounded_lg()
+                .corners_lg()
                 .border_1()
                 .border_color(color.opacity(0.55))
                 .bg(color.opacity(0.10))

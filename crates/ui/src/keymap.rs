@@ -469,6 +469,14 @@ pub static COMMANDS: &[Command] = &[
         wb::NewTerminal
     ),
     cmd!(
+        "toggle_zen",
+        "Toggle Zen mode",
+        "View",
+        "f11",
+        false,
+        wb::ToggleZen
+    ),
+    cmd!(
         "toggle_agent_view",
         "Switch between editor and agent view",
         "View",

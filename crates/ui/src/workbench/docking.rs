@@ -4,6 +4,7 @@
 //! is saved as settings (`crate::layout`).
 use super::Workbench;
 use crate::layout::{pick_target, Dock, DropTarget, Layout, Panel, Rect, ORDER_SETTING};
+use crate::shape::Corners as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable, ResizableState};
 use gpui_kit::component::*;
@@ -26,7 +27,7 @@ impl Render for PanelGhost {
             div()
                 .px_2()
                 .py_1()
-                .rounded_md()
+                .corners_md()
                 .bg(theme.primary)
                 .text_color(theme.primary_foreground)
                 .text_xs()
@@ -144,6 +145,9 @@ impl Workbench {
     /// own panel stays as the user left it.
     pub(crate) fn show_chat_pane(&mut self) {
         if !self.agent_view.active {
+            self.end_zen();
+        }
+        if !self.agent_view.active {
             self.open_chat_pane();
         }
     }
@@ -155,6 +159,15 @@ impl Workbench {
     }
 
     pub(crate) fn toggle_chat_pane(&mut self, cx: &mut Context<Self>) {
+        let there = if self.agent_view.active {
+            self.agent_view.changes
+        } else {
+            self.chat_visible()
+        };
+        if self.end_zen() && there {
+            cx.notify();
+            return;
+        }
         if self.agent_view.active {
             // The chat itself is always there; the pane beside it is what can go.
             self.toggle_agent_changes(cx);
@@ -193,6 +206,10 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if self.zen_shown() {
+            self.shown_panels.clear();
+            return self.view_editor(window, cx).into_any_element();
+        }
         let lay = self.panel_layout();
         let mut shown = Vec::new();
         if self.sidebar_shown() {

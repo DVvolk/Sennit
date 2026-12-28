@@ -358,6 +358,15 @@ On top of it Settings > Appearance (`workbench/appearance.rs`) stores only the c
 Whether the look counts as light or dark follows from how bright the window color is. The terminal gets its colors from the same file (`"terminal"`), as the global `TermColors`.
 `refresh_look` is the only way to apply a look, and does nothing when it did not change.
 
+Which theme that is: the one of the open project (`project_look:<project>`, which can also name an accent), else, with `follow_system`, `theme_light` or `theme_dark`, else `theme`.
+Saved looks (`looks.rs`, setting `looks`) hold the theme choices, colors, picture and the settings in `looks::SETTINGS`; a new setting about looks belongs in that list. An exported file may come from anyone:
+only known settings and valid colors are read from it, and its picture must decode before it is stored under `backgrounds/` with a name of our own.
+Corners and row heights (`shape.rs`) are process-wide, because nearly every view needs them: write `.corners_md()` instead of `.rounded_md()`, and `shape::row(26.)` for a list row.
+
+### Zen mode and the bars
+Zen mode (`workbench/zen.rs`) only leaves the panels out while drawing (`zen_shown`), so there is no state to restore. What opens a panel calls `end_zen`. The title bar goes only when the window really fills the screen, otherwise it could not be moved or closed.
+The items of the left bar and the status bar are in `bars.rs`; a new one goes in its list there and in `rail_item` or `view_statusbar`.
+
 The background picture (`background_picture`, `background_strength`) is read on a worker thread and drawn once, behind everything; with a picture the panels are painted see-through (`PANELS`),
 but not menus, cards and the line numbers, because long lines scroll underneath those. The file is not copied: when it is gone, there is no picture.
 A GIF or animated WebP (`moving_picture.rs`) is decoded up front to at most 20 frames a second and 256 MB in all (scaled down to fit, refused when too long). A timer (`player`) shows each frame when it is due,

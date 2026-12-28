@@ -120,11 +120,20 @@ impl Workbench {
                     .child(
                         Icon::new(file_icon(&name))
                             .with_size(Size::Small)
-                            .text_color(if active {
-                                theme.primary
-                            } else {
-                                theme.muted_foreground
-                            }),
+                            .text_color(
+                                if let Some(c) = self
+                                    .settings
+                                    .bool("file_icon_colors")
+                                    .then(|| crate::widgets::file_icon_color(&name, &theme))
+                                    .flatten()
+                                {
+                                    c
+                                } else if active {
+                                    theme.primary
+                                } else {
+                                    theme.muted_foreground
+                                },
+                            ),
                     )
                     .child(div().when(preview, |d| d.italic()).child(name))
                     .child(
@@ -255,6 +264,7 @@ pub(crate) fn tab_body(
     tab: &Tab,
     editor: &Entity<EditorState>,
     code_size: Pixels,
+    (line_height, ligatures): (f32, bool),
     cx: &App,
 ) -> AnyElement {
     match &tab.image {
@@ -263,6 +273,10 @@ pub(crate) fn tab_body(
             .h(relative(1.))
             .bordered(false)
             .text_size(code_size)
+            .line_height(relative(line_height))
+            .when(!ligatures, |e| {
+                e.font_features(FontFeatures::disable_ligatures())
+            })
             .into_any_element(),
     }
 }

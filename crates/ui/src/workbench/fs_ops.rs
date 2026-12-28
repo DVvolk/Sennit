@@ -2,6 +2,7 @@
 use super::files::file_name;
 use super::{FsKind, FsPrompt, SidebarMode, Workbench};
 use crate::bridge;
+use crate::shape::Corners as _;
 use gpui_kit::component::button::*;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::*;
@@ -72,7 +73,7 @@ impl Render for DragGhost {
             div()
                 .px_2()
                 .py_1()
-                .rounded_md()
+                .corners_md()
                 .border_1()
                 .border_color(theme.border)
                 .bg(theme.popover)
@@ -490,7 +491,7 @@ impl Workbench {
             .flex_col()
             .gap_2()
             .p_3()
-            .rounded_lg()
+            .corners_lg()
             .border_1()
             .border_color(theme.border)
             .bg(theme.secondary)

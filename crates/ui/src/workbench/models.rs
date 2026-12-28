@@ -1,6 +1,7 @@
 //! Model and effort choice per provider, and the model picker opened from the composer.
 use super::*;
 use crate::bridge;
+use crate::shape::Corners as _;
 use crate::widgets;
 use agents::cursor::{self, Model};
 use agents::models::{
@@ -318,7 +319,7 @@ impl Workbench {
                     .gap_2()
                     .px_2()
                     .py_1p5()
-                    .rounded_md()
+                    .corners_md()
                     .cursor_pointer()
                     .hover(|d| d.bg(theme.list_hover))
                     .child(div().w(px(16.)).children(
@@ -353,7 +354,7 @@ impl Workbench {
                 .child(
                     div()
                         .w(px(560.))
-                        .rounded_xl()
+                        .corners_xl()
                         .border_1()
                         .border_color(theme.border)
                         .bg(theme.popover)

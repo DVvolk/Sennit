@@ -1,6 +1,7 @@
 //! Pop-ups in the bottom right corner for notices and errors. They close with the X, and
 //! on their own after a while.
 use super::Workbench;
+use crate::shape::Corners as _;
 use crate::widgets::icon_button;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::*;
@@ -110,7 +111,7 @@ impl Workbench {
                 _ => theme.danger,
             };
             stack = stack.child(
-                div().rounded_lg().bg(theme.popover).shadow_lg().child(
+                div().corners_lg().bg(theme.popover).shadow_lg().child(
                     div()
                         .flex()
                         .items_start()
@@ -118,7 +119,7 @@ impl Workbench {
                         .pl_3()
                         .pr_1()
                         .py_2()
-                        .rounded_lg()
+                        .corners_lg()
                         .border_1()
                         .border_color(color.opacity(0.45))
                         .bg(color.opacity(0.1))

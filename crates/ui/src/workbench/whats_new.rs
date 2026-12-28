@@ -1,5 +1,6 @@
 //! The "What's new" pop-up after an update (the text is in `crate::whats_new`).
 use super::Workbench;
+use crate::shape::Corners as _;
 use crate::whats_new::Notes;
 use gpui_kit::component::button::*;
 use gpui_kit::component::*;
@@ -62,7 +63,7 @@ impl Workbench {
         );
         let card = div()
             .w(px(440.))
-            .rounded_xl()
+            .corners_xl()
             .border_1()
             .border_color(theme.border)
             .bg(theme.popover)

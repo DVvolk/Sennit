@@ -6,6 +6,7 @@ use super::restore::{sidebar_mode, sidebar_name};
 use super::{Screen, SidebarMode, Workbench};
 use crate::agent_view::SETTING;
 use crate::layout::Panel;
+use crate::shape::Corners as _;
 use crate::widgets::{empty_state, icon_button, section_label};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
@@ -122,6 +123,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if self.zen_shown() {
+            return self.view_chat(window, cx).into_any_element();
+        }
         let (list, changes) = (self.agent_view.list, self.agent_view.changes);
         let (list_w, changes_w) = (self.agent_view.list_width, self.agent_view.changes_width);
         let list = list.then(|| self.view_sidebar(window, cx).into_any_element());
@@ -251,7 +255,7 @@ impl Workbench {
                 .h_full()
                 .flex()
                 .items_center()
-                .rounded_sm()
+                .corners_sm()
                 .cursor_pointer()
                 .when(on, |d| {
                     d.bg(theme.background)
@@ -273,7 +277,7 @@ impl Workbench {
             .items_center()
             .h(px(24.))
             .p_0p5()
-            .rounded_md()
+            .corners_md()
             .bg(theme.muted)
             .text_xs()
             .text_color(theme.muted_foreground)

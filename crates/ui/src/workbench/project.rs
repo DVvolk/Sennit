@@ -111,6 +111,7 @@ impl Workbench {
         if from == project {
             return;
         }
+        self.load_project_look(cx);
         let chat_was_open = self.chat_visible();
         // Files opened before any folder was stay open.
         if from.is_some() {

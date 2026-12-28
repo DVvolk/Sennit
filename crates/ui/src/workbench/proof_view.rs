@@ -4,6 +4,7 @@
 use super::{ChangeRow, Workbench};
 use crate::attempts;
 use crate::proof::{self, Job, Mark, Part};
+use crate::shape::Corners as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -908,7 +909,7 @@ impl Workbench {
                 .max_h(px(120.))
                 .overflow_y_scroll()
                 .p_2()
-                .rounded_md()
+                .corners_md()
                 .bg(theme.background)
                 .font_family(theme.mono_font_family.clone());
             for l in h.lines.iter().take(60) {

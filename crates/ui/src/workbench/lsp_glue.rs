@@ -7,6 +7,7 @@ use super::Workbench;
 use crate::bridge;
 use crate::ext_info::ExtSource;
 use crate::lsp_providers::{Doc, EditorDefinition, EditorHover, LspCodeActions, LspCompletion};
+use crate::shape::Corners as _;
 use gpui_kit::component::input::{EditorState, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, RopeExt};
 use gpui_kit::*;
@@ -812,7 +813,7 @@ impl Workbench {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .rounded_lg()
+                        .corners_lg()
                         .border_1()
                         .border_color(theme.border)
                         .bg(theme.popover)

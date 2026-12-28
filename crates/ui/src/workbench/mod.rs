@@ -14,6 +14,7 @@ pub(crate) mod assistant;
 mod assistant_view;
 mod attempt_proof;
 mod attempts_view;
+mod bars_view;
 mod change_preview;
 mod chat;
 mod chat_extras;
@@ -35,6 +36,7 @@ pub(crate) use editor_cmds::{
     MoveLineUp, SelectAllMatches, SelectNextMatch, SplitEditor, ToggleComment,
     ToggleMarkdownPreview,
 };
+mod looks_view;
 mod lsp_glue;
 mod side_pane;
 pub(crate) use lsp_glue::{FindReferences, QuickFix, RenameSymbol, ShowProblems};
@@ -47,6 +49,7 @@ pub(crate) use side_pane::SidePane;
 pub(crate) use signature::ParameterHints;
 pub(crate) use snippet_stops::{Offer, Offers};
 pub(crate) use symbols::{FileOutline, FindSymbol};
+pub(crate) use zen::ToggleZen;
 mod editor_view;
 mod ext_page;
 mod ext_settings;
@@ -97,6 +100,7 @@ mod voice_view;
 mod watch;
 mod welcome;
 mod whats_new;
+mod zen;
 
 /// Wraps a scroll box that sits inside a scrolling page so the mouse wheel over it scrolls
 /// only the box. gpui hands a wheel event to every scroll container under the mouse; the
@@ -780,6 +784,10 @@ pub struct Workbench {
     pub(crate) sidebar_wanted: bool,
     /// The side bar was closed with its bar's close button.
     pub(crate) sidebar_closed: bool,
+    pub(crate) zen: Option<zen::Zen>,
+    pub(crate) bars: bars_view::Bars,
+    pub(crate) looks: looks_view::Looks,
+    pub(crate) project_look: looks_view::ProjectLook,
     /// Panels on screen and their areas (window pixels), for the drop hit test.
     pub(crate) shown_panels: Vec<crate::layout::Panel>,
     pub(crate) panel_rects: Vec<(crate::layout::Panel, Bounds<Pixels>)>,
@@ -1045,6 +1053,8 @@ impl Workbench {
             .ok()
             .flatten()
             .unwrap_or_default();
+        let bars = bars_view::Bars::load(&db);
+        let looks = looks_view::Looks::load(&db);
         let mut recent = crate::recent::parse(
             &db.get_setting(crate::recent::SETTING)
                 .ok()
@@ -1296,6 +1306,10 @@ impl Workbench {
             panel_order,
             sidebar_wanted: false,
             sidebar_closed: false,
+            zen: None,
+            bars,
+            looks,
+            project_look: Default::default(),
             shown_panels: Vec::new(),
             panel_rects: Vec::new(),
             dock_area: Bounds::default(),
@@ -1440,7 +1454,13 @@ impl Workbench {
                 cx,
             );
         }
+        this.system_appearance(window.appearance(), cx);
+        cx.observe_window_appearance(window, |this, window, cx| {
+            this.system_appearance(window.appearance(), cx)
+        })
+        .detach();
         this.apply_settings(window, cx);
+        this.load_project_look(cx);
         this.load_background_picture(cx);
         this.background_window_active(window.is_window_active(), cx);
         cx.observe_window_activation(window, |this, window, cx| {
@@ -1474,6 +1494,11 @@ impl Workbench {
         #[cfg(debug_assertions)] // developer aid: compiled out of release builds
         if let Ok(t) = std::env::var("SENNIT_SETTINGS_TAB") {
             this.settings_tab = t.parse().unwrap_or(0);
+        }
+        // Imports a saved look, as "Import…" does after picking the file.
+        #[cfg(debug_assertions)] // developer aid: compiled out of release builds
+        if let Ok(file) = std::env::var("SENNIT_IMPORT_LOOK") {
+            this.import_look(file.into(), cx);
         }
         #[cfg(debug_assertions)] // developer aid: compiled out of release builds
         if let Ok(t) = std::env::var("SENNIT_THEME") {
@@ -1591,6 +1616,7 @@ impl Workbench {
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _t = crate::perf::timer("render (whole workbench)", 4);
+        self.settle_zen(window, cx);
         self.sync_chat_log(cx);
         self.return_focus(window, cx);
         #[cfg(debug_assertions)]
@@ -1625,13 +1651,19 @@ impl Render for Workbench {
             Screen::Workbench => self.view_docked(chat_open, terminal_open, window, cx),
         };
 
-        let rail = self.view_rail(cx);
+        let zen = self.zen_shown();
+        let rail = (!zen).then(|| self.view_rail(cx).into_any_element());
+        // Without its title bar a window can only be left this way when it fills the screen.
+        let titlebar = (!zen || !window.is_fullscreen())
+            .then(|| self.view_titlebar(window, cx).into_any_element());
+        let status_bar = !zen && self.settings.bool("show_status_bar");
         let main_pane = div().flex_1().min_w_0().h_full().child(main);
         let root = div().id("workbench").key_context("Workbench");
         let root = editor_cmds::register(root, cx);
         let root = snippet_stops::register(root, cx);
         let root = save_as::register(root, cx);
         let root = blame::register(root, cx);
+        let root = zen::register(root, cx);
         symbols::register(
             appearance::register(signature::register(lsp_glue::register(root, cx), cx), cx),
             cx,
@@ -1778,13 +1810,16 @@ impl Render for Workbench {
         .text_color(theme.foreground)
         .children(self.view_background_picture())
         .child(self.fallback.element())
-        .child(self.view_titlebar(window, cx))
-        .child(div().flex_1().min_h_0().flex().child(rail).child(main_pane))
-        .children(
-            self.settings
-                .bool("show_status_bar")
-                .then(|| self.view_statusbar(window, cx)),
+        .children(titlebar)
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .children(rail)
+                .child(main_pane),
         )
+        .children(status_bar.then(|| self.view_statusbar(window, cx)))
         .children(self.view_toasts(cx))
         .children(self.view_scm_diff_popup(window, cx))
         .children(self.view_palette(window, cx))

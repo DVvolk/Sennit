@@ -1,6 +1,7 @@
 //! The terminal pane: drawing the screen, keyboard, mouse, scrolling, copy and paste.
 use super::Workbench;
 use crate::colors::TermColors;
+use crate::shape::Corners as _;
 use crate::term_split::drop_spot;
 use crate::terminal_keys::{keystroke_bytes, mouse_bytes, MouseEvent};
 use gpui_kit::component::button::*;
@@ -257,6 +258,11 @@ fn rgb_to_hsla(rgb: u32) -> Hsla {
 
 impl Workbench {
     pub(crate) fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.end_zen() && self.show_terminal && self.terminal.is_some() {
+            self.focus_active_terminal(window, cx);
+            cx.notify();
+            return;
+        }
         if self.terminal.is_none() {
             self.start_terminal(window, cx);
             self.show_terminal = self.terminal.is_some();
@@ -447,7 +453,8 @@ impl Workbench {
         cx.notify();
     }
 
-    fn focus_active_terminal(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn focus_active_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_zen();
         if let Some(p) = &self.terminal {
             p.focus.focus(window, cx);
         }
@@ -856,7 +863,9 @@ impl Workbench {
             .advance(fid, font_size, 'm')
             .map(|s| f32::from(s.width))
             .unwrap_or(8.0);
-        let cell_h = f32::from((font_size * 1.45).round());
+        let cell_h = f32::from(
+            (font_size * self.settings.int("terminal_line_height") as f32 / 100.).round(),
+        );
 
         let look = Look {
             colors: TermColors::current(cx),
@@ -864,6 +873,7 @@ impl Workbench {
             cell_h,
             font_size,
             family: theme.mono_font_family.clone(),
+            ligatures: self.settings.bool("ligatures"),
             cursor_style,
         };
         let shown = self.shown_terminals();
@@ -1123,7 +1133,7 @@ impl Workbench {
                         .h(px(22.))
                         .pl_2()
                         .pr_0p5()
-                        .rounded_md()
+                        .corners_md()
                         .text_xs()
                         .cursor_pointer()
                         .when(active, |d| {
@@ -1203,7 +1213,7 @@ impl Workbench {
                             .flex_1()
                             .min_w(px(24.))
                             .h(px(22.))
-                            .rounded_md()
+                            .corners_md()
                             .drag_over::<super::tab_drag::DraggedTermTab>(move |s, _, _, _| {
                                 s.bg(tint)
                             })
@@ -1440,6 +1450,7 @@ struct Look {
     cell_h: f32,
     font_size: Pixels,
     family: SharedString,
+    ligatures: bool,
     cursor_style: String,
     colors: TermColors,
 }
@@ -1477,7 +1488,10 @@ fn pane_layers(p: &TerminalPane, look: &Look, focused: bool, theme: &Theme) -> V
         .flex_col()
         .font_family(look.family.clone())
         .text_size(look.font_size)
-        .line_height(px(cell_h));
+        .line_height(px(cell_h))
+        .when(!look.ligatures, |d| {
+            d.font_features(FontFeatures::disable_ligatures())
+        });
     for row in rows {
         grid = grid.child(
             div()
@@ -1530,7 +1544,7 @@ fn pane_layers(p: &TerminalPane, look: &Look, focused: bool, theme: &Theme) -> V
                 .top_1()
                 .px_2()
                 .py_0p5()
-                .rounded_md()
+                .corners_md()
                 .bg(theme.secondary)
                 .text_xs()
                 .text_color(theme.muted_foreground)
@@ -1546,7 +1560,7 @@ fn pane_layers(p: &TerminalPane, look: &Look, focused: bool, theme: &Theme) -> V
                 .left_2()
                 .px_2()
                 .py_1()
-                .rounded_md()
+                .corners_md()
                 .bg(theme.secondary)
                 .text_sm()
                 .text_color(theme.warning)

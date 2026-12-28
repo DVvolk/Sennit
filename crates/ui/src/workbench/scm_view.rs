@@ -3,6 +3,8 @@
 use super::scm_ops::{ScmConfirm, ScmPrompt};
 use super::Workbench;
 use crate::git::{self, Change, GitStatus};
+use crate::shape;
+use crate::shape::Corners as _;
 use crate::widgets::icon_button;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
@@ -247,7 +249,7 @@ impl Workbench {
                 .flex_col()
                 .gap_1p5()
                 .p_2()
-                .rounded_lg()
+                .corners_lg()
                 .border_1()
                 .border_color(theme.warning.opacity(0.5))
                 .bg(theme.warning.opacity(0.1))
@@ -291,7 +293,7 @@ impl Workbench {
                 .flex_col()
                 .gap_1p5()
                 .p_2()
-                .rounded_lg()
+                .corners_lg()
                 .border_1()
                 .border_color(theme.warning.opacity(0.5))
                 .bg(theme.warning.opacity(0.1))
@@ -387,7 +389,7 @@ impl Workbench {
                 .flex_col()
                 .gap_1p5()
                 .p_2()
-                .rounded_lg()
+                .corners_lg()
                 .border_1()
                 .border_color(theme.border)
                 .bg(theme.secondary)
@@ -438,7 +440,7 @@ impl Workbench {
                 .flex_col()
                 .gap_1p5()
                 .p_2()
-                .rounded_lg()
+                .corners_lg()
                 .border_1()
                 .border_color(theme.danger.opacity(0.5))
                 .bg(theme.danger.opacity(0.1))
@@ -496,7 +498,7 @@ impl Workbench {
                     .flex_col()
                     .gap_0p5()
                     .p_1()
-                    .rounded_md()
+                    .corners_md()
                     .border_1()
                     .border_color(theme.danger.opacity(0.35))
                     .child(div().text_sm().truncate().child(c.rel.clone()))
@@ -631,7 +633,7 @@ impl Workbench {
                         .flex()
                         .items_center()
                         .gap_1()
-                        .h(px(26.))
+                        .h(shape::row(26.))
                         .px_1()
                         .text_sm()
                         .child(div().flex_1().min_w_0().truncate().child(s.message.clone()))
@@ -842,7 +844,7 @@ impl Workbench {
                                 .id(("tag", i))
                                 .flex_1()
                                 .min_w_0()
-                                .rounded_md()
+                                .corners_md()
                                 .cursor_pointer()
                                 .hover(|d| d.bg(theme.list_hover))
                                 .on_click(cx.listener(move |this, _, w, cx| {
@@ -901,7 +903,7 @@ impl Workbench {
                         .flex_col()
                         .px_1()
                         .py_0p5()
-                        .rounded_md()
+                        .corners_md()
                         .cursor_pointer()
                         .hover(|d| d.bg(theme.list_hover))
                         .on_click(cx.listener(move |this, _, w, cx| {

@@ -5,6 +5,7 @@ use super::{Screen, SidePane, Workbench};
 use crate::bridge;
 use crate::encoding::Encoding;
 use crate::indent::FileStyle;
+use crate::shape::Corners as _;
 use crate::untitled;
 use crate::widgets::icon_button;
 use gpui_kit::assets::IconName;
@@ -411,7 +412,7 @@ impl Workbench {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .rounded_lg()
+                        .corners_lg()
                         .border_1()
                         .border_color(theme.border)
                         .bg(theme.popover)

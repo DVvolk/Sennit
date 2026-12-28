@@ -1,7 +1,10 @@
 //! Settings > Appearance: the theme, the user's own colors and background picture.
 use super::Workbench;
 use crate::colors::{self, Colors, Entry, ENTRIES, GROUPS};
+use crate::looks::SavedLook;
 use crate::moving_picture::{self, Moving};
+use crate::settings::Kind;
+use crate::shape::Corners as _;
 use crate::theme::Look;
 use crate::themes::{self, Preset};
 use crate::widgets;
@@ -24,6 +27,9 @@ const CODE_KEY: &str = "code_theme";
 const PICTURE_KEY: &str = "background_picture";
 const STRENGTH_KEY: &str = "background_strength";
 const MOVES_KEY: &str = "background_moves";
+const THEME_KEY: &str = "theme";
+const LIGHT_KEY: &str = "theme_light";
+const DARK_KEY: &str = "theme_dark";
 /// Limits for a background picture: file size, and pixels per side (what graphics cards take).
 const PICTURE_BYTES: u64 = 40 * 1024 * 1024;
 const PICTURE_SIDE: u32 = 8192;
@@ -34,7 +40,16 @@ pub(crate) struct Appearance {
     colors: Colors,
     /// The code theme's id, or empty.
     code: String,
+    /// The themes for the system's light and dark mode, once chosen.
+    light: Option<String>,
+    dark: Option<String>,
+    /// The mode the system is in now.
+    system_light: bool,
+    /// Which of the two the theme chooser sets.
+    choosing_light: bool,
     picture_path: Option<PathBuf>,
+    /// Accents that go with the picture.
+    accents: Vec<Hsla>,
     picture: Option<Picture>,
     /// The file being read; a new one takes its place.
     reading: Option<Task<()>>,
@@ -85,9 +100,12 @@ impl Appearance {
     pub(crate) fn load(db: &Db) -> Self {
         let get = |key| db.get_setting(key).ok().flatten().unwrap_or_default();
         let path = get(PICTURE_KEY);
+        let set = |key| db.get_setting(key).ok().flatten();
         Self {
             colors: colors::load(&get(COLORS_KEY)),
             code: get(CODE_KEY),
+            light: set(LIGHT_KEY),
+            dark: set(DARK_KEY),
             picture_path: (!path.is_empty()).then(|| path.into()),
             moves: get(MOVES_KEY) != "0",
             strength: get(STRENGTH_KEY).parse().unwrap_or(30).clamp(5, 100),
@@ -96,46 +114,213 @@ impl Appearance {
     }
 }
 
-/// Reads a background picture; without `play` only the first frame of an animation.
-fn read_picture(path: &Path, play: bool) -> Result<Picture, String> {
-    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
-    if size > PICTURE_BYTES {
-        return Err("The file is larger than 40 MB.".into());
+/// The picture in `bytes` if it can be a background.
+pub(super) fn usable_picture(bytes: Vec<u8>) -> Result<super::image_tab::ImageFile, String> {
+    if bytes.len() as u64 > PICTURE_BYTES {
+        return Err("The picture is larger than 40 MB.".into());
     }
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let file = super::image_tab::decode(bytes)?;
     if file.width.max(file.height) > PICTURE_SIDE {
         return Err(format!(
-            "It is {} × {} pixels; at most {PICTURE_SIDE} per side works.",
+            "The picture is {} × {} pixels; at most {PICTURE_SIDE} per side works.",
             file.width, file.height
         ));
     }
-    let (bytes, format) = (&file.image.bytes, file.image.format);
-    if moving_picture::can_move(bytes, format) {
-        return moving_picture::decode(bytes, format, play).map(Picture::Moving);
+    Ok(file)
+}
+
+/// Reads a background picture and the accents that go with it; without `play` only the first
+/// frame of an animation.
+fn read_picture(path: &Path, play: bool) -> Result<(Picture, Vec<Hsla>), String> {
+    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if size > PICTURE_BYTES {
+        return Err("The picture is larger than 40 MB.".into());
     }
-    Ok(Picture::Still(file.image))
+    let file = usable_picture(std::fs::read(path).map_err(|e| e.to_string())?)?;
+    let (bytes, format) = (&file.image.bytes, file.image.format);
+    let accents = image::load_from_memory(bytes)
+        .map(|i| {
+            let small = i.thumbnail(96, 96).into_rgba8();
+            crate::picture_colors::accents(small.pixels().map(|p| p.0))
+        })
+        .unwrap_or_default();
+    let picture = if moving_picture::can_move(bytes, format) {
+        Picture::Moving(moving_picture::decode(bytes, format, play)?)
+    } else {
+        Picture::Still(file.image)
+    };
+    Ok((picture, accents))
 }
 
 impl Workbench {
+    /// The file and name of an extension's theme that was saved as `choice`.
+    fn extension_theme(&self, choice: &str) -> Option<(String, String)> {
+        let mut all = self.ext.themes.iter();
+        let t = all.find(|t| format!("{}::{}", t.ext_id, t.name) == choice)?;
+        Some((t.json.to_string(), t.name.to_string()))
+    }
+
+    pub(super) fn theme_exists(&self, choice: &str) -> bool {
+        choice.is_empty()
+            || themes::chosen(choice).is_some()
+            || self.extension_theme(choice).is_some()
+    }
+
+    /// The theme saved as `choice`, without anything of the user's in it.
+    pub(super) fn theme_json(&self, choice: &str) -> Option<Value> {
+        let look = Look {
+            preset: choice.into(),
+            extension: self.extension_theme(choice),
+            ..Default::default()
+        };
+        crate::theme::base(&look).ok()
+    }
+
+    /// The theme for a mode of the system.
+    fn theme_for(&self, light: bool) -> String {
+        let a = &self.appearance;
+        let own = if light { &a.light } else { &a.dark };
+        own.clone()
+            .unwrap_or_else(|| themes::default_for(light, &self.theme_choice))
+    }
+
+    /// The theme everywhere but in a project that has its own.
+    fn general_theme(&self) -> String {
+        if self.settings.bool("follow_system") {
+            self.theme_for(self.appearance.system_light)
+        } else {
+            self.theme_choice.clone()
+        }
+    }
+
+    pub(super) fn theme_in_use(&self) -> String {
+        let own = self.project_look.theme.clone();
+        own.unwrap_or_else(|| self.general_theme())
+    }
+
+    /// The choice that the theme tiles show and change.
+    fn edited_theme(&self) -> String {
+        if self.settings.bool("follow_system") {
+            self.theme_for(self.appearance.choosing_light)
+        } else {
+            self.theme_choice.clone()
+        }
+    }
+
+    fn choose_theme(&mut self, choice: String, cx: &mut Context<Self>) {
+        let a = &mut self.appearance;
+        let key = match (self.settings.bool("follow_system"), a.choosing_light) {
+            (false, _) => {
+                self.theme_choice = choice.clone();
+                THEME_KEY
+            }
+            (true, true) => {
+                a.light = Some(choice.clone());
+                LIGHT_KEY
+            }
+            (true, false) => {
+                a.dark = Some(choice.clone());
+                DARK_KEY
+            }
+        };
+        let _ = self.db.set_setting(key, &choice);
+        self.refresh_look(cx);
+        cx.notify();
+    }
+
+    /// The system switched to light or dark, or this is the start.
+    pub(crate) fn system_appearance(&mut self, now: WindowAppearance, cx: &mut Context<Self>) {
+        let light = matches!(
+            now,
+            WindowAppearance::Light | WindowAppearance::VibrantLight
+        );
+        self.appearance.system_light = light;
+        self.appearance.choosing_light = light;
+        self.refresh_look(cx);
+    }
+
+    /// Everything about the look of the app now, except what belongs to one project.
+    pub(super) fn capture_look(&self, name: String) -> SavedLook {
+        let a = &self.appearance;
+        let settings = crate::looks::SETTINGS.iter();
+        SavedLook {
+            name,
+            theme: self.theme_choice.clone(),
+            theme_light: self.theme_for(true),
+            theme_dark: self.theme_for(false),
+            code: a.code.clone(),
+            colors: a.colors.clone(),
+            settings: settings
+                .map(|k| {
+                    let def = crate::settings::def(k);
+                    let bool = def.is_some_and(|d| matches!(d.kind, Kind::Bool { .. }));
+                    let value = match bool {
+                        true if self.settings.bool(k) => "on".into(),
+                        true => "off".into(),
+                        false => self.settings.text(k),
+                    };
+                    (k.to_string(), value)
+                })
+                .collect(),
+            picture: a
+                .picture_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            strength: a.strength,
+            moves: a.moves,
+        }
+    }
+
+    /// Takes over a saved look, apart from its settings.
+    pub(super) fn take_look(&mut self, look: &SavedLook, cx: &mut Context<Self>) {
+        self.theme_choice = look.theme.clone();
+        let a = &mut self.appearance;
+        a.picking = None;
+        a.light = Some(look.theme_light.clone());
+        a.dark = Some(look.theme_dark.clone());
+        a.code = look.code.clone();
+        a.colors = look.colors.clone();
+        a.strength = look.strength;
+        a.moves = look.moves;
+        a.save = Some(Task::ready(()));
+        for (key, value) in [
+            (THEME_KEY, look.theme.as_str()),
+            (LIGHT_KEY, &look.theme_light),
+            (DARK_KEY, &look.theme_dark),
+            (CODE_KEY, &look.code),
+            (STRENGTH_KEY, &look.strength.to_string()),
+            (MOVES_KEY, if look.moves { "1" } else { "0" }),
+        ] {
+            let _ = self.db.set_setting(key, value);
+        }
+        self.save_colors();
+        match &look.picture {
+            Some(path) => self.read_background_picture(path.into(), true, cx),
+            None => self.remove_background_picture(cx),
+        }
+        self.refresh_look(cx);
+    }
+
     fn look(&self) -> Look {
-        let chosen = &self.theme_choice;
-        let extension = self
-            .ext
-            .themes
-            .iter()
-            .find(|t| format!("{}::{}", t.ext_id, t.name) == *chosen)
-            .map(|t| (t.json.to_string(), t.name.to_string()));
-        Look {
-            preset: chosen.clone(),
+        let chosen = self.theme_in_use();
+        let mut look = Look {
+            extension: self.extension_theme(&chosen),
+            preset: chosen,
             code: self.appearance.code.clone(),
-            extension,
             colors: self.appearance.colors.clone(),
             font_size: self.settings.int("ui_font_size") as f32,
             ui_font: self.settings.text("ui_font"),
             code_font: self.settings.text("code_font"),
             picture: self.appearance.picture.is_some(),
+            corners: self.settings.text("corners"),
+        };
+        if let Some(id) = &self.project_look.accent {
+            let base = crate::theme::base(&look).unwrap_or_default();
+            if let Some(c) = colors::current(&base, id) {
+                look.colors.insert("accent".into(), colors::hex(c));
+            }
         }
+        look
     }
 
     /// Applies the look if something about it changed.
@@ -182,8 +367,9 @@ impl Workbench {
                 match read {
                     // Removed or replaced while it was being read.
                     Ok(_) if !keep && a.picture_path.as_ref() != Some(&path) => return,
-                    Ok(image) => {
+                    Ok((image, accents)) => {
                         a.picture = Some(image);
+                        a.accents = accents;
                         a.player = None;
                         a.notice.clear();
                         if keep {
@@ -266,6 +452,7 @@ impl Workbench {
         self.appearance.reading = None;
         self.appearance.player = None;
         self.appearance.picture_path = None;
+        self.appearance.accents.clear();
         self.appearance.notice.clear();
         self.refresh_look(cx);
         cx.notify();
@@ -360,12 +547,8 @@ impl Workbench {
     /// The theme chooser.
     pub(crate) fn theme_card(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let known = themes::chosen(&self.theme_choice).is_some()
-            || self
-                .appearance
-                .applied
-                .as_ref()
-                .is_some_and(|l| l.extension.is_some());
+        let now = self.edited_theme();
+        let known = !now.is_empty() && self.theme_exists(&now);
         let mut tiles = div().flex().flex_wrap().gap_3().child(self.theme_tile(
             "theme-default".into(),
             "Sennit Dark",
@@ -376,7 +559,7 @@ impl Workbench {
         ));
         for p in themes::all() {
             let choice = p.choice();
-            let selected = self.theme_choice == choice;
+            let selected = now == choice;
             let id = format!("theme-{}", p.id);
             let color = |id: &str| Preset::color(p, id);
             tiles = tiles.child(self.theme_tile(id.into(), &p.name, choice, selected, color, cx));
@@ -391,6 +574,7 @@ impl Workbench {
                     &theme,
                 )),
             )
+            .children(self.mode_chips(cx))
             .child(tiles);
         if !self.ext.themes.is_empty() {
             let mut row = div().flex().flex_wrap().gap_1p5();
@@ -399,7 +583,7 @@ impl Workbench {
                 row = row.child(widgets::chip(
                     ("theme-ext", i),
                     format!("{} · {}", t.name, t.ext_name),
-                    self.theme_choice == key,
+                    now == key,
                     &theme,
                     cx.listener(move |this, _, _, cx| this.choose_theme(key.clone(), cx)),
                 ));
@@ -429,6 +613,43 @@ impl Workbench {
             );
         }
         card.into_any_element()
+    }
+
+    /// Which of the two themes is being chosen, while the app follows the system.
+    fn mode_chips(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.settings.bool("follow_system") {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let a = &self.appearance;
+        let chip = |id: &'static str, label: &'static str, light: bool, cx: &mut Context<Self>| {
+            widgets::chip(
+                id,
+                label,
+                a.choosing_light == light,
+                &theme,
+                cx.listener(move |this, _, _, cx| {
+                    this.appearance.choosing_light = light;
+                    cx.notify();
+                }),
+            )
+        };
+        let note = match (a.choosing_light, a.system_light) {
+            (true, false) => "Your system is dark now, so this one shows once it turns light.",
+            (false, true) => "Your system is light now, so this one shows once it turns dark.",
+            _ => "Your system is in this mode now.",
+        };
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1p5()
+                .child(chip("theme-mode-light", "For light mode", true, cx))
+                .child(chip("theme-mode-dark", "For dark mode", false, cx))
+                .child(quiet(note, &theme))
+                .into_any_element(),
+        )
     }
 
     fn choose_code_theme(&mut self, id: String, cx: &mut Context<Self>) {
@@ -499,7 +720,7 @@ impl Workbench {
             .justify_center()
             .px_2()
             .overflow_hidden()
-            .rounded_md()
+            .corners_md()
             .border_1()
             .border_color(theme.border)
             .bg(on)
@@ -581,7 +802,7 @@ impl Workbench {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .rounded_md()
+            .corners_md()
             .border_1()
             .border_color(color("border"))
             .child(
@@ -627,7 +848,7 @@ impl Workbench {
                 div()
                     .id(SharedString::from(format!("color-{id}")))
                     .size(px(24.))
-                    .rounded_md()
+                    .corners_md()
                     .border_1()
                     .border_color(theme.input)
                     .bg(now)
@@ -752,6 +973,24 @@ impl Workbench {
                     ),
             );
         }
+        if !a.accents.is_empty() {
+            let on = colors::current(&a.theme, "window").unwrap_or_default();
+            let now = colors::current(&a.theme, "accent").map(colors::hex);
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().text_sm().child("Accent colors that go with it"));
+            for (i, c) in a.accents.iter().enumerate() {
+                // As in the picture, but never lost against the window.
+                let c = themes::readable(*c, on, 4.5);
+                let id = SharedString::from(format!("picture-accent-{i}"));
+                row = row.child(swatch(id, c, now == Some(colors::hex(c)), &theme).on_click(
+                    cx.listener(move |this, _, _, cx| this.set_color("accent", Some(c), cx)),
+                ));
+            }
+            card = card.child(row);
+        }
         if !a.notice.is_empty() {
             card = card.child(
                 div()
@@ -768,7 +1007,7 @@ impl Workbench {
     pub(crate) fn color_cards(
         &mut self,
         filter: &str,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
@@ -776,6 +1015,12 @@ impl Workbench {
         let hit = |text: &str| text.to_lowercase().contains(&f);
         let everything = f.is_empty() || hit("color theme appearance") || hit("colour");
         let mut out = Vec::new();
+        if everything || hit("your saved looks export import share") {
+            out.push(self.looks_card(window, cx));
+        }
+        if everything || hit("project theme accent") {
+            out.extend(self.project_look_card(cx));
+        }
         if everything || hit("background picture image wallpaper gif animation") {
             out.push(self.picture_card(cx));
         }
@@ -841,6 +1086,29 @@ impl Workbench {
     }
 }
 
+/// A round color to choose.
+pub(super) fn swatch(
+    id: SharedString,
+    color: Hsla,
+    selected: bool,
+    theme: &Theme,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(24.))
+        .p(px(2.))
+        .rounded_full()
+        .border_2()
+        .cursor_pointer()
+        .border_color(if selected {
+            theme.foreground
+        } else {
+            gpui_kit::transparent_black()
+        })
+        .hover(|d| d.bg(theme.list_hover))
+        .child(div().size_full().rounded_full().bg(color))
+}
+
 /// A picture to choose, with its name below.
 fn tile(
     id: SharedString,
@@ -856,7 +1124,7 @@ fn tile(
         .items_center()
         .gap_1()
         .p_1()
-        .rounded_lg()
+        .corners_lg()
         .border_2()
         .cursor_pointer()
         .border_color(if selected {
@@ -878,11 +1146,11 @@ fn tile(
         )
 }
 
-fn heading(text: &'static str) -> Div {
+pub(super) fn heading(text: &'static str) -> Div {
     div().text_sm().font_weight(FontWeight::MEDIUM).child(text)
 }
 
-fn quiet(text: &'static str, theme: &Theme) -> Div {
+pub(super) fn quiet(text: &'static str, theme: &Theme) -> Div {
     div()
         .text_xs()
         .text_color(theme.muted_foreground)
@@ -893,6 +1161,7 @@ fn quiet(text: &'static str, theme: &Theme) -> Div {
 pub(crate) fn register(root: Stateful<Div>, cx: &mut Context<Workbench>) -> Stateful<Div> {
     root.on_action(cx.listener(|this, _: &ResetAppearance, _, cx| {
         this.reset_colors(cx);
+        this.settings.reset(&this.db, "follow_system");
         this.choose_theme(String::new(), cx);
         this.choose_code_theme(String::new(), cx);
         this.remove_background_picture(cx);

@@ -2,6 +2,7 @@
 use super::files::file_name;
 use super::{own_scroll, with_scrollbar, SidebarMode, Workbench};
 use crate::bridge;
+use crate::shape::Corners as _;
 use crate::widgets::icon_button;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
@@ -211,7 +212,7 @@ impl Workbench {
             .flex_col()
             .gap_2()
             .p_3()
-            .rounded_lg()
+            .corners_lg()
             .border_1()
             .border_color(theme.border)
             .bg(theme.secondary)

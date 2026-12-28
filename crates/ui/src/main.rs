@@ -4,6 +4,7 @@
 )]
 mod agent_view;
 mod attempts;
+mod bars;
 mod brand;
 mod bridge;
 mod colors;
@@ -19,10 +20,12 @@ mod keymap;
 mod launch;
 mod layout;
 mod login_path;
+mod looks;
 mod lsp_providers;
 mod matcher;
 mod moving_picture;
 mod perf;
+mod picture_colors;
 mod proof;
 mod provider;
 mod recent;
@@ -30,6 +33,7 @@ mod recovery;
 mod reorder;
 mod session;
 mod settings;
+mod shape;
 mod term_split;
 mod terminal_command;
 mod terminal_keys;

@@ -1,5 +1,6 @@
 //! The `/usage` card: each account's limit windows as bars, opened from the chat composer.
 use super::{AccountRow, Status, Workbench};
+use crate::shape::Corners as _;
 use crate::usage::{self, Severity, Window as Limit};
 use crate::widgets::{icon_button, section_label};
 use gpui_kit::assets::IconName;
@@ -21,7 +22,7 @@ impl Workbench {
             .gap_3()
             .px_3()
             .py_2p5()
-            .rounded_lg()
+            .corners_lg()
             .border_1()
             .border_color(theme.border)
             .bg(theme.secondary)

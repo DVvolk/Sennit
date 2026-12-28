@@ -1,6 +1,7 @@
 //! Speaking instead of typing: the microphone button in the composer, and the question before the
 //! speech model is downloaded (the `voice` crate does the work).
 use super::Workbench;
+use crate::shape::Corners as _;
 use crate::widgets::icon_button;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
@@ -401,7 +402,7 @@ impl Workbench {
                 .gap_2()
                 .px_3()
                 .py_2()
-                .rounded_lg()
+                .corners_lg()
                 .border_1()
                 .border_color(color.opacity(0.55))
                 .bg(color.opacity(0.10))

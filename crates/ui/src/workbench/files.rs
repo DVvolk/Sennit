@@ -185,6 +185,7 @@ impl Workbench {
         self.expanded.clear();
         self.expanded.insert(dir.clone());
         self.workspace = Some(dir.clone());
+        self.load_project_look(cx);
         self.sidebar_to_files();
         self.sidebar_closed = false;
         self.load_dir(dir, window, cx);
@@ -1506,6 +1507,7 @@ impl Workbench {
     }
 
     pub(crate) fn show_sidebar(&mut self, mode: SidebarMode, cx: &mut Context<Self>) {
+        self.end_zen();
         self.sidebar = mode;
         self.screen = Screen::Workbench;
         if self.reveal_agent_sidebar(cx) {

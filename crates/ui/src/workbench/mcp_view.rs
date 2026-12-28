@@ -1,5 +1,6 @@
 //! MCP servers: the list in Settings > Chat and agent, and the config file Claude runs with.
 use super::Workbench;
+use crate::shape::Corners as _;
 use crate::widgets;
 use agents::mcp::{self, McpServer, Transport};
 use gpui_kit::assets::IconName;
@@ -294,7 +295,7 @@ impl Workbench {
                     .gap_3()
                     .px_2()
                     .py_1p5()
-                    .rounded_md()
+                    .corners_md()
                     .bg(theme.muted.opacity(0.4))
                     .child(
                         div()
@@ -364,7 +365,7 @@ impl Workbench {
                         .items_center()
                         .gap_3()
                         .p_2()
-                        .rounded_md()
+                        .corners_md()
                         .border_1()
                         .border_color(theme.border)
                         .child(

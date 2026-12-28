@@ -4,6 +4,7 @@
 use super::chat_tabs::ChatTab;
 use super::{Screen, Status, Workbench};
 use crate::attempts::{self, Changes};
+use crate::shape::Corners as _;
 use crate::widgets;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
@@ -776,7 +777,7 @@ impl Workbench {
             .child(label("Task"))
             .child(
                 div()
-                    .rounded_md()
+                    .corners_md()
                     .border_1()
                     .border_color(theme.input)
                     .bg(theme.background)
@@ -940,7 +941,7 @@ impl Workbench {
                         .gap_2()
                         .text_xs()
                         .px_1()
-                        .rounded_sm()
+                        .corners_sm()
                         .cursor_pointer()
                         .hover(|d| d.bg(theme.list_hover))
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -971,7 +972,7 @@ impl Workbench {
                 .font_family(theme.mono_font_family.clone())
                 .text_color(theme.muted_foreground)
                 .p_2()
-                .rounded_md()
+                .corners_md()
                 .bg(theme.background)
                 .overflow_hidden()
                 .child(last_lines(&e.row.check_output, OUTPUT_LINES))
@@ -1050,7 +1051,7 @@ impl Workbench {
             .flex_col()
             .gap_2()
             .p_3()
-            .rounded_lg()
+            .corners_lg()
             .border_1()
             .border_color(theme.border)
             .bg(theme.background)

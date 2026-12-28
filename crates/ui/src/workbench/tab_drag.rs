@@ -1,6 +1,7 @@
 //! Reordering tabs by dragging. Editor tabs and terminal tabs are separate drag types, so a
 //! tab can only be dropped in its own tab bar.
 use super::Workbench;
+use crate::shape::Corners as _;
 use gpui_kit::component::*;
 use gpui_kit::*;
 
@@ -30,7 +31,7 @@ impl Render for TabGhost {
             div()
                 .px_2p5()
                 .py_1()
-                .rounded_md()
+                .corners_md()
                 .bg(theme.secondary)
                 .border_1()
                 .border_color(theme.primary.opacity(0.6))

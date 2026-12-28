@@ -3,6 +3,7 @@ use super::files::file_name;
 use super::{SidebarMode, Workbench};
 use crate::bridge;
 use crate::matcher::{Matcher, Options};
+use crate::shape::Corners as _;
 use crate::workspace;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
@@ -546,7 +547,7 @@ impl Workbench {
                     .gap_2()
                     .px_2()
                     .py_0p5()
-                    .rounded_md()
+                    .corners_md()
                     .text_sm()
                     .cursor_pointer()
                     .hover(|d| d.bg(theme.list_hover))

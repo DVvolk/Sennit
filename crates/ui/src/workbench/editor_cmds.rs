@@ -2,6 +2,7 @@
 //! work is in `edit_ops`; this applies it to the focused editor.
 use super::edit_ops::{self, Edit, Sel};
 use super::Workbench;
+use crate::shape::Corners as _;
 use gpui_kit::component::input::{InputEvent, InputState, Position};
 use gpui_kit::component::*;
 use gpui_kit::*;
@@ -233,7 +234,7 @@ impl Workbench {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .rounded_lg()
+                        .corners_lg()
                         .border_1()
                         .border_color(theme.border)
                         .bg(theme.popover)

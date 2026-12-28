@@ -2,6 +2,7 @@
 use super::{Screen, Workbench};
 use crate::bridge;
 use crate::settings::{self, Def, Kind, CATEGORIES, TOOL_PRESETS};
+use crate::shape::Corners as _;
 use crate::widgets::{self, chip};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
@@ -74,6 +75,7 @@ impl Workbench {
             s.int("ssh_connect_timeout") as u32,
             s.int("sshfs_cache_seconds") as u32,
         );
+        crate::shape::set(&s.text("corners"), &s.text("density"));
         let edits = s.bool("allow_edits");
         self.allow_edits = edits;
         if !s.bool("assistant_remember") {
@@ -514,7 +516,7 @@ impl Workbench {
                     .h(px(26.))
                     .pl_2p5()
                     .pr_1()
-                    .rounded_full()
+                    .corners_pill()
                     .border_1()
                     .border_color(theme.border)
                     .text_xs()
@@ -670,7 +672,12 @@ impl Workbench {
             } else {
                 Default::default()
             };
-            if defs.is_empty() && !tools_here && !mcp_here && colors.is_empty() {
+            let bars = if *category == "General" {
+                self.bar_cards(&filter, cx)
+            } else {
+                Default::default()
+            };
+            if defs.is_empty() && bars.is_empty() && !tools_here && !mcp_here && colors.is_empty() {
                 continue;
             }
             let mut card = widgets::card(&theme).gap_4();
@@ -691,8 +698,8 @@ impl Workbench {
             if !defs.is_empty() {
                 page = page.child(card);
             }
-            shown += colors.len();
-            page = page.children(colors);
+            shown += colors.len() + bars.len();
+            page = page.children(colors).children(bars);
             if tools_here {
                 page = page.child(self.tools_card(cx));
                 shown += 1;

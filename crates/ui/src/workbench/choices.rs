@@ -2,6 +2,7 @@
 //! above the composer, with a box for an answer of your own.
 use super::chat::UNREAD;
 use super::{ActiveRun, Workbench};
+use crate::shape::Corners as _;
 use crate::widgets::banner;
 use agents::{Answer, Choice};
 use gpui_kit::assets::IconName;
@@ -237,7 +238,7 @@ impl Workbench {
                     .gap_2()
                     .px_2()
                     .py_1()
-                    .rounded_md()
+                    .corners_md()
                     .border_1()
                     .border_color(if picked { theme.primary } else { theme.border })
                     .bg(theme.background)

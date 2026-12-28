@@ -585,7 +585,11 @@ impl Workbench {
         code_size: Pixels,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let body = |e| super::editor_view::tab_body(tab, e, code_size, cx);
+        let text = (
+            self.settings.int("line_height") as f32 / 100.,
+            self.settings.bool("ligatures"),
+        );
+        let body = |e| super::editor_view::tab_body(tab, e, code_size, text, cx);
         let Some(m) = &tab.mirror else {
             return body(&tab.editor);
         };

@@ -1,5 +1,6 @@
 //! The command palette (Ctrl+Shift+P): every action in one searchable list.
 use super::*;
+use crate::shape::Corners as _;
 use gpui_kit::component::command::{Command, CommandItem, CommandState};
 
 fn item(label: &str, keywords: &[&str], action: impl Action) -> CommandItem {
@@ -171,6 +172,17 @@ impl Workbench {
                 &["agent mode", "ide", "layout", "chats", "changes"],
                 ToggleAgentView,
             ),
+            item(
+                "Toggle Zen mode",
+                &[
+                    "focus",
+                    "fullscreen",
+                    "full screen",
+                    "distraction",
+                    "hide panels",
+                ],
+                ToggleZen,
+            ),
             item("Toggle agent edits", &["permission", "ai"], ToggleEdits),
             item("Accounts", &["login", "sign in", "claude"], ShowAccounts),
             item(
@@ -277,7 +289,7 @@ impl Workbench {
                     div()
                         .w(px(580.))
                         .max_h(px(420.))
-                        .rounded_xl()
+                        .corners_xl()
                         .border_1()
                         .border_color(theme.border)
                         .bg(theme.popover)

@@ -5,7 +5,7 @@
 use super::files::load_for_tab;
 use super::{SidebarMode, Workbench};
 use crate::bridge;
-use crate::session::{project_setting, SavedTab, SavedWindow, Session, MAX_TABS, SETTING};
+use crate::session::{project_setting, SavedTab, Session, MAX_TABS, SETTING};
 use crate::untitled::{active_among, is_untitled};
 use gpui_kit::component::input::Position;
 use gpui_kit::*;
@@ -76,9 +76,9 @@ impl Workbench {
             None => Vec::new(),
         };
         expanded.sort();
-        let window = match window.window_bounds() {
-            WindowBounds::Windowed(b) => (b, false),
-            WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b) => (b, true),
+        let window = match &self.zen {
+            Some(z) => z.window,
+            None => super::zen::window_now(window),
         };
         Session {
             workspace: local.map(|p| p.to_string_lossy().into_owned()),
@@ -101,11 +101,7 @@ impl Workbench {
                 } else {
                     self.show_terminal
                 },
-            window: Some(SavedWindow {
-                width: f32::from(window.0.size.width),
-                height: f32::from(window.0.size.height),
-                maximized: window.1,
-            }),
+            window: Some(window),
         }
     }
 

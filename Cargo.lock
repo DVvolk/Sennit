@@ -7993,6 +7993,7 @@ version = "0.1.27"
 dependencies = [
  "agents",
  "anyhow",
+ "base64 0.22.1",
  "desktop",
  "directories",
  "embed-resource",

@@ -171,6 +171,20 @@ terminal...; your own colors stay on top of the theme), put a picture behind the
 "Play animation" off), and choose the fonts. Changes show at once, each
 color has a reset arrow, and "Reset all colors and the background" in the command palette brings the default theme back.
 
+- **Light and dark:** "Follow the system's light and dark mode" switches between two themes of your choice together with your desktop.
+- **Picture:** with a background picture, the accent colors that go with it are one click away.
+- **Shapes:** round, slightly round or square corners; compact or roomy lists; colored file icons; line spacing and
+  ligatures of code (Settings > Editor) and the line spacing of the terminal (Settings > Terminal).
+- **Your looks:** save all of it under a name, switch between looks, and export one to a file (the picture is in it) to import on another
+  computer. "Back to how it was" undoes the last switch.
+- **One project:** give a project its own theme or accent color, to tell its window from the others.
+
+### Your own layout
+
+- **Zen mode** (F11, or "Toggle Zen mode" in the command palette) leaves only the code, or only the chat in the Agent view, on the
+  whole screen. The same key brings everything back as it was; opening a panel does too.
+- **Left bar and status bar:** right-click them to show or hide items. Settings > General also changes the order of the left bar.
+
 ### Extensions
 
 Themes, snippets with tab stops, code completion, hover text, go to definition

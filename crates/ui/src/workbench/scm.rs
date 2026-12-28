@@ -4,6 +4,7 @@
 use super::{SidebarMode, Status, Workbench};
 use crate::bridge;
 use crate::git::{self, Change};
+use crate::shape::Corners as _;
 use crate::widgets::{icon_button, section_label};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
@@ -731,7 +732,7 @@ impl Workbench {
                     .gap_1p5()
                     .h(px(26.))
                     .px_1()
-                    .rounded_md()
+                    .corners_md()
                     .text_sm()
                     .cursor_pointer()
                     .when(selected, |d| d.bg(theme.list_active))
@@ -843,7 +844,7 @@ impl Workbench {
                     div()
                         .w(px(w))
                         .h(px(h))
-                        .rounded_xl()
+                        .corners_xl()
                         .border_1()
                         .border_color(theme.border)
                         .bg(theme.popover)

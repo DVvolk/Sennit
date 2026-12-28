@@ -4,6 +4,7 @@ use super::{
     CloneRepository, FindInFiles, NewChatAction, NewUntitledFile, OpenFolder, QuickOpen,
     TogglePalette, ToggleTerminal, Workbench,
 };
+use crate::shape::Corners as _;
 use crate::widgets::icon_button;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Size;
@@ -36,7 +37,7 @@ impl Workbench {
                 .gap_2()
                 .px_2()
                 .py_1()
-                .rounded_md()
+                .corners_md()
                 .cursor_pointer()
                 .text_sm()
                 .text_color(theme.primary)
@@ -113,7 +114,7 @@ impl Workbench {
                     .child(
                         div()
                             .px_1p5()
-                            .rounded_sm()
+                            .corners_sm()
                             .bg(theme.muted)
                             .text_xs()
                             .font_family("monospace")
@@ -214,7 +215,7 @@ impl Workbench {
                     .gap_2()
                     .px_2()
                     .py_1()
-                    .rounded_md()
+                    .corners_md()
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.muted))
                     .child(

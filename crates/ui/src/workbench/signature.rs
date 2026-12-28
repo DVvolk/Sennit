@@ -2,6 +2,7 @@
 //! the current parameter marked. The language server decides when the cursor left the call.
 use super::Workbench;
 use crate::bridge;
+use crate::shape::Corners as _;
 use gpui_kit::component::input::{EditorState, Escape};
 use gpui_kit::component::{ActiveTheme as _, RopeExt};
 use gpui_kit::*;
@@ -199,7 +200,7 @@ impl Workbench {
                 div()
                     .id(id)
                     .px_1()
-                    .rounded_sm()
+                    .corners_sm()
                     .cursor_pointer()
                     .hover(|d| d.bg(theme.list_hover))
                     // On press, and nothing else: the editor keeps the keyboard.
@@ -233,7 +234,7 @@ impl Workbench {
             .gap_1()
             .px_2()
             .py_1()
-            .rounded_md()
+            .corners_md()
             .border_1()
             .border_color(theme.border)
             .bg(theme.popover)
