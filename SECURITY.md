@@ -34,16 +34,18 @@ acknowledgement within a few days. Until a fix is released please keep details p
   without that yes, or with another command than the one shown; an open project that adds or
   starts one; a file of the open project that runs in the place of the program's own, except after
   `-m` and where the question says so; a removed program that starts again; one that keeps
-  running after Stop or after the app is gone; its tools
-  reaching a chat that should not have them, or permission given to one program counting for another;
+  running after Stop or after the app is gone; its tools reaching a chat that should not have them,
+  or permission given to one program counting for another, or for a server of the same name that a
+  project brings along;
   the token of its tools on a command line, in a log or in a file that stays; an offer that gets
   into a message without the user or attaches a file; opening files outside the project.
   **Not noticed**, and not claimed to be: changes in the program's own files, or in what a plain
   name such as `python` stands for on `PATH`. On Linux and macOS a program can leave its process
   group on purpose and is then not ended with the app. The token keeps web pages and other
   programs from using the tools, but not software that already runs as the same user: that
-  could read the token, or take the port of a program that ended. What a tool
-  returns goes to the model, as with any MCP server.
+  could read the token, or take the port of a program that ended. A project's own Claude
+  settings (`.claude/settings.json`) can allow any tool by name, so also those of a pane. What a
+  tool returns goes to the model, as with any MCP server.
 - **Git import** (skills, extensions) clones with hooks and unusual transports disabled.
 
 ## Releases and updates

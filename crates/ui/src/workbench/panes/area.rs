@@ -202,10 +202,13 @@ impl Workbench {
             .border_b_1()
             .border_color(theme.border)
             .map(|d| {
+                let mark = self.view_tools_mark(&theme, cx);
                 if over {
-                    d.child(close).child(title).children(stop).children(restart)
+                    let d = d.child(close).child(title).children(mark);
+                    d.children(stop).children(restart)
                 } else {
-                    d.child(title).children(stop).children(restart).child(close)
+                    let d = d.child(title).children(mark);
+                    d.children(stop).children(restart).child(close)
                 }
             });
         let mut notice = self.pane_problem();

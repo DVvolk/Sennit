@@ -247,7 +247,7 @@ The helper adds a tool `look`, which gives Claude what the user sees. In another
 - Never log the token or pass it on.
 
 Claude knows the server as `pane-<name>`, and asks before it uses the tools unless the user allowed
-them. That permission ends when the command changes or the program is removed.
+them. That permission is for this program only and ends when the command changes or the program is removed.
 
 **Who gets them:** chats with Claude that belong to the open project and work in its folder. Not: Cursor
 and OpenAI, attempts, the assistant on screen, chats of other projects, folders on a server. The

@@ -20,7 +20,7 @@ use serde_json::Value;
 use store::Db;
 
 /// Where the list is stored.
-const LIST_KEY: &str = "pane_programs";
+pub(super) const LIST_KEY: &str = "pane_programs";
 
 /// A command that waits for the user's yes. Exactly this command is saved and started.
 struct Ask {
