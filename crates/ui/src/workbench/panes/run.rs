@@ -393,6 +393,10 @@ impl Workbench {
             },
             Event::Unusable { why, line, seq } => {
                 r.log(&format!("{why}: {line}"));
+                if r.view.is_none() && r.canvas.is_none() {
+                    r.note.clone_from(&why);
+                    cx.notify();
+                }
                 self.panes.send(ToProgram::Error { text: why });
                 if let Some(seq) = seq {
                     self.panes.send(ToProgram::Drawn { seq, shown: false });
@@ -411,7 +415,14 @@ impl Workbench {
                 r.starting = false;
                 // Why the app ended it says more.
                 if !std::mem::take(&mut r.stopping) {
-                    r.note = why;
+                    // Often what went wrong, such as the end of a Python traceback.
+                    r.note = match r.log.back() {
+                        Some(line) => {
+                            let line: String = line.trim().chars().take(300).collect();
+                            format!("{why}\n{line}")
+                        }
+                        None => why,
+                    };
                 }
                 match self.panes.next.take() {
                     Some(next) if self.may_still_start(&next) => {
