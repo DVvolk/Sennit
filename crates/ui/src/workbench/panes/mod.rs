@@ -9,7 +9,6 @@ use super::Workbench;
 use crate::bridge;
 use ::panes::messages::{SavedBy, PROTOCOL};
 use ::panes::{Event, Format, FromProgram, Program, Start, ToProgram, Widget};
-use gpui_kit::component::resizable::ResizableState;
 use gpui_kit::*;
 use std::collections::HashMap;
 use std::path::Path;
@@ -28,6 +27,10 @@ struct Running {
     title: String,
     view: Option<Widget>,
     pictures: HashMap<String, Picture>,
+    /// What the user did in the widgets.
+    kept: widgets::Kept,
+    /// Whether the program was told that its pane is on screen.
+    visible: bool,
     /// Why there is nothing to see, or no more.
     note: String,
     _events: Task<()>,
@@ -35,7 +38,7 @@ struct Running {
 
 pub(crate) struct Panes {
     shown: bool,
-    layout: Entity<ResizableState>,
+    area: area::Area,
     running: Option<Running>,
 }
 
@@ -43,7 +46,7 @@ impl Panes {
     pub(crate) fn new(cx: &mut Context<Workbench>) -> Self {
         Self {
             shown: false,
-            layout: cx.new(|_| ResizableState::default()),
+            area: area::Area::new(cx),
             running: None,
         }
     }
@@ -56,7 +59,7 @@ impl Panes {
 }
 
 pub(super) fn register(root: Stateful<Div>, cx: &mut Context<Workbench>) -> Stateful<Div> {
-    root.on_action(cx.listener(|this, _: &TogglePane, _, cx| this.toggle_pane(cx)))
+    root.on_action(cx.listener(|this, _: &TogglePane, window, cx| this.toggle_pane(window, cx)))
 }
 
 /// Decodes a picture. Slow: for worker threads.
@@ -79,16 +82,6 @@ fn decode(bytes: &[u8], format: Format) -> Result<Picture, String> {
 }
 
 impl Workbench {
-    fn toggle_pane(&mut self, cx: &mut Context<Self>) {
-        self.panes.shown = !self.panes.shown;
-        self.panes.send(if self.panes.shown {
-            ToProgram::Shown
-        } else {
-            ToProgram::Hidden
-        });
-        cx.notify();
-    }
-
     /// Starts a program in the pane, in place of the one that is there.
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub(super) fn start_pane(
@@ -128,6 +121,8 @@ impl Workbench {
             title,
             view: None,
             pictures: HashMap::new(),
+            kept: Default::default(),
+            visible: false,
             note: "Starting…".into(),
             _events: Task::ready(()),
         };
@@ -156,6 +151,7 @@ impl Workbench {
         }
         self.panes.running = Some(running);
         self.panes.shown = true;
+        self.panes.area.over = true;
         cx.notify();
     }
 
@@ -182,7 +178,10 @@ impl Workbench {
         };
         match event {
             Event::Message(FromProgram::Title { title }, _) => r.title = title,
-            Event::Message(FromProgram::View { root }, _) => r.view = Some(root),
+            Event::Message(FromProgram::View { root }, _) => {
+                r.kept.new_view(&root);
+                r.view = Some(root);
+            }
             Event::Exited(why) => {
                 r.program = None;
                 r.note = why;

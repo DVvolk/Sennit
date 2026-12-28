@@ -1,12 +1,106 @@
-//! Where the pane is: a column to the right of the editor or the Agent view.
+//! Where the pane is: a column to the right of the editor or the Agent view, or on top of them
+//! when the window is too narrow for both.
 use super::super::{Screen, Workbench};
-use crate::widgets::{empty_state, icon_button, section_label};
+use crate::widgets::{banner, empty_state, icon_button, section_label};
+use ::panes::ToProgram;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::resizable::{h_resizable, resizable_panel};
+use gpui_kit::component::resizable::{
+    h_resizable, resizable_panel, ResizablePanelEvent, ResizableState,
+};
 use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+/// Where the width is stored.
+const WIDTH_KEY: &str = "pane_width";
+const WIDTH: f32 = 420.;
+const MIN_WIDTH: f32 = 280.;
+/// What the main view keeps at least.
+const MIN_MAIN: f32 = 400.;
+/// The icons on the left of the window, which are not part of the main view.
+const RAIL: f32 = 56.;
+/// In windows narrower than this, the pane does not fit beside the main view.
+const NARROW: f32 = 1000.;
+
+/// How the pane is laid out.
+pub(super) struct Area {
+    layout: Entity<ResizableState>,
+    /// The saved width, once it was read.
+    width: Option<f32>,
+    /// Lets the pane cover the main view while the window is narrow.
+    pub(super) over: bool,
+    _resized: Subscription,
+}
+
+impl Area {
+    pub(super) fn new(cx: &mut Context<Workbench>) -> Self {
+        let layout = cx.new(|_| ResizableState::default());
+        let resized = cx.subscribe(&layout, |this, layout, _: &ResizablePanelEvent, cx| {
+            if let Some(width) = layout.read(cx).sizes().get(1) {
+                let width = f32::from(*width).round();
+                let _ = this.db.set_setting(WIDTH_KEY, &width.to_string());
+            }
+        });
+        Self {
+            layout,
+            width: None,
+            over: false,
+            _resized: resized,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Place {
+    Hidden,
+    Beside,
+    /// Instead of the main view.
+    Over,
+}
+
+fn place(shown: bool, over: bool, window_width: f32) -> Place {
+    match (shown, window_width < NARROW) {
+        (false, _) => Place::Hidden,
+        (true, false) => Place::Beside,
+        (true, true) if over => Place::Over,
+        (true, true) => Place::Hidden,
+    }
+}
+
+/// The saved width, or the usual one.
+fn saved_width(saved: Option<String>) -> f32 {
+    saved
+        .and_then(|w| w.parse::<f32>().ok())
+        .filter(|w| w.is_finite())
+        .map_or(WIDTH, |w| w.max(MIN_WIDTH))
+}
+
+fn window_width(window: &Window) -> f32 {
+    window.viewport_size().width.into()
+}
+
 impl Workbench {
+    fn pane_place(&self, window: &Window) -> Place {
+        if self.screen != Screen::Workbench || self.zen_shown() {
+            return Place::Hidden;
+        }
+        place(self.panes.shown, self.panes.area.over, window_width(window))
+    }
+
+    pub(super) fn toggle_pane(&mut self, window: &Window, cx: &mut Context<Self>) {
+        match self.pane_place(window) {
+            Place::Beside => self.panes.shown = false,
+            // It comes back by itself when the window is wide enough.
+            Place::Over => self.panes.area.over = false,
+            Place::Hidden => {
+                self.screen = Screen::Workbench;
+                self.panes.shown = true;
+                self.panes.area.over = true;
+            }
+        }
+        cx.notify();
+    }
+
     /// The main view, with the pane next to it when that is shown.
     pub(crate) fn beside_pane(
         &mut self,
@@ -14,55 +108,122 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if !self.panes.shown || self.screen != Screen::Workbench || self.zen_shown() {
-            return main;
+        let place = self.pane_place(window);
+        if window_width(window) >= NARROW {
+            self.panes.area.over = false;
         }
-        let pane = self.view_pane(window, cx);
-        h_resizable("pane-area")
-            .with_state(&self.panes.layout)
-            .child(
-                resizable_panel()
-                    .size_range(px(400.)..px(6000.))
-                    .child(main),
-            )
-            .child(
-                resizable_panel()
-                    .size(px(420.))
-                    .size_range(px(240.)..px(4000.))
-                    .child(pane),
-            )
-            .into_any_element()
+        self.tell_pane_visible(place != Place::Hidden);
+        match place {
+            Place::Hidden => {
+                let offer = self.panes.running.is_some()
+                    && self.screen == Screen::Workbench
+                    && !self.zen_shown();
+                if !offer {
+                    return main;
+                }
+                let border = cx.theme().border;
+                div()
+                    .size_full()
+                    .flex()
+                    .child(div().flex_1().min_w_0().h_full().child(main))
+                    .child(
+                        div()
+                            .flex_none()
+                            .h_full()
+                            .pt_2()
+                            .px_1()
+                            .border_l_1()
+                            .border_color(border)
+                            .child(
+                                icon_button("pane-show", IconName::PanelRightOpen, "Show the pane")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_pane(window, cx)
+                                    })),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            Place::Over => self.view_pane(true, window, cx),
+            Place::Beside => {
+                let width = *self.panes.area.width.get_or_insert_with(|| {
+                    saved_width(self.db.get_setting(WIDTH_KEY).ok().flatten())
+                });
+                let most = (window_width(window) - RAIL - MIN_MAIN).max(MIN_WIDTH);
+                let pane = self.view_pane(false, window, cx);
+                h_resizable("pane-area")
+                    .with_state(&self.panes.area.layout)
+                    .child(
+                        resizable_panel()
+                            .size_range(px(MIN_MAIN)..Pixels::MAX)
+                            .child(main),
+                    )
+                    .child(
+                        resizable_panel()
+                            .size(px(width))
+                            .size_range(px(MIN_WIDTH)..px(most))
+                            .fixed()
+                            .child(pane),
+                    )
+                    .into_any_element()
+            }
+        }
     }
 
-    fn view_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The program need not draw what nobody sees.
+    fn tell_pane_visible(&mut self, visible: bool) {
+        let Some(r) = &mut self.panes.running else {
+            return;
+        };
+        if std::mem::replace(&mut r.visible, visible) != visible {
+            self.panes.send(if visible {
+                ToProgram::Shown
+            } else {
+                ToProgram::Hidden
+            });
+        }
+    }
+
+    fn view_pane(&mut self, over: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let title = self
             .panes
             .running
             .as_ref()
             .map_or("Pane".to_string(), |r| r.title.clone());
+        let close = if over {
+            icon_button("pane-back", IconName::ArrowLeft, "Back to the main view")
+        } else {
+            icon_button("pane-hide", IconName::PanelRightClose, "Hide the pane")
+        }
+        .on_click(cx.listener(|this, _, window, cx| this.toggle_pane(window, cx)));
+        let title = div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .child(section_label(title, &theme));
         let header = div()
             .flex()
             .flex_none()
             .items_center()
+            .gap_2()
             .h(px(40.))
-            .pl_4()
-            .pr_2()
+            .px_2()
             .border_b_1()
             .border_color(theme.border)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(section_label(title, &theme)),
-            )
-            .child(
-                icon_button("pane-hide", IconName::PanelRightClose, "Hide the pane")
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_pane(cx))),
-            );
+            .map(|d| {
+                if over {
+                    d.child(close).child(title)
+                } else {
+                    d.child(title.pl_2()).child(close)
+                }
+            });
+        let mut ended = None;
         let body = match &self.panes.running {
-            Some(r) if r.view.is_some() => self.view_pane_widgets(window, cx),
+            Some(r) if r.view.is_some() => {
+                // Its last content stays, but nothing answers any more.
+                ended = r.program.is_none().then(|| r.note.clone());
+                self.view_pane_widgets(window, cx)
+            }
             Some(r) => empty_state(IconName::Frame, r.title.clone(), r.note.clone(), &theme)
                 .into_any_element(),
             None => empty_state(
@@ -79,10 +240,39 @@ impl Workbench {
             .flex()
             .flex_col()
             .bg(theme.background)
-            .border_l_1()
-            .border_color(theme.border)
+            .when(!over, |d| d.border_l_1().border_color(theme.border))
             .child(header)
+            .children(ended.map(|why| {
+                div()
+                    .flex_none()
+                    .px_3()
+                    .pt_3()
+                    .child(banner(why, theme.warning))
+            }))
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn a_narrow_window_shows_the_pane_only_when_asked() {
+        assert_eq!(place(true, false, 1400.), Place::Beside);
+        assert_eq!(place(true, false, 900.), Place::Hidden);
+        assert_eq!(place(true, true, 900.), Place::Over);
+        assert_eq!(place(false, true, 900.), Place::Hidden);
+        assert_eq!(place(false, true, 1400.), Place::Hidden);
+    }
+
+    #[core::prelude::v1::test]
+    fn a_broken_width_is_not_used() {
+        assert_eq!(saved_width(None), WIDTH);
+        assert_eq!(saved_width(Some("abc".into())), WIDTH);
+        assert_eq!(saved_width(Some("NaN".into())), WIDTH);
+        assert_eq!(saved_width(Some("-5".into())), MIN_WIDTH);
+        assert_eq!(saved_width(Some("612".into())), 612.);
     }
 }
