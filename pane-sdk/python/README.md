@@ -106,6 +106,8 @@ with Sennit("dice.py") as app:
     print(app.call("roll", sides=20).text)
 ```
 
+As in the app, `offer`, `open_file` and `copy` are refused when the user did nothing in the last second. What was refused is in `app.refused`.
+
 For a canvas, `app.size(width, height)` resizes the pane and `app.frames` holds what was drawn. `Sennit(..., answer_frames=False)` refuses frames; with `None` each waits until `app.drawn()`.
 
 [`examples/heatmap.py`](examples/heatmap.py) is a complete program. The tests of this package run with `python -m unittest` in this folder.

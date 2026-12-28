@@ -61,12 +61,32 @@ _WIDGETS = {
 }
 
 
+# Sennit takes an offer, a file to open or a text to copy only this long after the user did
+# something, in seconds.
+_AFTER_INPUT = 1
+_ONLY_AFTER_INPUT = ("offer", "open_file", "copy")
+
+
+def _is_input(m):
+    """Whether a message to the program means that the user did something. A choice in a select
+    does too, but its `changed` looks like that of an input."""
+    kind = m["type"]
+    if kind == "pointer":
+        return m.get("kind") in ("down", "up")
+    if kind == "key":
+        return bool(m.get("down"))
+    return kind in ("click", "toggle", "submit", "point", "text")
+
+
 class Sennit:
     """Starts a program and plays the app. `program`: a Python file, or a command as a list.
 
     `answer_frames`: whether a frame of a canvas counts as shown. True: at once. False: it is
     refused, as for a hidden pane. None: it waits until the test calls `drawn`. The attribute of
-    the same name changes it later."""
+    the same name changes it later.
+
+    `offered`, `opened` and `copied` hold what the program did right after the user did something.
+    At any other time Sennit refuses that, and the message goes to `refused`."""
 
     def __init__(
         self,
@@ -88,6 +108,8 @@ class Sennit:
         self.offered = None
         self.opened = []
         self.copied = None
+        self.refused = []
+        self._last_input = None
         self.frames = []
         self.log = []
         self.mcp_port = None
@@ -194,12 +216,21 @@ class Sennit:
     def _take(self, m, data):
         _check(m, _MESSAGES, ("bytes",))
         kind = m["type"]
+        after_input = (
+            self._last_input is not None and time.monotonic() - self._last_input < _AFTER_INPUT
+        )
         assert self._ready != (kind == "ready"), "`ready` has to be the first message, once"
         if kind == "ready":
             assert m["protocol"] == PROTOCOL, f"protocol {m['protocol']}"
             self._ready, self.mcp_port = True, m.get("mcp_port")
-        elif kind == "title":
+        if kind == "offer":
+            image = m.get("image")
+            assert image in (None, "canvas") or image in self.pictures, f"no picture {image}"
+        if kind == "title":
             self.title = m["title"]
+        elif kind in _ONLY_AFTER_INPUT and not after_input:
+            self.refused.append(m)
+            self.send(type="error", text="This works only right after the user clicked in the pane.")
         elif kind == "view":
             _check_widgets(m["root"])
             self.root, self.canvas = m["root"], None
@@ -219,8 +250,6 @@ class Sennit:
             if self.answer_frames is not None:
                 self._answer(self.answer_frames)
         elif kind == "offer":
-            image = m.get("image")
-            assert image in (None, "canvas") or image in self.pictures, f"no picture {image}"
             self.offered = m
         elif kind == "open_file":
             self.opened.append((m["path"], m.get("line")))
@@ -281,6 +310,8 @@ class Sennit:
 
     def send(self, **message):
         """Sends any message, for example `send(type="saved", path="a.py", by="agent")`."""
+        if _is_input(message):
+            self._last_input = time.monotonic()
         try:
             self.process.stdin.write(json.dumps(message).encode() + b"\n")
             self.process.stdin.flush()
@@ -309,7 +340,7 @@ class Sennit:
 
     def change(self, id, value):
         """Typing in an input, or a slider that is still held."""
-        w = self._use(id, "input", "slider", "select")
+        w = self._use(id, "input", "slider")
         w["value"] = value
         self.send(type="changed", id=w["id"], value=value)
 
@@ -317,7 +348,12 @@ class Sennit:
         """Enter in an input, letting go of a slider, or choosing in a select."""
         w = self._use(id, "input", "slider", "select")
         w["value"] = value
-        self.send(type="submit", id=w["id"], value=value)
+        if w["type"] == "select":
+            assert value in w["options"], f"{id!r} has no option {value!r}"
+            self._last_input = time.monotonic()
+            self.send(type="changed", id=w["id"], value=value)
+        else:
+            self.send(type="submit", id=w["id"], value=value)
 
     def point(self, id, x, y):
         """Clicks a picture, in its own pixels."""

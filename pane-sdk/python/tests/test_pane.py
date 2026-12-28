@@ -3,6 +3,7 @@ import pathlib
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 from sennit_pane import png
@@ -184,9 +185,11 @@ class Program(ProgramTest):
     def test_offers_files_and_other_messages(self):
         app = self.start("""
             pane.picture("m", pane.png(1, 1, b"abc"))
-            pane.offer("Look", image="m")
-            pane.open_file("a.py", 3)
-            pane.copy("text")
+            def give():
+                pane.offer("Look", image="m")
+                pane.open_file("a.py", 3)
+                pane.copy("text")
+            pane.on("text")(lambda m: pane.show(pane.button("Give", give)))
             @pane.on("saved")
             def saved(m):
                 pane.show(f"{m['by']} saved {m['path']}")
@@ -195,6 +198,10 @@ class Program(ProgramTest):
             pane.run()
             """)
         app.wait_for("None True")
+        app.send(type="text", text="")
+        app.click("Give")
+        app.wait_for(lambda: app.copied)
+        self.assertEqual(app.refused, [])
         self.assertEqual((app.offered["text"], app.offered["image"]), ("Look", "m"))
         self.assertEqual((app.opened, app.copied), ([("a.py", 3)], "text"))
         app.send(type="saved", path="b.py", by="agent")
@@ -203,6 +210,34 @@ class Program(ProgramTest):
         app.wait_for("dark: False")
         app.send(type="error", text="too many widgets")
         app.wait_for(lambda: "Sennit: too many widgets" in app.log)
+
+    def test_an_offer_needs_the_user(self):
+        app = self.start("""
+            @pane.tool
+            def give():
+                pane.offer("from a tool")
+                pane.open_file("a.py")
+                pane.copy("text")
+            pane.show(
+                pane.select("market", ["ES", "NQ"], on_change=lambda t: pane.offer(t)),
+                pane.input("name", on_change=lambda t: pane.offer(t)),
+            )
+            pane.run()
+            """)
+        given = lambda: [m["type"] for m in app.refused]
+        app.call("give")
+        app.wait_for(lambda: given() == ["offer", "open_file", "copy"])
+        self.assertEqual((app.offered, app.opened, app.copied), (None, [], None))
+        app.wait_for(lambda: any("right after the user clicked" in line for line in app.log))
+        # Typing is no choice, as in the app.
+        app.change("name", "typed")
+        app.wait_for(lambda: len(app.refused) == 4)
+        app.submit("market", "NQ")
+        app.wait_for(lambda: app.offered)
+        self.assertEqual(app.offered["text"], "NQ")
+        time.sleep(1.1)
+        app.call("give")
+        app.wait_for(lambda: len(app.refused) == 7)
 
     CANVAS = """
         log = []
