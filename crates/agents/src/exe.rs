@@ -54,6 +54,16 @@ pub fn quiet_std(cmd: &mut std::process::Command) -> &mut std::process::Command 
     cmd
 }
 
+/// Gives a CLI that only has to finish (a login in the browser) none of the app's own input and
+/// output: a windowed program on Windows may have none that can be passed on.
+pub(crate) fn detached(cmd: &mut tokio::process::Command) -> &mut tokio::process::Command {
+    use std::process::Stdio;
+    quiet(cmd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+}
+
 /// What to pass to `Command::new`: the full path if found, else the bare name.
 pub fn program(name: &str) -> PathBuf {
     find_program(name).unwrap_or_else(|| PathBuf::from(name))
@@ -62,6 +72,17 @@ pub fn program(name: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_detached_program_gets_nothing_of_the_app() {
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.args([
+            "-c",
+            r#"for i in 0 1 2; do [ "$(readlink /proc/$$/fd/$i)" = /dev/null ] || exit 1; done"#,
+        ]);
+        assert!(detached(&mut cmd).status().await.unwrap().success());
+    }
 
     #[test]
     fn finds_programs_in_a_folder_with_the_right_extension() {

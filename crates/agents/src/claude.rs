@@ -43,7 +43,7 @@ pub async fn login(dir: &Path) -> Result<(), Error> {
     std::fs::create_dir_all(dir)?;
     let mut cmd = command(dir);
     cmd.args(["auth", "login"]).kill_on_drop(true);
-    let status = crate::exe::quiet(&mut cmd).status().await?;
+    let status = crate::exe::detached(&mut cmd).status().await?;
     if status.success() {
         Ok(())
     } else {
@@ -54,7 +54,8 @@ pub async fn login(dir: &Path) -> Result<(), Error> {
 /// Whether the account dir currently holds a signed-in session.
 pub async fn is_logged_in(dir: &Path) -> Result<bool, Error> {
     let mut cmd = command(dir);
-    cmd.args(["auth", "status", "--json"]);
+    cmd.args(["auth", "status", "--json"])
+        .stdin(std::process::Stdio::null());
     let out = crate::exe::quiet(&mut cmd).output().await?;
     Ok(parse_logged_in(&String::from_utf8_lossy(&out.stdout)))
 }

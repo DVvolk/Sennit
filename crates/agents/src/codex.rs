@@ -60,12 +60,9 @@ pub async fn login(dir: &Path) -> Result<(), Error> {
     }
     // Codex requires CODEX_HOME to exist.
     std::fs::create_dir_all(dir)?;
-    let status = command(dir)
-        .arg("login")
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .status()
-        .await?;
+    let mut cmd = command(dir);
+    cmd.arg("login").kill_on_drop(true);
+    let status = crate::exe::detached(&mut cmd).status().await?;
     if status.success() {
         Ok(())
     } else {

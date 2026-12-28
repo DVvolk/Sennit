@@ -174,8 +174,11 @@ mod console {
     extern "system" {
         fn AttachConsole(process: u32) -> i32;
         fn FreeConsole() -> i32;
+        fn SetStdHandle(which: u32, handle: *mut std::ffi::c_void) -> i32;
     }
     const PARENT: u32 = u32::MAX;
+    /// Standard input, output and error: -10, -11 and -12.
+    const STANDARD: [u32; 3] = [u32::MAX - 9, u32::MAX - 10, u32::MAX - 11];
 
     /// Connects to the console this was started from; false if there is none.
     pub fn attach() -> bool {
@@ -183,11 +186,17 @@ mod console {
         unsafe { AttachConsole(PARENT) != 0 }
     }
 
-    /// Lets go of it again, or closing that terminal would close the app.
+    /// Lets go of it again, or closing that terminal would close the app. The standard handles
+    /// still point at it then, and a program that inherits one does not start ("The request is
+    /// not supported"), so they are cleared too.
     pub fn release() {
         if cfg!(not(debug_assertions)) {
             // SAFETY: no arguments; does nothing without a console.
             unsafe { FreeConsole() };
+            for which in STANDARD {
+                // SAFETY: null means "none"; the old handles are not used after this.
+                unsafe { SetStdHandle(which, std::ptr::null_mut()) };
+            }
         }
     }
 }
