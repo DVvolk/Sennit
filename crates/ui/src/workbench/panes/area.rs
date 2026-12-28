@@ -280,6 +280,7 @@ impl Workbench {
                     .child(self.pane_size_probe(cx))
                     .child(body),
             )
+            .children(self.view_offer(cx))
             .into_any_element()
     }
 }
