@@ -7,7 +7,7 @@ mod run;
 mod widgets;
 
 use super::Workbench;
-use ::panes::{Format, Program, ToProgram, Widget};
+use ::panes::{Format, PointerKind, Program, ToProgram, Widget};
 use gpui_kit::*;
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
@@ -73,6 +73,8 @@ struct Running {
     log: VecDeque<String>,
     title: String,
     view: Option<Widget>,
+    /// Set while the program draws the pane itself, instead of `view`.
+    canvas: Option<canvas::Canvas>,
     pictures: HashMap<String, Picture>,
     /// What the user did in the widgets.
     kept: widgets::Kept,
@@ -122,6 +124,12 @@ impl Panes {
                 | ToProgram::Toggle { .. }
                 | ToProgram::Submit { .. }
                 | ToProgram::Point { .. }
+                | ToProgram::Text { .. }
+                | ToProgram::Key { down: true, .. }
+                | ToProgram::Pointer {
+                    kind: PointerKind::Down | PointerKind::Up,
+                    ..
+                }
         ) {
             self.input.set(Some(Instant::now()));
         }

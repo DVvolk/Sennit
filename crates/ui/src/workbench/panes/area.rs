@@ -176,6 +176,9 @@ impl Workbench {
             return;
         };
         if std::mem::replace(&mut r.visible, visible) != visible {
+            if !visible {
+                self.panes.with_canvas(super::canvas::Canvas::hide);
+            }
             self.panes.send(if visible {
                 ToProgram::Shown
             } else {
@@ -237,6 +240,10 @@ impl Workbench {
             });
         let mut notice = None;
         let body = match &self.panes.running {
+            Some(r) if r.canvas.is_some() => {
+                notice = r.notice();
+                self.view_pane_canvas(window, cx)
+            }
             Some(r) if r.view.is_some() => {
                 // Its last content stays, but nothing answers any more.
                 notice = r.notice();
