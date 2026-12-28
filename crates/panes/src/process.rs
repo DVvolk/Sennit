@@ -8,6 +8,7 @@ use crate::guard::{GUARD_ARG, REPORT};
 use crate::io::{read, ReadError};
 use crate::messages::{FromProgram, ToProgram};
 use queue::Queue;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Condvar, LazyLock, Mutex, PoisonError};
@@ -25,8 +26,12 @@ const FINISH_QUIT: Duration = Duration::from_millis(90);
 const QUIT: Duration = Duration::from_millis(150);
 /// How long to wait for the last output of a program that ended.
 const LAST_OUTPUT: Duration = Duration::from_secs(2);
+/// How long to wait for its last lines on stderr after it was ended.
+const LAST_LOG: Duration = Duration::from_millis(200);
 /// A longer line on stderr is cut into several.
 const MAX_LOG_LINE: u64 = 8 * 1024;
+/// The most lines of stderr that wait to be taken.
+const MAX_LOG_LINES: usize = 1000;
 /// What `agents` keeps from Claude: a program that runs it would bill or use another login.
 const LOGIN_VARS: [&str; 3] = [
     "ANTHROPIC_API_KEY",
@@ -61,6 +66,13 @@ pub struct Start {
 #[derive(Debug)]
 pub enum Event {
     Message(FromProgram, Vec<u8>),
+    /// A message that was left out. `why` is for the program, `line` the start of the message for
+    /// its log. `seq`: it was a frame, which has to be answered all the same.
+    Unusable {
+        why: String,
+        line: String,
+        seq: Option<u64>,
+    },
     /// A line it wrote to stderr.
     Log(String),
     /// `true`: it has read nothing for 60 s although messages wait. `false`: it reads again.
@@ -175,33 +187,37 @@ pub fn start_with_guard(
         events: events.clone(),
         stopping: shared.stopping.subscribe(),
     };
-    let reading = tokio::spawn(read_messages(stdout, out.clone()));
-    let logging = tokio::spawn(read_log(stderr, out));
+    let reading = tokio::spawn(read_messages(stdout, out));
+    let logging = tokio::spawn(read_log(stderr, events.clone()));
     let running = Running::new();
     let watched = shared.clone();
     tokio::spawn(async move {
-        let why = watch(processes, &watched, stopped, reading, logging).await;
+        let (why, log) = watch(processes, &watched, stopped, reading, logging).await;
         writing.abort();
         // Takes nothing more.
         watched.bye();
         drop(running);
+        for line in log {
+            let _ = events.send(Event::Log(line)).await;
+        }
         let _ = events.send(Event::Exited(why)).await;
     });
     Ok((Program { shared, stop }, events_rx))
 }
 
-/// Waits until the program ended or has to, and ends what is left of it. Returns the reason.
+/// Waits until the program ended or has to, and ends what is left of it. Returns the reason,
+/// and the lines of its log that were not passed on yet.
 async fn watch(
     mut processes: Processes,
     shared: &Shared,
     mut stop: oneshot::Receiver<()>,
     mut reading: JoinHandle<End>,
-    mut logging: JoinHandle<Option<String>>,
-) -> String {
+    mut logging: JoinHandle<Log>,
+) -> (String, VecDeque<String>) {
     let mut quit = QUITTING.subscribe();
     let (mut read, mut logged, mut stopped, mut quitting) = (false, false, false, false);
     let mut broken = None;
-    let mut report = None;
+    let mut log = Log::default();
     let mut until: Option<Instant> = None;
     let within = |until: &mut Option<Instant>, time| {
         let new = Instant::now() + time;
@@ -222,7 +238,7 @@ async fn watch(
             }
             said = &mut logging, if !logged => {
                 logged = true;
-                report = said.ok().flatten();
+                log = said.unwrap_or_default();
                 within(&mut until, LAST_OUTPUT);
             }
             asked = &mut stop, if !stopped => {
@@ -242,14 +258,21 @@ async fn watch(
     }
     processes.end();
     let _ = tokio::time::timeout(Duration::from_secs(1), processes.0.wait()).await;
+    if !logged && !quitting {
+        // Closed now, unless something got away with it.
+        if let Ok(Ok(rest)) = tokio::time::timeout(LAST_LOG, &mut logging).await {
+            log = rest;
+        }
+    }
     reading.abort();
     logging.abort();
-    match (broken, report) {
+    let why = match (broken, log.report) {
         (Some(why), _) => format!("The program was stopped: {why}"),
         (_, Some(report)) => report,
         _ if stopped || quitting => "The program was stopped.".into(),
         _ => "The program ended unexpectedly.".into(),
-    }
+    };
+    (why, log.waiting)
 }
 
 /// The guard, and through it the program and everything it started. Dropping it ends them.
@@ -281,7 +304,6 @@ enum End {
     Broken(String),
 }
 
-#[derive(Clone)]
 struct Out {
     events: mpsc::Sender<Event>,
     stopping: watch::Receiver<bool>,
@@ -305,34 +327,64 @@ impl Out {
 async fn read_messages(stdout: ChildStdout, mut out: Out) -> End {
     let mut from = BufReader::with_capacity(256 * 1024, stdout);
     loop {
-        match read(&mut from).await {
-            Ok(Some((message, bytes))) => {
-                if !out.send(Event::Message(message, bytes)).await {
-                    return End::Unheard;
-                }
-            }
+        let event = match read(&mut from).await {
+            Ok(Some((message, bytes))) => Event::Message(message, bytes),
+            Err(ReadError::Unusable { why, line, seq }) => Event::Unusable { why, line, seq },
             // Also in the middle of a message: the guard knows more about why.
             Ok(None) | Err(ReadError::Io(_)) => return End::Closed,
             Err(e) => return End::Broken(e.to_string()),
+        };
+        if !out.send(event).await {
+            return End::Unheard;
         }
     }
 }
 
-/// Passes on what the program writes to stderr. Returns what the guard says at the end.
-async fn read_log(stderr: ChildStderr, mut out: Out) -> Option<String> {
+/// What was read from stderr when it closed.
+#[derive(Default)]
+struct Log {
+    /// Lines not passed on yet.
+    waiting: VecDeque<String>,
+    /// What the guard said at the end.
+    report: Option<String>,
+}
+
+/// Passes on what the program writes to stderr. Never keeps the program waiting: when the events
+/// are not taken, the oldest lines are dropped, as the last ones say why it failed.
+async fn read_log(stderr: ChildStderr, events: mpsc::Sender<Event>) -> Log {
     let mut from = BufReader::new(stderr);
+    let mut log = Log::default();
+    // Outside the loop: what was read of a line stays when an event goes first.
+    let mut line = Vec::new();
     loop {
-        let mut line = Vec::new();
-        let mut limited = (&mut from).take(MAX_LOG_LINE);
-        if limited.read_until(b'\n', &mut line).await.ok()? == 0 {
-            return None;
+        let mut limited = (&mut from).take(MAX_LOG_LINE - line.len() as u64);
+        tokio::select! {
+            read = limited.read_until(b'\n', &mut line) => {
+                let end = !read.is_ok_and(|n| n > 0);
+                if end && line.is_empty() {
+                    return log;
+                }
+                let text = String::from_utf8_lossy(&line);
+                let text = text.trim_end_matches(['\n', '\r']);
+                if let Some(report) = text.strip_prefix(REPORT) {
+                    log.report = Some(report.to_string());
+                    return log;
+                }
+                if log.waiting.len() == MAX_LOG_LINES {
+                    log.waiting.pop_front();
+                }
+                log.waiting.push_back(text.to_string());
+                line.clear();
+            }
+            room = events.reserve(), if !log.waiting.is_empty() => match room {
+                Ok(room) => {
+                    if let Some(text) = log.waiting.pop_front() {
+                        room.send(Event::Log(text));
+                    }
+                }
+                Err(_) => log.waiting.clear(),
+            },
         }
-        let line = String::from_utf8_lossy(&line);
-        let line = line.trim_end_matches(['\n', '\r']);
-        if let Some(report) = line.strip_prefix(REPORT) {
-            return Some(report.to_string());
-        }
-        out.send(Event::Log(line.to_string())).await;
     }
 }
 

@@ -251,6 +251,23 @@ async fn output_that_is_no_message_ends_the_program() {
 }
 
 #[tokio::test]
+async fn a_message_that_is_not_usable_is_told_and_the_next_one_arrives() {
+    let mut test = Test::new().await;
+    let (_program, mut events) = test.start("unusable");
+    test.has(vec!["guard", "unusable"]).await;
+    let Event::Unusable { why, line, seq } = next(&mut events).await else {
+        panic!("not told");
+    };
+    assert!(!why.is_empty());
+    assert!(line.starts_with(r#"{"type":"frame""#), "{line}");
+    assert_eq!(seq, Some(7));
+    let (messages, _, why) = rest(&mut events).await;
+    assert_eq!(messages, ["goes on"]);
+    assert_eq!(why, "The program ended.");
+    test.all_gone().await;
+}
+
+#[tokio::test]
 async fn any_output_on_stderr_is_logged_in_short_lines() {
     let mut test = Test::new().await;
     let (_program, mut events) = test.start("errors");
@@ -261,6 +278,28 @@ async fn any_output_on_stderr_is_logged_in_short_lines() {
     assert_eq!(log[1..].iter().map(String::len).sum::<usize>(), 100_000);
     assert_eq!(why, "The program ended.");
     test.all_gone().await;
+}
+
+#[tokio::test]
+async fn a_log_that_nobody_takes_does_not_block_the_program() {
+    for taken_later in [true, false] {
+        let mut test = Test::new().await;
+        let (program, events) = test.start("noisy");
+        let mut events = taken_later.then_some(events);
+        test.has(vec!["guard", "noisy"]).await;
+        let at = test.processes.iter().position(|(n, _)| n == "noisy");
+        let through = &mut test.processes[at.unwrap()].1;
+        let through = timeout(LONG, through.read_exact(&mut [0])).await;
+        through.expect("it is blocked").unwrap();
+        program.stop();
+        if let Some(events) = &mut events {
+            let (_, log, _) = rest(events).await;
+            // What was still in the pipe comes on top.
+            assert!((1000..10_000).contains(&log.len()), "{}", log.len());
+            assert_eq!(log.last().unwrap(), "\u{fffd}\u{fffd} line 19999");
+        }
+        test.all_gone().await;
+    }
 }
 
 #[tokio::test]

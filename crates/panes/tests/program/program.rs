@@ -62,10 +62,25 @@ fn main() {
             println!("Traceback, by accident");
             sleep()
         }
+        // A frame without a size. Its bytes look like lines.
+        "unusable" => {
+            print!("{{\"type\":\"frame\",\"seq\":7,\"bytes\":3}}\n\n{{\n");
+            say(&log("goes on"));
+        }
         "errors" => {
             let mut err = std::io::stderr().lock();
             err.write_all(b"not \xff text\n").unwrap();
             err.write_all(&[b'x'; 100_000]).unwrap();
+        }
+        // Far more than a pipe holds; then tells the test that it got through.
+        "noisy" => {
+            let mut err = std::io::stderr().lock();
+            for i in 0..20_000 {
+                err.write_all(b"\xff\xfe line ").unwrap();
+                writeln!(err, "{i}").unwrap();
+            }
+            test.write_all(b".").unwrap();
+            sleep()
         }
         "parent" => {
             start_other("child", port);

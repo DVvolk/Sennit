@@ -301,13 +301,23 @@ pub enum ToProgram {
 
 /// Reads one line. The number is how many raw bytes follow it.
 pub fn parse(line: &str) -> Result<(FromProgram, usize), serde_json::Error> {
+    let count = count(line)?;
+    Ok((serde_json::from_str(line)?, count))
+}
+
+/// How many raw bytes follow a line. An error means that it is not a JSON object, or does not
+/// say so, and then the next message cannot be found.
+pub(crate) fn count(line: &str) -> Result<usize, serde_json::Error> {
     #[derive(Deserialize)]
     struct Header {
         #[serde(default)]
         bytes: usize,
     }
-    let header: Header = serde_json::from_str(line)?;
-    Ok((serde_json::from_str(line)?, header.bytes))
+    // serde would take a list for the fields in order.
+    if !line.trim_start().starts_with('{') {
+        return Err(serde::de::Error::custom("not a JSON object"));
+    }
+    Ok(serde_json::from_str::<Header>(line)?.bytes)
 }
 
 #[cfg(test)]
@@ -359,6 +369,8 @@ mod tests {
             r#"{"type":"log","text":"a","bytes":-1}"#,
             r#"{"text":"a"}"#,
             "hello",
+            "[5]",
+            "5",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
