@@ -27,6 +27,21 @@ acknowledgement within a few days. Until a fix is released please keep details p
   Anything that turns it on without the user, keeps it running after Stop, or goes around the system's
   permission dialogs is in scope. That a page on screen can try to mislead the model is a known risk
   of any such tool: the app warns about it and does not claim to prevent it.
+- **Pane programs** are the user's own software. They run **outside any sandbox, with all the
+  user's rights**: files, network, other programs. Protection is the question before one runs. The
+  exact command, with hidden characters written out, is shown when a program is added and again
+  before a start when the command in its `pane.toml` changed. In scope: a program that starts
+  without that yes, or with another command than the one shown; an open project that adds or
+  starts one; one that keeps running after Stop or after the app is gone; its tools
+  reaching a chat that should not have them, or permission given to one program counting for another;
+  the token of its tools on a command line, in a log or in a file that stays; an offer that gets
+  into a message without the user or attaches a file; opening files outside the project.
+  **Not noticed**, and not claimed to be: changes in the program's own files, or in what a plain
+  name such as `python` stands for on `PATH`. On Linux and macOS a program can leave its process
+  group on purpose and is then not ended with the app. The token keeps web pages and other
+  programs from using the tools, but not software that already runs as the same user: that
+  could read the token, or take the port of a program that ended. What a tool
+  returns goes to the model, as with any MCP server.
 - **Git import** (skills, extensions) clones with hooks and unusual transports disabled.
 
 ## Releases and updates
@@ -44,6 +59,7 @@ but not in place yet.
   attacking a client the user chose to connect to (beyond what the app adds).
 - Behavior of the AI vendors' CLIs themselves, or of models.
 - An approved extension doing what its approved permissions allow.
+- A pane program the user added doing what any program of theirs could do.
 
 ## Supported versions
 
