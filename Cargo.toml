@@ -15,6 +15,10 @@ publish = false
 [profile.dev.package."*"]
 opt-level = 3
 
+# Converts every picture a pane program sends.
+[profile.dev.package.panes]
+opt-level = 3
+
 [profile.release]
 # "fat" makes the download 2% smaller, but doubles the time to build our own code (measured 102 -> 203 s).
 lto = "thin"

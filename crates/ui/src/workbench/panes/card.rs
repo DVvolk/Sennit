@@ -1038,6 +1038,12 @@ impl Workbench {
         self.panes.programs.problem.clone()
     }
 
+    /// Whether a question or the log is where the program would be.
+    pub(super) fn pane_covered(&self) -> bool {
+        let programs = &self.panes.programs;
+        programs.log || programs.ask.as_ref().is_some_and(|a| a.start)
+    }
+
     /// What is in the pane instead of the program: the question before a start, or the log.
     pub(super) fn view_instead(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         if let Some(ask) = self.view_ask(true, theme, cx) {

@@ -1,6 +1,7 @@
 //! Runs the program in the pane: starts and stops it, follows the project and the look of the app,
 //! and takes in what it sends.
 use super::super::{data_root, Workbench};
+use super::canvas::{decode_frame, Canvas, Place};
 use super::{decode, Picture, Running, Spec};
 use crate::bridge;
 use crate::colors::hex;
@@ -89,7 +90,7 @@ impl Running {
         }
     }
 
-    fn log(&mut self, line: &str) {
+    pub(super) fn log(&mut self, line: &str) {
         if line.trim().is_empty() {
             return;
         }
@@ -155,6 +156,7 @@ impl Workbench {
             look: Some(look),
             log: VecDeque::new(),
             view: None,
+            canvas: None,
             pictures: HashMap::new(),
             kept: Default::default(),
             offer: None,
@@ -207,6 +209,22 @@ impl Workbench {
                                     .background_spawn(async move { decode(&bytes, format) })
                                     .await;
                                 this.update(cx, |this, cx| this.pane_picture(id, picture, cx))
+                            }
+                            Event::Message(
+                                FromProgram::Frame {
+                                    seq,
+                                    format,
+                                    width,
+                                    height,
+                                },
+                                bytes,
+                            ) => {
+                                let picture = cx
+                                    .background_spawn(async move {
+                                        decode_frame(bytes, format, width, height)
+                                    })
+                                    .await;
+                                this.update(cx, |this, cx| this.pane_frame(seq, picture, cx))
                             }
                             event => this.update_in(cx, |this, window, cx| {
                                 this.pane_event(event, window, cx)
@@ -289,7 +307,12 @@ impl Workbench {
                 FromProgram::View { root } => {
                     r.kept.new_view(&root);
                     r.view = Some(root);
+                    self.panes.end_canvas();
                 }
+                FromProgram::Canvas { label } => match &mut r.canvas {
+                    Some(canvas) => canvas.label = label.into(),
+                    None => r.canvas = Some(Canvas::new(label, window, cx)),
+                },
                 FromProgram::Copy { text } if after_input => {
                     cx.write_to_clipboard(ClipboardItem::new_string(text))
                 }
@@ -309,11 +332,6 @@ impl Workbench {
                     if !self.panes.programs.log {
                         return;
                     }
-                }
-                // Not shown yet, but always answered.
-                FromProgram::Frame { seq, .. } => {
-                    self.panes.send(ToProgram::Drawn { seq, shown: false });
-                    return;
                 }
                 _ => return,
             },
@@ -393,8 +411,8 @@ impl Workbench {
         canvas(
             move |bounds, window, cx| {
                 let scale = window.scale_factor();
-                let real = |length: Pixels| (f32::from(length) * scale).round().max(0.) as u32;
-                let size = (real(bounds.size.width), real(bounds.size.height), scale);
+                let (width, height) = Place::of(bounds, scale).size;
+                let size = (width, height, scale);
                 me.update(cx, |this, _| {
                     if let Some(r) = &mut this.panes.running {
                         if r.size.replace(size) != Some(size) {

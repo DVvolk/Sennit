@@ -291,9 +291,7 @@ pub(in crate::workbench::panes) fn to_png(image: &Arc<RenderImage>) -> Result<Ve
     let size = image.size(0);
     let mut pixels = image.as_bytes(0).ok_or("the picture is empty")?.to_vec();
     // gpui has BGRA.
-    for p in pixels.as_chunks_mut::<4>().0 {
-        p.swap(0, 2);
-    }
+    ::panes::swap_red_blue(&mut pixels);
     let pixels = image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, pixels)
         .ok_or("the picture is incomplete")?;
     let mut png = Vec::new();
