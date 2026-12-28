@@ -667,9 +667,12 @@ bytes; [PANES.md](PANES.md) describes them for authors. The `panes` crate runs t
   it waits for the app's process. Elsewhere it leads a process group and checks twice a second whether the app is still its parent; stop the **group**, never
   the guard alone. How the program ended comes back as a marked line on stderr. It is started from `current_exe()`, not from the AppImage file.
 - **Stopping:** `bye`, then 2 s. On quit all programs together get 150 ms (`end_all`), as gpui allows quit handlers only 200 ms; the guards end the rest.
-- **What may start** (`card.rs`): the list is the setting `pane_programs`, with the command the user agreed to (`Saved::approved`). The command is worked out
+- **What may start** (`card.rs`, `command.rs`): the list is the setting `pane_programs`, with the command the user agreed to (`Saved::approved`). The command is worked out
   again before every start and compared; another one brings the question back. Exactly the command that was shown is saved and started.
   `pane_open:<project>` remembers the last program of a project. Nothing is read from the project itself.
+  Another window is another process, so the list is read from the database before every change and start, and one entry is changed in one transaction
+  (`Db::update_setting`, `saved::change`). A command may not name a file that would be looked up in the open project. `Shown` decides what happens to the
+  program on a project switch and on Restart.
 - **Canvas** (`canvas.rs`): every `frame` gets one `drawn`, also when it was skipped or unusable. It is sent after the window was presented, and says
   `shown: false` for a frame of another size, although that is drawn. Its key context `PaneCanvas` gives up the same shortcuts as the terminal.
 - **After input:** `offer`, `open_file` and `copy` work for 1 s after the user did something in the pane (`Panes::send` notes it).

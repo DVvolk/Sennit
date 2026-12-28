@@ -75,8 +75,11 @@ start. If the command changed, the user is asked again.
 writes out the full path of what belongs to the program:
 
 - the program itself, if it is a relative path or a file in the folder. Any other name is looked up on `PATH`;
-- arguments that start with `./` (on Windows also `.\`). So write `./counter.py`: plain `counter.py`
-  would be a file of the open project.
+- arguments that start with `./` (on Windows also `.\`). So write `./counter.py`. Plain `counter.py` would be
+  a file of the open project, so it is refused if the folder has something of that name.
+
+`python -m name` looks in the open project first. It works, but the question warns that a project could bring its
+own `name`. Prefer a file with `./`.
 
 Neither may lead out of the folder with `..`. There is no shell: no `&&`, no `~`, no variables.
 
@@ -91,6 +94,7 @@ Neither may lead out of the folder with `..`. There is no shell: no `&&`, no `~`
 - **Hidden** is not stopped. After `hidden` there is no need to draw; `shown` tells when to go on.
 - **Start again** (the arrow in the pane) is a new process: send everything again. The token and,
   if it is still free, the port of its tools stay the same.
+- **A project on a server** (SSH): no program starts there.
 - **Another project:** the program is stopped. The new project gets the program that was last used
   there, at once if "Start with project" is on, otherwise when the user opens the pane.
 - **Two windows** can run the same program at the same time, with the same `data_dir`.

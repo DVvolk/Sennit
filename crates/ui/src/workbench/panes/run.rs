@@ -115,6 +115,9 @@ impl Workbench {
         self.panes.shown = true;
         self.panes.area.over = true;
         cx.notify();
+        if self.refuse_remote() {
+            return;
+        }
         if self.panes.running.as_ref().is_some_and(|r| !r.ended()) {
             // It may hold on to its files until it is gone.
             self.stop_pane(cx);
@@ -158,6 +161,7 @@ impl Workbench {
         let mut running = Running {
             title: spec.title.clone(),
             folder: folder.clone(),
+            project: self.project(),
             program: None,
             ready: false,
             stuck: false,
@@ -404,10 +408,11 @@ impl Workbench {
                 if !std::mem::take(&mut r.stopping) {
                     r.note = why;
                 }
-                if let Some(next) = self.panes.next.take() {
-                    self.start_pane_now(next, window, cx);
-                } else if r.folder != self.workspace {
-                    self.panes.running = None;
+                match self.panes.next.take() {
+                    Some(next) if self.may_still_start(&next) => {
+                        self.start_pane_now(next, window, cx)
+                    }
+                    _ => self.clear_ended_pane(),
                 }
             }
         }

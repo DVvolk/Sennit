@@ -29,8 +29,11 @@ pub enum ManifestError {
     HiddenCharacters(&'static str),
     #[error("This pane does not support {0}.")]
     NotSupported(&'static str),
-    #[error("'{0}' is outside the folder of the pane.")]
+    #[error("'{0}' has '..' in it or is outside the folder of the pane.")]
     Outside(String),
+    /// The program works in the open project, so it would get the file of that name there.
+    #[error("Write './{0}' instead of '{0}'. Without './' it is looked up in the open project, which could have its own.")]
+    InProject(String),
     #[error("The path of the folder has characters that cannot be used.")]
     Folder,
 }
@@ -71,11 +74,31 @@ pub fn check_name(name: &str) -> Result<(), ManifestError> {
     agents::mcp::validate_name(&server_name(name)).map_err(|_| ManifestError::LongName(43))
 }
 
-/// Line ends, control characters, and those that turn the direction of text or take no space.
-fn hidden(c: char) -> bool {
+/// Characters that nobody sees, or that turn the direction of text: control characters, also line
+/// ends, those that take no space, and marks behind another character.
+pub fn hidden(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// The name after `-m`, as in `python -m name`, and its place in the command. Python looks for it
+/// in the folder it works in first.
+pub fn module(command: &[String]) -> Option<(usize, &str)> {
+    for (i, arg) in command.iter().enumerate().skip(1) {
+        let Some(flags) = arg.strip_prefix('-').filter(|f| !f.starts_with('-')) else {
+            continue;
+        };
+        if let Some(name) = flags.strip_prefix('m').filter(|n| !n.is_empty()) {
+            return Some((i, name));
+        }
+        // Also at the end of several, as in `-um`.
+        if flags.ends_with('m') && flags.chars().all(|c| c.is_ascii_alphabetic()) {
+            return command.get(i + 1).map(|name| (i + 1, name.as_str()));
+        }
+    }
+    None
 }
 
 impl Manifest {
@@ -139,7 +162,8 @@ impl Manifest {
     ///
     /// The program works in the open project, so what belongs to the pane gets its full path
     /// here: a relative program, a program with a plain name that is in the folder (any other is
-    /// looked up on `PATH` when it starts), and arguments that start with `./`.
+    /// looked up on `PATH` when it starts), and arguments that start with `./`. Another argument that
+    /// names something in the folder is refused: it would be a file of the project.
     pub fn command(&self, folder: &Path) -> Result<Vec<String>, ManifestError> {
         let os = std::env::consts::OS;
         let not_supported = ManifestError::NotSupported(system(os));
@@ -156,10 +180,26 @@ impl Manifest {
             inside(folder, program)?
         };
         let mut command = vec![program];
-        for arg in args {
+        let module = module(self.written(os).unwrap_or_default()).map(|(at, _)| at);
+        for (i, arg) in args.iter().enumerate() {
             let own = arg
                 .strip_prefix('.')
                 .is_some_and(|rest| rest.starts_with(std::path::is_separator));
+            // Not `.`, and not what starts with `..`: that is outside the folder.
+            let named = Path::new(arg)
+                .components()
+                .find(|c| *c != Component::CurDir)
+                .is_some_and(|c| matches!(c, Component::Normal(_)));
+            if !own
+                && named
+                && module != Some(i + 1)
+                && !Path::new(arg).is_absolute()
+                && folder.join(arg).exists()
+            {
+                // With a `..` in it, `./` would not help.
+                inside(folder, arg)?;
+                return Err(ManifestError::InProject(arg.clone()));
+            }
             command.push(if own {
                 inside(folder, arg)?
             } else {
@@ -273,7 +313,14 @@ mod tests {
             with("'a'", "[' ']"),
             Err(ManifestError::EmptyCommand("Linux"))
         );
-        for bad in ["a\\nb", "a\\u202Eb", "a\\u200Bb", "\\u001B[1A"] {
+        for bad in [
+            "a\\nb",
+            "a\\u202Eb",
+            "a\\u200Bb",
+            "a\\u180Eb",
+            "a\\U000E0041",
+            "\\u001B[1A",
+        ] {
             assert_eq!(
                 with("'a'", &format!("['a', \"{bad}\"]")),
                 Err(ManifestError::HiddenCharacters("Linux")),
@@ -284,8 +331,28 @@ mod tests {
     }
 
     #[test]
+    fn the_module_of_a_command_is_found() {
+        let found = |line: &str| {
+            let command: Vec<String> = line.split(' ').map(String::from).collect();
+            module(&command).map(|(i, name)| (i, name.to_string()))
+        };
+        assert_eq!(
+            found("python -m http.server"),
+            Some((2, "http.server".into()))
+        );
+        assert_eq!(found("python -u -um tutor x"), Some((3, "tutor".into())));
+        assert_eq!(found("python -mtutor"), Some((1, "tutor".into())));
+        for none in ["python x.py", "python -m", "x --m a", "-m a", "x --from y"] {
+            assert_eq!(found(none), None, "{none}");
+        }
+    }
+
+    #[test]
     fn what_belongs_to_the_pane_gets_its_full_path() {
         let folder = std::env::temp_dir().join(format!("pane-manifest-{}", std::process::id()));
+        // Beside the folder, so outside it.
+        std::fs::create_dir_all(folder.join("bin")).unwrap();
+        let folder = folder.join("pane");
         std::fs::create_dir_all(folder.join("bin")).unwrap();
         std::fs::write(folder.join("own-tool"), "").unwrap();
         let full = |parts: &[&str]| {
@@ -302,6 +369,25 @@ mod tests {
             command(&["python", "-u", "./tutor.py", "data.csv", "../x"]).unwrap(),
             ["python", "-u", &full(&["tutor.py"]), "data.csv", "../x"]
         );
+        std::fs::write(folder.join("tutor.py"), "").unwrap();
+        for bad in ["tutor.py", "bin"] {
+            assert_eq!(
+                command(&["python", bad]),
+                Err(ManifestError::InProject(bad.into())),
+                "{bad}"
+            );
+            // What the refusal says to write is accepted.
+            assert!(command(&["python", &format!("./{bad}")]).is_ok(), "{bad}");
+        }
+        assert_eq!(
+            command(&["python", "bin/../tutor.py"]),
+            Err(ManifestError::Outside("bin/../tutor.py".into()))
+        );
+        for good in ["-u", ".", "..", "../bin", "", "other.py"] {
+            assert!(command(&["python", "./tutor.py", good]).is_ok(), "{good}");
+        }
+        // A module, not a file. The user is told about it instead.
+        assert!(command(&["python", "-m", "bin"]).is_ok());
         let elsewhere = std::env::current_exe().unwrap();
         let elsewhere = elsewhere.to_str().unwrap();
         assert_eq!(command(&[elsewhere]).unwrap(), [elsewhere]);
@@ -319,6 +405,6 @@ mod tests {
                 assert!(command(&[bad]).is_err(), "{bad}");
             }
         }
-        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
     }
 }

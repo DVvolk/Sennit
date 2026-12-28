@@ -162,7 +162,7 @@ async fn random() {
             let mut text = texts[random.below(2)].to_vec();
             change(&mut random, &mut text);
             let text = String::from_utf8_lossy(&text);
-            let _ = saved::from_json(&text);
+            let _ = saved::read(&text);
             if let Ok(manifest) = Manifest::parse(&text) {
                 assert!(manifest::check_name(&manifest.name).is_ok());
                 let _ = manifest.command(&std::env::temp_dir());
