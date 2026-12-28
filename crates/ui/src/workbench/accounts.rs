@@ -1,11 +1,13 @@
 //! Account management: adding, signing in, status checks, removal.
 use super::{AccountRow, Screen, Status, Workbench};
+use crate::account_colors::{avatar, AccountColor};
 use crate::bridge;
 use crate::provider;
 use crate::widgets;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
 use gpui_kit::component::input::Input;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::*;
 use std::path::PathBuf;
@@ -270,6 +272,8 @@ impl Workbench {
             return;
         }
         if self.db.remove_account(id).is_ok() {
+            // The next account may get the same id.
+            self.account_colors.set(&self.db, id, None);
             if let Some(i) = self.accounts.iter().position(|r| r.account.id == id) {
                 let _ = std::fs::remove_dir_all(&self.accounts[i].account.dir);
                 self.accounts.remove(i);
@@ -280,6 +284,48 @@ impl Workbench {
             self.reload_messages();
         }
         cx.notify();
+    }
+
+    /// The account's circle on the Accounts page; a click offers colors for it.
+    fn avatar_button(&self, id: i64, name: &str, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let now = self.account_colors.get(id);
+        let shown = now.map_or(theme.primary, |c| c.of(theme));
+        let choices: Vec<_> = AccountColor::ALL.map(|c| (c, c.of(theme))).into();
+        let me = cx.entity().downgrade();
+        Button::new(("account-color", id as usize))
+            .ghost()
+            .compact()
+            .rounded(px(16.))
+            .size(px(32.))
+            .p_0()
+            .tooltip("Choose a color for this account")
+            .child(avatar(name, shown, px(32.)))
+            .dropdown_menu(move |menu, _w, _cx| {
+                let pick = |color: Option<AccountColor>| {
+                    let me = me.clone();
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        me.update(cx, |this, cx| {
+                            this.account_colors.set(&this.db, id, color);
+                            cx.notify();
+                        })
+                        .ok();
+                    }
+                };
+                let none = PopupMenuItem::new("No color of its own")
+                    .checked(now.is_none())
+                    .on_click(pick(None));
+                let menu = menu.check_side(Side::Right).item(none).separator();
+                choices.iter().fold(menu, |menu, (color, shown)| {
+                    menu.item(
+                        PopupMenuItem::new(color.label())
+                            .icon(Icon::new(IconName::User).text_color(*shown))
+                            .checked(now == Some(*color))
+                            .on_click(pick(Some(*color))),
+                    )
+                })
+            })
+            .into_any_element()
     }
 
     pub(crate) fn view_accounts(
@@ -304,30 +350,11 @@ impl Workbench {
                 Status::Ready => ("Ready", theme.success),
                 Status::SignedOut => ("Signed out", theme.warning),
             };
-            let initial = r
-                .account
-                .name
-                .chars()
-                .next()
-                .map(|c| c.to_uppercase().to_string())
-                .unwrap_or_default();
             let mut row = widgets::card(&theme)
                 .flex_row()
                 .items_center()
                 .gap_3()
-                .child(
-                    div()
-                        .flex_none()
-                        .size(px(32.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_full()
-                        .bg(theme.primary.opacity(0.18))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.primary)
-                        .child(initial),
-                )
+                .child(self.avatar_button(id, &r.account.name, cx))
                 .child(
                     div()
                         .flex_1()

@@ -75,7 +75,6 @@ impl Workbench {
             s.int("ssh_connect_timeout") as u32,
             s.int("sshfs_cache_seconds") as u32,
         );
-        crate::shape::set(&s.text("corners"), &s.text("density"));
         let edits = s.bool("allow_edits");
         self.allow_edits = edits;
         if !s.bool("assistant_remember") {

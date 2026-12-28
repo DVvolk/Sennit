@@ -262,6 +262,9 @@ The chat log is a cached view (`workbench/chat_log.rs`): it renders again only w
 
 The parsed text of each message is kept by the log, since gpui forgets the state of what is not drawn. Messages holding a selection or the focus are always drawn, or copying after scrolling away would find nothing. Something new that changes how high a message is belongs in `Look`.
 
+### Colors of accounts
+`account_colors.rs` keeps a color name per account id in the setting `account_colors`; the theme says what the name looks like. Messages only hold the account's name, so the log looks colors up by name, and a removed account's replies get the accent color. Removing an account also removes its color, because SQLite may give the next account the same id.
+
 ### Several chats at once
 
 Several chats can run at once (`workbench/chat_tabs.rs`). Running replies, refused commands,

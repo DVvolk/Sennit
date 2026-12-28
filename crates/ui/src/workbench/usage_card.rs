@@ -2,7 +2,7 @@
 use super::{AccountRow, Status, Workbench};
 use crate::shape::Corners as _;
 use crate::usage::{self, Severity, Window as Limit};
-use crate::widgets::{icon_button, section_label};
+use crate::widgets::{dot, icon_button, section_label};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
 use gpui_kit::component::*;
@@ -69,6 +69,11 @@ impl Workbench {
                     .gap_2()
                     .text_sm()
                     .text_color(theme.foreground)
+                    .children(
+                        self.account_colors
+                            .get(r.account.id)
+                            .map(|c| dot(c.of(&theme))),
+                    )
                     .child(div().min_w_0().truncate().child(r.account.name.clone()))
                     .when(selected, |d| {
                         d.child(

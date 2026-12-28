@@ -309,6 +309,14 @@ impl Workbench {
                 _ => "",
             });
             let tip = SharedString::from(tip);
+            // A line under the tab; dots there already say how the chat is doing.
+            let color = account
+                .and_then(|id| self.account_colors.get(id))
+                .map(|c| c.of(&theme));
+            let line = match color {
+                Some(c) if !active => Some(c.opacity(0.45)),
+                c => c.or(active.then_some(theme.primary)),
+            };
             let closable = self.open_chats.len() > 1 || id.is_some();
             row = row.child(
                 div()
@@ -330,16 +338,17 @@ impl Workbench {
                         // A hover style here too: without one gpui stops tracking the hover and
                         // the tab would still look hovered after another one is shown.
                         let d = d.hover(|d| d.text_color(theme.foreground));
-                        d.text_color(theme.foreground).child(
-                            div()
-                                .absolute()
-                                .bottom_0()
-                                .left_0()
-                                .right_0()
-                                .h(px(2.))
-                                .bg(theme.primary),
-                        )
+                        d.text_color(theme.foreground)
                     })
+                    .children(line.map(|c| {
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(2.))
+                            .bg(c)
+                    }))
                     .when(!active, |d| {
                         d.text_color(theme.muted_foreground)
                             .hover(|d| d.bg(theme.list_hover).text_color(theme.foreground))

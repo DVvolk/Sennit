@@ -17,6 +17,8 @@ pub const SETTINGS: &[&str] = &[
     "line_height",
     "ligatures",
     "terminal_line_height",
+    "chat_style",
+    "chat_width",
 ];
 
 /// What marks a file as a look, and the version of its format.

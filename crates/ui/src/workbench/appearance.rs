@@ -325,6 +325,9 @@ impl Workbench {
 
     /// Applies the look if something about it changed.
     pub(crate) fn refresh_look(&mut self, cx: &mut Context<Self>) {
+        // Before the theme, which takes its corners from there.
+        let s = &self.settings;
+        crate::shape::set(&s.text("corners"), &s.text("density"));
         let look = self.look();
         if self.appearance.applied.as_ref() == Some(&look) {
             return;

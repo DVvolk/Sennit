@@ -1091,10 +1091,17 @@ impl Workbench {
                 .account
                 .name;
             let eff = self.status_label(id, now);
-            let text = match &eff {
-                Some(e) => format!("{name}  ·  {}", e.label()),
-                None => name.clone(),
-            };
+            let color = self.account_colors.get(id).map(|c| c.of(&theme));
+            let usage = eff.as_ref().map(|e| format!("  ·  {}", e.label()));
+            let text = div()
+                .flex()
+                .child(
+                    div()
+                        .flex_none()
+                        .when_some(color, |d, c| d.text_color(c))
+                        .child(name.clone()),
+                )
+                .children(usage);
             let tip = eff.map(|e| format!("{name}\n{}", e.details()));
             Some((text, tip))
         });

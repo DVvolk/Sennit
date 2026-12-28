@@ -297,6 +297,26 @@ pub const DEFS: &[Def] = &[
     b("terminal_copy_on_select", "Terminal", "Copy on select", "Selecting text in the terminal copies it to the clipboard.", false),
     // ---- Chat and agent ----
     n("chat_font_size", "Chat and agent", "Chat font size", "Text size of the conversation.", 14, 11, 22, 1, "px"),
+    Def {
+        key: "chat_style",
+        category: "Chat and agent",
+        title: "Message style",
+        desc: "Put your own messages in a bubble, the replies too, or none of them.",
+        kind: Kind::Choice {
+            default: "mine",
+            options: &[("mine", "My messages in bubbles"), ("both", "All in bubbles"), ("flat", "Flat")],
+        },
+    },
+    Def {
+        key: "chat_width",
+        category: "Chat and agent",
+        title: "Conversation width",
+        desc: "How wide the messages and the message box get in the Agent view. The chat panel next to the editor always uses all of its width.",
+        kind: Kind::Choice {
+            default: "normal",
+            options: &[("narrow", "Narrow"), ("normal", "Normal"), ("wide", "Wide"), ("full", "Full")],
+        },
+    },
     b("show_tool_calls", "Chat and agent", "Show tool calls", "List the files the agent read and the commands it ran in the conversation.", true),
     b("notify_replies", "Chat and agent", "Notify when a chat needs you", "Shows a system notification when a chat finishes, fails or waits for your OK while another window is in front. It shows the chat's name, not the reply. Click it to go to the chat.", true),
     b("notify_sound", "Chat and agent", "Sound with the notification", "Also plays the system's alert sound.", false),

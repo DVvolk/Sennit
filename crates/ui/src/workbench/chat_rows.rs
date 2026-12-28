@@ -1,7 +1,7 @@
 //! Which messages of a long chat are really drawn. Only those near the visible part are; an
 //! empty space of the same height stands in for the others, so scrolling stays as it was
 //! while the cost of a frame no longer grows with the chat.
-use super::chat_log::ChatLog;
+use super::chat_log::{ChatLog, Style};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::*;
 use std::collections::{HashMap, HashSet};
@@ -21,6 +21,7 @@ pub(super) enum Part {
 pub(super) struct Look {
     pub chat: Option<i64>,
     pub show_tools: bool,
+    pub style: Style,
     pub font: Pixels,
     pub theme_font: Pixels,
     pub families: (SharedString, SharedString),

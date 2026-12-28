@@ -89,32 +89,52 @@ impl Workbench {
         // ---- account picker ----
         let selected = self.selected;
         let mut picker = div().w_full().flex().flex_wrap().items_center().gap_1();
-        let ready: Vec<(i64, String)> = self
+        let own = |id| self.account_colors.get(id).map(|c| c.of(&theme));
+        let picked_color = selected.and_then(own);
+        let ready: Vec<(i64, String, Option<Hsla>)> = self
             .accounts
             .iter()
             .filter(|r| r.status == Status::Ready)
-            .map(|r| (r.account.id, r.account.name.clone()))
+            .map(|r| (r.account.id, r.account.name.clone(), own(r.account.id)))
             .collect();
+        let quiet = theme.muted_foreground;
         let any_ready = !ready.is_empty();
         if any_ready {
             let current = ready
                 .iter()
-                .find(|(id, _)| Some(*id) == self.selected)
-                .map_or_else(|| "Choose an account".to_string(), |(_, n)| short_name(n));
+                .find(|(id, ..)| Some(*id) == self.selected)
+                .map_or_else(
+                    || "Choose an account".to_string(),
+                    |(_, n, _)| short_name(n),
+                );
             let me = cx.entity().downgrade();
             picker = picker.child(
                 Button::new("account-picker")
                     .small()
                     .ghost()
-                    .icon(Icon::new(IconName::User))
+                    .icon(
+                        Icon::new(IconName::User)
+                            .when_some(picked_color, |icon, c| icon.text_color(c)),
+                    )
                     .label(current)
                     .dropdown_caret(true)
                     .tooltip("Account used for this chat (each chat has its own)")
                     .dropdown_menu(move |mut menu, _w, _cx| {
-                        for (id, name) in &ready {
+                        // With colors, the icon takes the place of the check mark.
+                        let colored = ready.iter().any(|(.., color)| color.is_some());
+                        if colored {
+                            menu = menu.check_side(Side::Right);
+                        }
+                        for (id, name, color) in &ready {
                             let (me, id) = (me.clone(), *id);
                             menu = menu.item(
                                 PopupMenuItem::new(name.clone())
+                                    .when(colored, |item| {
+                                        item.icon(
+                                            Icon::new(IconName::User)
+                                                .text_color(color.unwrap_or(quiet)),
+                                        )
+                                    })
                                     .checked(Some(id) == selected)
                                     .on_click(move |_, _window, cx| {
                                         me.update(cx, |this, cx| this.pick_account(id, cx)).ok();
@@ -440,8 +460,9 @@ impl Workbench {
                 .px_4()
                 .pb_3()
                 .when(self.agent_view.active, |d| {
+                    let width = self.settings.text("chat_width");
                     d.w_full()
-                        .max_w(px(super::agent_view::CHAT_WIDTH))
+                        .when_some(super::agent_view::chat_width(&width), |d, w| d.max_w(w))
                         .mx_auto()
                 });
         // The Agent view has a pane of its own for them.

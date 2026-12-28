@@ -15,8 +15,16 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-/// Widest the messages and the message box get, so lines stay readable in a big window.
-pub(super) const CHAT_WIDTH: f32 = 860.;
+/// Widest the messages and the message box get, so lines stay readable in a big window. The
+/// setting `chat_width`; `None` is all there is.
+pub(super) fn chat_width(setting: &str) -> Option<Pixels> {
+    match setting {
+        "narrow" => Some(px(680.)),
+        "wide" => Some(px(1100.)),
+        "full" => None,
+        _ => Some(px(860.)),
+    }
+}
 
 impl Workbench {
     pub(crate) fn toggle_agent_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -322,5 +330,21 @@ impl Workbench {
         } else {
             self.sidebar = SidebarMode::Files;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::chat_width;
+    use crate::settings::{def, Kind};
+
+    #[core::prelude::v1::test]
+    fn every_width_differs() {
+        let Some(Kind::Choice { options, .. }) = def("chat_width").map(|d| d.kind) else {
+            panic!("not a choice");
+        };
+        let widths: Vec<_> = options.iter().map(|(v, _)| chat_width(v)).collect();
+        assert!(widths[..3].windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(widths[3], None);
     }
 }

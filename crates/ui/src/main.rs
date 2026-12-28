@@ -2,6 +2,7 @@
     all(not(debug_assertions), target_os = "windows"),
     windows_subsystem = "windows"
 )]
+mod account_colors;
 mod agent_view;
 mod attempts;
 mod bars;

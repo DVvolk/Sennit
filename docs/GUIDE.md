@@ -78,6 +78,10 @@ Claude's subagents each get a chat of their own, in a folder under the chat that
 so you can follow any number of them live and keep talking to the main agent meanwhile.
 When you come back to a long Claude chat after an hour or more, it tells you how much would be
 read again and offers a fresh start from a summary.
+Give each account a color of its own by clicking its circle on the Accounts page. It then shows
+on that account's replies, its chat tabs, the account picker, the usage overview and the status bar.
+Settings > Chat and agent has the message style (your messages in bubbles, all of them, or none) and
+how wide the conversation gets in the Agent view.
 A command allow-list controls what
 the agent may run. MCP servers (command or HTTP) added in Settings are offered to Claude on
 every account.

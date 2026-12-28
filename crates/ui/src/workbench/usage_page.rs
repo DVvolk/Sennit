@@ -105,6 +105,11 @@ impl Workbench {
                 .flex()
                 .items_center()
                 .gap_2()
+                .children(
+                    self.account_colors
+                        .get(id)
+                        .map(|c| widgets::dot(c.of(theme))),
+                )
                 .child(
                     div()
                         .min_w_0()

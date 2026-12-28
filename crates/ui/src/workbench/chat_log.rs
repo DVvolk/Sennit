@@ -10,6 +10,7 @@ use super::chat_rows::{heights_between, Look, Part, Rows};
 use super::chat_view::tool_line;
 use super::choices::is_answer;
 use super::Workbench;
+use crate::account_colors::avatar;
 use crate::shape::Corners as _;
 use crate::widgets::icon_button;
 use gpui_kit::assets::IconName;
@@ -18,8 +19,37 @@ use gpui_kit::component::text::TextView;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use store::{Message, Role};
+
+/// Which messages are in a bubble.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Style {
+    Mine,
+    Both,
+    Flat,
+}
+
+impl Style {
+    /// The setting `chat_style`.
+    fn of(setting: &str) -> Self {
+        match setting {
+            "both" => Style::Both,
+            "flat" => Style::Flat,
+            _ => Style::Mine,
+        }
+    }
+}
+
+/// What all messages have in common.
+struct Shared {
+    theme: Theme,
+    style: Style,
+    show_tools: bool,
+    /// The colors of accounts, by name.
+    colors: HashMap<String, Hsla>,
+}
 
 /// The message list. It reads what to show from the workbench when it renders.
 pub struct ChatLog {
@@ -74,7 +104,7 @@ impl Render for ChatLog {
             return div().into_any_element();
         };
         // Copy what is needed so the workbench is not borrowed while building elements.
-        let (messages, first, streaming, show_tools, chat_font, idle, last_reply, wide) = {
+        let (messages, first, streaming, show_tools, chat_font, idle, last_reply, width, look) = {
             let wb = wb.read(cx);
             // A subagent's chat is only read, so its messages cannot be edited either.
             let busy = wb.run_here().is_some() || wb.shown_parent().is_some();
@@ -87,6 +117,21 @@ impl Render for ChatLog {
                 .is_some_and(|m| m.role == Role::Assistant);
             let first = wb.messages.len().saturating_sub(wb.chat_visible);
             let show_tools = wb.settings.bool("show_tool_calls");
+            let style = Style::of(&wb.settings.text("chat_style"));
+            let width = wb
+                .agent_view
+                .active
+                .then(|| super::agent_view::chat_width(&wb.settings.text("chat_width")));
+            let colors = wb.accounts.iter().filter_map(|r| {
+                let color = wb.account_colors.get(r.account.id)?;
+                Some((r.account.name.clone(), color.of(&theme)))
+            });
+            let shared = Shared {
+                theme: theme.clone(),
+                style,
+                show_tools,
+                colors: colors.collect(),
+            };
             let chat_font = px(wb.settings.int("chat_font_size") as f32);
             let streaming = wb.run_here().map(|r| Streaming {
                 account: r.account.name.clone(),
@@ -131,6 +176,7 @@ impl Render for ChatLog {
                 Look {
                     chat: wb.current,
                     show_tools,
+                    style,
                     font: chat_font,
                     theme_font: theme.font_size,
                     families: (theme.font_family.clone(), theme.mono_font_family.clone()),
@@ -150,22 +196,13 @@ impl Render for ChatLog {
                 })
                 .collect();
             (
-                messages,
-                first,
-                streaming,
-                show_tools,
-                chat_font,
-                idle,
-                last_reply,
-                wb.agent_view.active,
+                messages, first, streaming, show_tools, chat_font, idle, last_reply, width, shared,
             )
         };
 
         let mut log = div()
-            .when(wide, |d| {
-                d.w_full()
-                    .max_w(px(super::agent_view::CHAT_WIDTH))
-                    .mx_auto()
+            .when_some(width, |d, most| {
+                d.w_full().when_some(most, |d, w| d.max_w(w)).mx_auto()
             })
             .flex()
             .flex_col()
@@ -209,7 +246,7 @@ impl Render for ChatLog {
                 regenerate: idle && Some(m.id) == last_reply,
             };
             children.push(Some(m.id));
-            log = log.child(message_row(m, show_tools, acts, &theme, &mut self.rows, cx));
+            log = log.child(message_row(m, acts, &look, &mut self.rows, cx));
         }
         if let Some(run) = streaming {
             // Text and tool calls in the order they happened, each part its own paragraph.
@@ -250,7 +287,7 @@ impl Render for ChatLog {
                     extra: Vec::new(),
                 },
                 true,
-                &theme,
+                &look,
                 cx,
             ));
         }
@@ -331,12 +368,12 @@ fn answer_line(line: &str, theme: &Theme) -> AnyElement {
 
 fn message_row(
     m: &Message,
-    show_tools: bool,
     acts: RowActions,
-    theme: &Theme,
+    look: &Shared,
     rows: &mut Rows,
     cx: &mut Context<ChatLog>,
 ) -> AnyElement {
+    let theme = &look.theme;
     match m.role {
         Role::Note => div()
             .w_full()
@@ -351,7 +388,7 @@ fn message_row(
             .into_any_element(),
         // Part of the conversation, so whole and also with the tool calls hidden.
         Role::Tool if is_answer(&m.content) => answer_line(&m.content, theme),
-        Role::Tool if !show_tools => div().into_any_element(),
+        Role::Tool if !look.show_tools => div().into_any_element(),
         Role::Tool => {
             let failed = super::chat::tool_failed(&m.content);
             tool_line(&m.content, failed.then_some(Some(false)), theme)
@@ -417,7 +454,7 @@ fn message_row(
                     extra,
                 },
                 assistant,
-                theme,
+                look,
                 cx,
             )
         }
@@ -438,6 +475,9 @@ impl Workbench {
         self.agent_view.active.hash(&mut h);
         self.settings.bool("show_tool_calls").hash(&mut h);
         self.settings.int("chat_font_size").hash(&mut h);
+        self.settings.text("chat_style").hash(&mut h);
+        self.settings.text("chat_width").hash(&mut h);
+        self.account_colors.hash(&mut h);
         let theme = cx.theme();
         format!(
             "{:?}{:?}{:?}{:?}{:?}{:?}",
@@ -490,17 +530,18 @@ struct HoverButtons {
     extra: Vec<AnyElement>,
 }
 
-/// One chat message. Replies are flat with an avatar; your messages are a
-/// right-aligned bubble.
+/// One chat message: a reply with the account's avatar and name on top, or one of yours,
+/// a bubble on the right or (flat) with a header as well.
 fn bubble(
     id: usize,
     who: String,
     body: AnyElement,
     buttons: HoverButtons,
     assistant: bool,
-    theme: &Theme,
+    look: &Shared,
     cx: &mut Context<ChatLog>,
 ) -> AnyElement {
+    let theme = &look.theme;
     let HoverButtons { copy, extra } = buttons;
     let group = SharedString::from(format!("msg-{id}"));
     let copy_button = |text: String, tip: &'static str| {
@@ -516,7 +557,7 @@ fn bubble(
                     })),
             )
     };
-    if !assistant {
+    if !assistant && look.style != Style::Flat {
         return div()
             .group(group.clone())
             .w_full()
@@ -546,11 +587,31 @@ fn bubble(
             )
             .into_any_element();
     }
-    let initial = who
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().to_string())
-        .unwrap_or_default();
+    let color = if assistant {
+        look.colors.get(&who).copied().unwrap_or(theme.primary)
+    } else {
+        theme.muted_foreground
+    };
+    let face = avatar(&who, color, px(24.));
+    let body = if look.style == Style::Both {
+        div()
+            .flex()
+            .child(
+                div()
+                    .max_w_full()
+                    .min_w_0()
+                    .px_3()
+                    .py_2()
+                    .corners_xl()
+                    .bg(theme.secondary)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(body),
+            )
+            .into_any_element()
+    } else {
+        body
+    };
     let mut header = div().flex().items_center().h(px(24.)).child(
         div()
             .flex_1()
@@ -567,7 +628,14 @@ fn bubble(
             .children(extra),
     );
     if let Some(text) = copy {
-        header = header.child(copy_button(text, "Copy reply"));
+        header = header.child(copy_button(
+            text,
+            if assistant {
+                "Copy reply"
+            } else {
+                "Copy message"
+            },
+        ));
     }
     div()
         .group(group)
@@ -575,20 +643,7 @@ fn bubble(
         .flex()
         .items_start()
         .gap_3()
-        .child(
-            div()
-                .flex_none()
-                .size(px(24.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(theme.primary.opacity(0.18))
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.primary)
-                .child(initial),
-        )
+        .child(face)
         .child(
             div()
                 .flex_1()

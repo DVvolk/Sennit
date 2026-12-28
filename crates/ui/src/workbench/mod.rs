@@ -701,6 +701,7 @@ pub struct Workbench {
     pub(crate) theme_choice: String,
     /// The user's own colors and background picture.
     pub(crate) appearance: appearance::Appearance,
+    pub(crate) account_colors: crate::account_colors::AccountColors,
     // remote workspace (None = local)
     pub(crate) remote: Option<std::sync::Arc<remote::Session>>,
     /// A remote file whose save hit a conflict; the next save overwrites.
@@ -865,6 +866,7 @@ impl Workbench {
         let ext_picker_filter_sub = ext_picker_filter.clone();
         let theme_choice = db.get_setting("theme").ok().flatten().unwrap_or_default();
         let appearance = appearance::Appearance::load(&db);
+        let account_colors = crate::account_colors::AccountColors::load(&db);
         let settings_filter =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search settings…"));
         let settings_filter_sub = settings_filter.clone();
@@ -1224,6 +1226,7 @@ impl Workbench {
             ext_picker_filter,
             theme_choice,
             appearance,
+            account_colors,
             tool_input,
             settings_filter,
             settings_tab: 0,
