@@ -229,7 +229,12 @@ impl Workbench {
                 "{}\nClick or type /usage for all accounts.",
                 eff.details()
             ));
-            for (i, part) in eff.short_label().split(" · ").enumerate() {
+            for (i, part) in eff
+                .short_label()
+                .split(" · ")
+                .filter(|p| !p.is_empty())
+                .enumerate()
+            {
                 let tip = tip.clone();
                 used = used.child(
                     div()

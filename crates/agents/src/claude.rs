@@ -5,6 +5,7 @@ mod subagents;
 use crate::backend::{AgentBackend, Run};
 use crate::event::{AgentEvent, FileChange, Hunk, RunRequest, Usage};
 use crate::process::spawn_cli_steerable;
+use crate::usage::{ModelWeek, UsageReport};
 use serde_json::Value;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -65,41 +66,6 @@ fn parse_logged_in(json: &str) -> bool {
         .ok()
         .and_then(|v| v["loggedIn"].as_bool())
         .unwrap_or(false)
-}
-
-/// Account usage exactly as the CLI's own `/usage` command reports it (the same numbers the
-/// vendor shows for the account). Percentages are 0 to 100.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct UsageReport {
-    /// The current session (5-hour) window.
-    pub session_percent: Option<f64>,
-    /// The current week, all models.
-    pub week_percent: Option<f64>,
-    /// When each window resets, as the CLI prints it (a local-time sentence, not parsed).
-    pub session_resets: Option<String>,
-    pub week_resets: Option<String>,
-    /// The same reset times as unix seconds, when the sentence could be read.
-    pub session_resets_at: Option<i64>,
-    pub week_resets_at: Option<i64>,
-    /// The CLI's lines about limit resets the account holds (used with `/limit-reset`), as
-    /// printed, for example "/limit-reset · 2 resets · first expires Jan 5". Empty when the
-    /// account has none or the CLI is too old to know them.
-    pub limit_resets: Vec<String>,
-    /// Weekly limits that cover only some models, in the order printed. Empty on plans
-    /// without them.
-    pub model_weeks: Vec<ModelWeek>,
-}
-
-/// One weekly limit for part of the models ("Current week (Sonnet only): 3% used").
-#[derive(Debug, Clone, PartialEq)]
-pub struct ModelWeek {
-    /// What it covers, as the CLI names it, for example "Sonnet only".
-    pub name: String,
-    /// 0 to 100.
-    pub percent: f64,
-    /// When it resets, as printed and (when that could be read) as unix seconds.
-    pub resets: Option<String>,
-    pub resets_at: Option<i64>,
 }
 
 /// "21% used · resets Dec 16, 4:50pm (UTC)" -> the percentage and the reset sentence.

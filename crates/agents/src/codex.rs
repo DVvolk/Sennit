@@ -16,10 +16,15 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
+mod usage;
+pub use usage::fetch_usage;
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("could not run `codex`: {0}")]
     Spawn(#[from] std::io::Error),
+    #[error("{0}")]
+    Usage(String),
     #[error("login did not complete")]
     LoginFailed,
     #[error("OpenAI's Codex CLI is not installed. Install it with `npm install -g @openai/codex`, then try again.")]

@@ -13,6 +13,7 @@ mod permissions;
 pub mod pilot;
 mod process;
 pub mod transcript;
+mod usage;
 
 pub use backend::{AgentBackend, Run, RunInput};
 pub use event::{AgentEvent, FileChange, Hunk, RunRequest, Usage};
@@ -22,3 +23,4 @@ pub use permissions::{
     Answer, Choice, ChoiceOption, Denial, Question, ASKING_GUIDANCE, DENIAL_GUIDANCE,
 };
 pub use process::end_all;
+pub use usage::{ModelWeek, UsageReport};

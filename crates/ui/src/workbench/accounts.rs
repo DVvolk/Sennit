@@ -45,8 +45,8 @@ impl Workbench {
         }
     }
 
-    /// Reads every ready Claude account's real usage from the account itself (`/usage`, which costs
-    /// nothing) and replaces what was stored, reset times included. Nothing is estimated.
+    /// Reads every ready account's real usage from the account itself (its CLI, which costs
+    /// nothing; Cursor's cannot say) and replaces what was stored, reset times included. Nothing is estimated.
     pub(crate) fn refresh_usage(
         &mut self,
         only: Option<i64>,
@@ -54,25 +54,27 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let now = crate::usage::now();
-        let ids: Vec<(i64, PathBuf)> = self
+        let ids: Vec<(i64, Provider, PathBuf)> = self
             .accounts
             .iter()
-            .filter(|r| r.status == Status::Ready && r.account.provider == Provider::Claude)
+            .filter(|r| r.status == Status::Ready && provider::reports_usage(r.account.provider))
             .filter(|r| only.is_none_or(|id| r.account.id == id))
             .filter(|r| !self.usage_fetching.contains(&r.account.id))
-            .map(|r| (r.account.id, PathBuf::from(&r.account.dir)))
+            .map(|r| {
+                (
+                    r.account.id,
+                    r.account.provider,
+                    PathBuf::from(&r.account.dir),
+                )
+            })
             .collect();
-        for (id, dir) in ids {
+        for (id, provider, dir) in ids {
             self.usage_fetching.insert(id);
             self.usage_asked.insert(id, now);
             cx.spawn_in(window, async move |this, cx| {
-                let res = bridge::run(async move {
-                    agents::claude::fetch_usage(&dir)
-                        .await
-                        .map_err(|e| e.to_string())
-                })
-                .await
-                .and_then(|r| r);
+                let res = bridge::run(async move { provider::fetch_usage(provider, &dir).await })
+                    .await
+                    .and_then(|r| r);
                 this.update(cx, |this, cx| {
                     this.usage_fetching.remove(&id);
                     let report = match res {
@@ -89,12 +91,13 @@ impl Workbench {
                     this.model_weeks.insert(id, report.model_weeks);
                     let five_hour = report.session_percent.map(|p| p / 100.0);
                     let seven_day = report.week_percent.map(|p| p / 100.0);
-                    // `/usage` is the account's own current answer: a status left over from an
+                    // This is the account's own current answer: a status left over from an
                     // earlier turn ("allowed_warning", "rejected") no longer applies.
-                    let full = [five_hour, seven_day]
-                        .into_iter()
-                        .flatten()
-                        .any(|f| f >= 1.0);
+                    let full = report.refused
+                        || [five_hour, seven_day]
+                            .into_iter()
+                            .flatten()
+                            .any(|f| f >= 1.0);
                     let now = crate::usage::now();
                     let known = this
                         .accounts
@@ -139,7 +142,7 @@ impl Workbench {
         let due: Vec<i64> = self
             .accounts
             .iter()
-            .filter(|r| r.status == Status::Ready && r.account.provider == Provider::Claude)
+            .filter(|r| r.status == Status::Ready && provider::reports_usage(r.account.provider))
             .filter(|r| {
                 let asked = self.usage_asked.get(&r.account.id).copied().unwrap_or(0);
                 let reset = r

@@ -1,6 +1,7 @@
 //! The Usage tab in Settings: per account, the current session and the weekly limits.
 use super::usage_card::{limit_bar, no_figures_reason};
 use super::{settings_view, AccountRow, Screen, Status, Workbench};
+use crate::provider;
 use crate::usage::{self, Window as Limit};
 use crate::widgets;
 use gpui_kit::assets::IconName;
@@ -124,11 +125,20 @@ impl Workbench {
                 .child(muted(note).flex_none()),
         );
         if let Some(eff) = eff {
-            card = card
-                .child(limit_block("Current session", eff.five_hour, theme))
-                .child(widgets::section_label("Weekly limits", theme))
-                .child(limit_block("All models", eff.seven_day, theme));
-            for w in self.model_weeks.get(&id).into_iter().flatten() {
+            if eff.has_five_hour {
+                card = card.child(limit_block("Current session", eff.five_hour, theme));
+            }
+            let others = self.model_weeks.get(&id).map_or(&[][..], Vec::as_slice);
+            if eff.has_seven_day {
+                card = card
+                    .child(widgets::section_label("Weekly limits", theme))
+                    .child(limit_block("All models", eff.seven_day, theme));
+            }
+            // Claude's others are weekly too; OpenAI's say their length in their name.
+            if r.account.provider != Provider::Claude && !others.is_empty() {
+                card = card.child(widgets::section_label("Other limits", theme));
+            }
+            for w in others {
                 let limit = usage::window(Some(w.percent / 100.0), w.resets_at, now);
                 card = card.child(limit_block(w.name.clone(), limit, theme));
             }
@@ -152,7 +162,7 @@ impl Workbench {
         let error = self
             .usage_errors
             .get(&id)
-            .filter(|_| r.status == Status::Ready && r.account.provider == Provider::Claude);
+            .filter(|_| r.status == Status::Ready && provider::reports_usage(r.account.provider));
         card.children(
             error.map(|e| widgets::banner(format!("Could not read the usage: {e}"), theme.warning)),
         )

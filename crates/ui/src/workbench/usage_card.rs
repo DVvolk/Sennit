@@ -85,9 +85,19 @@ impl Workbench {
                         )
                     }),
             );
-            block = block
-                .child(limit_row("5-hour", eff.five_hour, &theme))
-                .child(limit_row("7-day", eff.seven_day, &theme));
+            if eff.has_five_hour {
+                block = block.child(limit_row("5-hour", eff.five_hour, &theme));
+            }
+            if eff.has_seven_day {
+                block = block.child(limit_row("7-day", eff.seven_day, &theme));
+            }
+            // An account with neither still shows the limits it does have.
+            if !eff.has_five_hour && !eff.has_seven_day {
+                for w in self.model_weeks.get(&r.account.id).into_iter().flatten() {
+                    let limit = usage::window(Some(w.percent / 100.0), w.resets_at, now);
+                    block = block.child(limit_row(w.name.clone(), limit, &theme));
+                }
+            }
             if eff.rejected {
                 block = block.child(
                     div()
@@ -155,8 +165,8 @@ pub(super) fn no_figures_reason(r: &AccountRow) -> &'static str {
     match (&r.status, r.account.provider) {
         (Status::Checking, _) => "checking the sign-in",
         (Status::SignedOut, _) => "not signed in",
-        (Status::Ready, Provider::Claude) => "no figures yet",
-        (Status::Ready, _) => "its CLI does not report limits",
+        (Status::Ready, Provider::Cursor) => "its CLI does not report limits",
+        (Status::Ready, _) => "no figures yet",
     }
 }
 
@@ -183,13 +193,13 @@ pub(super) fn limit_bar(fraction: f64, theme: &Theme) -> Div {
 }
 
 /// "5-hour  [■■■■□□□□]  42%  resets in 2h 10m", the bar colored by how close it is to the limit.
-fn limit_row(kind: &'static str, w: Option<Limit>, theme: &Theme) -> Div {
+fn limit_row(kind: impl Into<SharedString>, w: Option<Limit>, theme: &Theme) -> Div {
     let label = div()
         .flex_none()
         .w(px(52.))
         .text_xs()
         .text_color(theme.muted_foreground)
-        .child(kind);
+        .child(kind.into());
     let Some(w) = w else {
         return div().flex().items_center().gap_2().child(label).child(
             div()

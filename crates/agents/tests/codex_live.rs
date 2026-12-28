@@ -70,3 +70,11 @@ async fn replies_and_resumes() {
     }
     assert!(said.to_uppercase().contains("MANGO"), "got: {said}");
 }
+
+#[tokio::test]
+#[ignore = "needs a signed-in codex CLI (sends no prompt)"]
+async fn reads_usage() {
+    let report = codex::fetch_usage(&home()).await.unwrap();
+    println!("{report:#?}");
+    assert!(!report.is_empty());
+}

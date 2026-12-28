@@ -665,8 +665,8 @@ pub struct Workbench {
     pub(crate) usage_fetching: std::collections::HashSet<i64>,
     /// Per Claude account, the `/usage` lines about limit resets it holds (from the last read).
     pub(crate) limit_resets: HashMap<i64, Vec<String>>,
-    /// Per Claude account, its weekly limits for some models only (from the last read).
-    pub(crate) model_weeks: HashMap<i64, Vec<agents::claude::ModelWeek>>,
+    /// Per account, its limits besides the 5-hour and the weekly one (from the last read).
+    pub(crate) model_weeks: HashMap<i64, Vec<agents::ModelWeek>>,
     /// When each account's usage was last read successfully (unix seconds).
     pub(crate) usage_read: HashMap<i64, i64>,
     /// Why the last read of an account's usage failed, until one succeeds.

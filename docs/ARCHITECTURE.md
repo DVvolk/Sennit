@@ -257,6 +257,9 @@ permission, command allow-list, standing instructions) and starts the backend. E
 revert), usage. If the account differs from the last assistant reply, the prompt carries a
 transcript built by `agents::transcript` within a character budget.
 
+### Usage figures
+`refresh_usage` (`workbench/accounts.rs`) asks each signed-in account's own CLI, without using tokens: Claude through `claude -p /usage`, OpenAI through `codex app-server` and its `account/rateLimits/read` (`agents/src/codex/usage.rs`). Cursor's CLI has no such thing. Both give a `UsageReport`. OpenAI's windows differ per plan, so they are placed by their length, and a window the account does not have is left out instead of shown empty.
+
 ### Long chats
 The chat log is a cached view (`workbench/chat_log.rs`): it renders again only when `sync_chat_log` sees a change, or when it is scrolled. Even then only the messages within a screen of the visible part are drawn, plus the end of the chat (`workbench/chat_rows.rs`); an empty space of the same height stands in for the rest. Heights are taken over after each layout, from one message's top to the next, because gpui reports whole pixels and hundreds of rounded heights would add up. A message is measured by drawing it, so everything is drawn once after opening a chat, "Show earlier", or a change of width or font.
 

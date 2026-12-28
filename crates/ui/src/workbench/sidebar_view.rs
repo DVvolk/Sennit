@@ -1092,7 +1092,11 @@ impl Workbench {
                 .name;
             let eff = self.status_label(id, now);
             let color = self.account_colors.get(id).map(|c| c.of(&theme));
-            let usage = eff.as_ref().map(|e| format!("  ·  {}", e.label()));
+            let usage = eff
+                .as_ref()
+                .map(|e| e.label())
+                .filter(|l| !l.is_empty())
+                .map(|l| format!("  ·  {l}"));
             let text = div()
                 .flex()
                 .child(

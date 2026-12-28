@@ -23,6 +23,9 @@ pub struct Effective {
     pub five_hour: Option<Window>,
     pub seven_day: Option<Window>,
     pub rejected: bool,
+    /// Whether the account has each window at all: some OpenAI plans have only one of them.
+    pub has_five_hour: bool,
+    pub has_seven_day: bool,
 }
 
 /// A window as the account reported it. Once its reset time has passed the reported number no
@@ -67,6 +70,8 @@ pub fn effective(rec: &UsageRecord, now: i64) -> Effective {
         five_hour,
         seven_day,
         rejected: rec.status == "rejected" && blocked,
+        has_five_hour: rec.five_hour.is_some(),
+        has_seven_day: rec.seven_day.is_some(),
     }
 }
 
@@ -91,10 +96,13 @@ impl Effective {
     /// One line per limit window (and a note when requests are being refused), for the hover
     /// card on the usage figures and the `/usage` card.
     pub fn details(&self) -> String {
-        let mut lines = vec![
-            window_line("5-hour", self.five_hour),
-            window_line("7-day", self.seven_day),
-        ];
+        let mut lines = Vec::new();
+        if self.has_five_hour {
+            lines.push(window_line("5-hour", self.five_hour));
+        }
+        if self.has_seven_day {
+            lines.push(window_line("7-day", self.seven_day));
+        }
         if self.rejected {
             lines.push("Limit reached: new requests are refused until it resets.".into());
         }
@@ -102,6 +110,7 @@ impl Effective {
     }
 
     /// "5h 15% (2h 10m) · 7d 84% (1d 5h)": use per window and the time until it resets.
+    /// Empty when the account has neither window.
     pub fn label(&self) -> String {
         let part = |w: Option<Window>| match w {
             Some(Window {
@@ -111,7 +120,14 @@ impl Effective {
             Some(w) => format!("{:.0}%", w.fraction * 100.0),
             None => "–".into(),
         };
-        format!("5h {} · 7d {}", part(self.five_hour), part(self.seven_day))
+        let mut parts = Vec::new();
+        if self.has_five_hour {
+            parts.push(format!("5h {}", part(self.five_hour)));
+        }
+        if self.has_seven_day {
+            parts.push(format!("7d {}", part(self.seven_day)));
+        }
+        parts.join(" · ")
     }
 
     /// "5h 15% · 7d 84%", where there is little room.
@@ -298,6 +314,19 @@ mod tests {
         assert_eq!(level(0.5), Severity::Ok);
         assert_eq!(level(0.8), Severity::Warn);
         assert_eq!(level(0.95), Severity::Critical);
+    }
+
+    #[test]
+    fn a_window_the_plan_does_not_have_is_left_out() {
+        let mut r = rec(0.0, 0.4, 0, 4_600, "allowed");
+        (r.five_hour, r.five_hour_resets_at) = (None, None);
+        let e = effective(&r, 1_000);
+        assert_eq!(e.label(), "7d 40% (1h 00m)");
+        assert_eq!(e.details(), "7-day limit: 40% used, resets in 1h 00m");
+        // One that has reset is still named, without a figure.
+        assert_eq!(effective(&r, 5_000).label(), "7d –");
+        (r.seven_day, r.seven_day_resets_at) = (None, None);
+        assert_eq!(effective(&r, 1_000).label(), "");
     }
 
     #[test]
