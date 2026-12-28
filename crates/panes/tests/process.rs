@@ -190,6 +190,19 @@ async fn a_program_that_ignores_bye_is_ended_after_2_seconds() {
 }
 
 #[tokio::test]
+async fn a_dropped_program_hears_bye_too() {
+    let mut test = Test::new().await;
+    let (program, mut events) = test.start("polite");
+    test.has(vec!["guard", "polite"]).await;
+    // It is running and reads.
+    next(&mut events).await;
+    drop(program);
+    let (_, _, why) = rest(&mut events).await;
+    assert_eq!(why, "The program ended.");
+    test.all_gone().await;
+}
+
+#[tokio::test]
 async fn stopping_works_when_nobody_takes_the_events() {
     let mut test = Test::new().await;
     let (program, events) = test.start("polite");

@@ -21,8 +21,8 @@ use tokio::time::{sleep_until, Instant};
 
 /// How long a program may take to finish after `bye`.
 const FINISH: Duration = Duration::from_secs(2);
-/// The same when the app quits, and how long quitting may take for all programs together.
-const FINISH_QUIT: Duration = Duration::from_millis(90);
+/// The same when it is dropped or the app quits, and how long quitting may take for all programs together.
+const FINISH_NOW: Duration = Duration::from_millis(90);
 const QUIT: Duration = Duration::from_millis(150);
 /// How long to wait for the last output of a program that ended.
 const LAST_OUTPUT: Duration = Duration::from_secs(2);
@@ -81,11 +81,12 @@ pub enum Event {
     Exited(String),
 }
 
-/// A started program. Dropping it ends the program at once.
+/// A started program. Dropping it says `bye` and ends the program a moment later: closing the
+/// window drops it before the app quits.
 pub struct Program {
     shared: Arc<Shared>,
-    /// A message asks to wait for the program to finish; without one it is ended.
-    stop: oneshot::Sender<()>,
+    /// A message asks to wait for the program to finish; dropped without one, there is no time.
+    stop: Option<oneshot::Sender<()>>,
 }
 
 struct Shared {
@@ -109,9 +110,16 @@ impl Program {
 
     /// Says `bye`, and ends the program if it is still there after 2 s. Returns at once;
     /// `Event::Exited` tells when it is over.
-    pub fn stop(self) {
+    pub fn stop(mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+    }
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
         self.shared.bye();
-        let _ = self.stop.send(());
     }
 }
 
@@ -202,7 +210,11 @@ pub fn start_with_guard(
         }
         let _ = events.send(Event::Exited(why)).await;
     });
-    Ok((Program { shared, stop }, events_rx))
+    let program = Program {
+        shared,
+        stop: Some(stop),
+    };
+    Ok((program, events_rx))
 }
 
 /// Waits until the program ended or has to, and ends what is left of it. Returns the reason,
@@ -243,15 +255,12 @@ async fn watch(
             }
             asked = &mut stop, if !stopped => {
                 stopped = true;
-                if asked.is_err() {
-                    break;
-                }
-                within(&mut until, FINISH);
+                within(&mut until, if asked.is_ok() { FINISH } else { FINISH_NOW });
             }
             _ = quit.wait_for(|quit| *quit), if !quitting => {
                 quitting = true;
                 shared.bye();
-                within(&mut until, FINISH_QUIT);
+                within(&mut until, FINISH_NOW);
             }
             _ = sleep_until(until.unwrap_or_else(Instant::now)), if until.is_some() => break,
         }
