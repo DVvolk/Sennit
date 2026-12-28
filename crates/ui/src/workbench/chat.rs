@@ -734,6 +734,9 @@ impl Workbench {
             if let Some(look) = look {
                 Self::take_baseline(&this, chat_id, look, cx).await;
             }
+            let mut req = req;
+            // Removed when the run is over.
+            let _pane_tools = Self::add_pane_tools(&this, chat_id, provider, &mut req, cx).await;
             let started = {
                 let _guard = bridge::enter();
                 match quick {
@@ -1701,6 +1704,11 @@ pub(crate) fn with_attachments(text: &str, files: &[String]) -> String {
 }
 
 const ATTACHED_NOTE: &str = "\n\nAttached files (read them if they matter): ";
+
+/// Text from a program, made unable to attach files by itself.
+pub(crate) fn without_attached_note(text: &str) -> String {
+    text.replace(ATTACHED_NOTE.trim(), "Attached files:")
+}
 
 /// The attached files named in a message's closing note (see `with_attachments`).
 fn attached_files(text: &str) -> Vec<&str> {

@@ -287,7 +287,7 @@ fn file_name(id: &str) -> String {
 }
 
 /// Slow: for worker threads.
-fn to_png(image: &Arc<RenderImage>) -> Result<Vec<u8>, String> {
+pub(in crate::workbench::panes) fn to_png(image: &Arc<RenderImage>) -> Result<Vec<u8>, String> {
     let size = image.size(0);
     let mut pixels = image.as_bytes(0).ok_or("the picture is empty")?.to_vec();
     // gpui has BGRA.

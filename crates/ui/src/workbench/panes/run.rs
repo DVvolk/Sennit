@@ -157,6 +157,7 @@ impl Workbench {
             view: None,
             pictures: HashMap::new(),
             kept: Default::default(),
+            offer: None,
             visible: false,
             note: "Starting…".into(),
             _events: Task::ready(()),
@@ -295,11 +296,14 @@ impl Workbench {
                 FromProgram::OpenFile { path, line } if after_input => {
                     self.pane_opens_file(path, line, window, cx)
                 }
-                FromProgram::Copy { .. } | FromProgram::OpenFile { .. } => {
-                    self.panes.send(ToProgram::Error {
-                        text: "This works only right after the user clicked in the pane.".into(),
-                    })
+                FromProgram::Offer { text, image } if after_input => {
+                    self.pane_offers(&text, image.as_deref())
                 }
+                FromProgram::Copy { .. }
+                | FromProgram::OpenFile { .. }
+                | FromProgram::Offer { .. } => self.panes.send(ToProgram::Error {
+                    text: "This works only right after the user clicked in the pane.".into(),
+                }),
                 FromProgram::Log { text } => {
                     r.log(&text);
                     if !self.panes.programs.log {

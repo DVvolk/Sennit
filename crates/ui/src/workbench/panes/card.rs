@@ -205,13 +205,24 @@ fn open_key(project: Option<&str>) -> String {
     format!("pane_open:{}", project.unwrap_or_default())
 }
 
-/// Removes what the user allowed for good for the tools of a program.
-fn forget_tools(rules: &mut Vec<String>, name: &str) {
-    let server = format!("mcp__{}", manifest::server_name(name));
-    rules.retain(|r| {
-        let rest = r.strip_prefix(&server);
-        !rest.is_some_and(|r| r.is_empty() || r.starts_with("__") || r.starts_with('('))
-    });
+/// Puts a program in the list, or in the place it has there if it is `known`. Returns whether what
+/// the user allowed for its tools is no longer valid: that was for another command.
+fn put(list: &mut Vec<Saved>, program: Saved, known: bool) -> Result<bool, String> {
+    if !known {
+        // Something of an earlier program with this name may be left.
+        return saved::add(list, program)
+            .map(|()| true)
+            .map_err(|e| e.to_string());
+    }
+    let old = list
+        .iter_mut()
+        .find(|s| s.name == program.name)
+        .ok_or("The program is no longer in the list.")?;
+    let changed = old.approved != program.approved;
+    // The switch may have been used while a question was open.
+    let on = old.on;
+    *old = Saved { on, ..program };
+    Ok(changed)
 }
 
 /// The Flatpak sandbox has none of the user's programs.
@@ -409,7 +420,12 @@ impl Workbench {
             Ok(()) if start => self.start_program(&program, ask.command, window, cx),
             Ok(()) => {
                 self.panes.programs.form = None;
-                self.panes.programs.notice = "Saved.".into();
+                let runs = self.program_runs(&program.name);
+                self.panes.programs.notice = if runs {
+                    "Saved. Start the program again to use the new command.".into()
+                } else {
+                    "Saved.".into()
+                };
             }
             Err(e) if start => self.panes.programs.problem = Some(e),
             Err(e) => self.panes.programs.notice = e,
@@ -417,29 +433,18 @@ impl Workbench {
         cx.notify();
     }
 
-    /// Puts a program in the list, or in the place it already has there.
+    /// Saves a program. With another command it is another program to Claude: nothing is allowed for
+    /// good any more, and runs that began before cannot reach it.
     fn keep_program(&mut self, program: Saved, known: bool) -> Result<(), String> {
         let name = program.name.clone();
         let programs = &mut self.panes.programs;
         let before = programs.list.clone();
-        if !known {
-            saved::add(&mut programs.list, program).map_err(|e| e.to_string())?;
-        } else if let Some(old) = programs.list.iter_mut().find(|s| s.name == name) {
-            let changed = old.approved != program.approved;
-            // The switch may have been used while a question was open.
-            *old = Saved {
-                on: old.on,
-                ..program
-            };
-            // One in the pane was about what it was before.
-            programs.ask.take_if(|a| a.program.name == name);
-            if changed {
-                forget_tools(&mut self.settings.allowed_tools, &name);
-                self.settings.save_tools(&self.db);
-            }
-        } else {
-            return Err("The program is no longer in the list.".into());
+        if put(&mut programs.list, program, known)? {
+            self.panes.access.remove(&name);
+            self.forget_pane_permission(&name);
         }
+        // A question in the pane was about what it was before.
+        self.panes.programs.ask.take_if(|a| a.program.name == name);
         self.save_programs()
             .inspect_err(|_| self.panes.programs.list = before)
     }
@@ -455,8 +460,7 @@ impl Workbench {
         programs.ask.take_if(|a| a.program.name == name);
         let editing = |f: &mut Form| f.editing.as_deref() == Some(name);
         programs.form.take_if(editing);
-        forget_tools(&mut self.settings.allowed_tools, name);
-        self.settings.save_tools(&self.db);
+        self.forget_pane_permission(name);
         self.panes.programs.notice = self.save_programs().err().unwrap_or_default();
         cx.notify();
     }
@@ -1317,16 +1321,29 @@ mod tests {
     }
 
     #[core::prelude::v1::test]
-    fn permissions_go_with_the_command() {
-        let mut rules: Vec<String> = [
-            "mcp__pane-tutor",
-            "mcp__pane-tutor__run",
-            "mcp__pane-tutor-2__run",
-            "WebFetch",
-        ]
-        .map(String::from)
-        .into();
-        forget_tools(&mut rules, "tutor");
-        assert_eq!(rules, ["mcp__pane-tutor-2__run", "WebFetch"]);
+    fn a_permission_is_for_one_command() {
+        let mut list = vec![];
+        let first = by_hand("tutor", "python tutor.py");
+        assert_eq!(put(&mut list, first.clone(), false), Ok(true));
+        assert!(put(&mut list, first.clone(), false).is_err());
+
+        let mut renamed = first.clone();
+        renamed.title = "Teacher".into();
+        assert_eq!(put(&mut list, renamed, true), Ok(false));
+
+        list[0].on = true;
+        let changed = by_hand("tutor", "python tutor.py --all");
+        assert_eq!(put(&mut list, changed.clone(), true), Ok(true));
+        assert_eq!(
+            list,
+            [Saved {
+                on: true,
+                ..changed
+            }]
+        );
+
+        list.clear();
+        assert!(put(&mut list, first, true).is_err());
+        assert!(list.is_empty());
     }
 }
