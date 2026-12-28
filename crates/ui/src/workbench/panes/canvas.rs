@@ -53,6 +53,11 @@ impl Canvas {
         }
     }
 
+    /// The frame the user saw last. It never changes; a new one is another picture.
+    pub(super) fn seen(&self) -> Option<&Arc<RenderImage>> {
+        self.frames.seen.as_ref()
+    }
+
     /// It goes off the screen: nothing stays unanswered or held down.
     pub(super) fn hide(&mut self) -> Vec<ToProgram> {
         let mut out = self.pointer.release();
@@ -67,6 +72,8 @@ impl Canvas {
 struct Frames {
     picture: Option<Picture>,
     waiting: Option<u64>,
+    /// The last one that was on the screen, for an offer: the newest may not be there yet.
+    seen: Option<Arc<RenderImage>>,
 }
 
 fn drawn(seq: u64, shown: bool) -> ToProgram {
@@ -94,7 +101,9 @@ impl Frames {
 
     /// The frame is on the screen, in a canvas of this size.
     fn shown(&mut self, canvas: (u32, u32)) -> Option<ToProgram> {
-        let size = self.picture.as_ref()?.size();
+        let picture = self.picture.as_ref()?;
+        self.seen = Some(picture.image.clone());
+        let size = picture.size();
         // No frame can fill a larger one.
         let fits = size == canvas || canvas.0.max(canvas.1) > limits::MAX_SIDE;
         self.waiting.take().map(|seq| drawn(seq, fits))
@@ -693,10 +702,13 @@ mod tests {
         // Too fast: only the newest is kept.
         assert_eq!(f.add(2, picture(4, 2), true), [drawn(1, false)]);
         assert_eq!(f.shown((4, 2)), Some(drawn(2, true)));
+        let seen = f.seen.clone().unwrap();
         // Drawn again without a new one.
         assert_eq!(f.shown((4, 2)), None);
         // The pane has another size by now.
         assert_eq!(f.add(3, picture(4, 2), true), []);
+        // Not on the screen yet, so an offer still means the one before.
+        assert_eq!(f.seen.as_ref().unwrap().id, seen.id);
         assert_eq!(f.shown((5, 2)), Some(drawn(3, false)));
         // Hidden before it was drawn, and sent while hidden.
         assert_eq!(f.add(4, picture(4, 2), true), []);

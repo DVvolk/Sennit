@@ -58,12 +58,15 @@ impl Workbench {
         let Some(r) = &mut self.panes.running else {
             return;
         };
-        let picture = image.and_then(|id| r.pictures.get(id));
+        let picture = image.and_then(|id| match &r.canvas {
+            Some(canvas) if id == "canvas" => canvas.seen(),
+            _ => r.pictures.get(id).map(|p| &p.image),
+        });
         let mut problem = (image.is_some() && picture.is_none())
             .then(|| "The offer names a picture that was not sent.".to_string());
         match clean(text) {
             Ok(text) => {
-                let picture = picture.map(|p| p.image.clone());
+                let picture = picture.cloned();
                 r.offer = Some(Offer { text, picture });
             }
             Err(e) => problem = Some(e),
