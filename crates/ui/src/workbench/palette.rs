@@ -183,6 +183,11 @@ impl Workbench {
                 ],
                 ToggleZen,
             ),
+            item(
+                "Show or hide the program pane",
+                &["panes", "window", "tool"],
+                TogglePane,
+            ),
             item("Toggle agent edits", &["permission", "ai"], ToggleEdits),
             item("Accounts", &["login", "sign in", "claude"], ShowAccounts),
             item(

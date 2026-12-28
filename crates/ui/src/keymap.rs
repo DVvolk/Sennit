@@ -477,6 +477,14 @@ pub static COMMANDS: &[Command] = &[
         wb::ToggleZen
     ),
     cmd!(
+        "toggle_pane",
+        "Show or hide the program pane",
+        "View",
+        "",
+        false,
+        wb::TogglePane
+    ),
+    cmd!(
         "toggle_agent_view",
         "Switch between editor and agent view",
         "View",
