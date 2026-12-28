@@ -39,6 +39,30 @@ def kind(data):
     raise ValueError("a picture has to be PNG or JPEG")
 
 
+def check_frame(frame, count):
+    """`frame`: the message. `count`: the bytes that go with it."""
+    for name in ("seq", "width", "height"):
+        if type(frame.get(name)) is not int or frame[name] < (name != "seq"):
+            raise ValueError(f"a frame needs a whole number as {name}, not {frame.get(name)!r}")
+    if frame.get("format") in ("bgra", "rgba"):
+        needed = frame["width"] * frame["height"] * 4
+        if count != needed:
+            size = f"{frame['width']} x {frame['height']}"
+            raise ValueError(f"a raw frame of {size} has {needed} bytes, not {count}")
+    elif frame.get("format") not in ("png", "jpeg"):
+        raise ValueError(f"the format of a frame is bgra, rgba, png or jpeg, not {frame.get('format')!r}")
+
+
+def of_frame(frame, data):
+    """A frame as PNG or JPEG bytes."""
+    if frame["format"] not in ("bgra", "rgba"):
+        return data
+    rgb = bytearray(len(data) // 4 * 3)
+    for to, name in enumerate("rgb"):
+        rgb[to::3] = data[frame["format"].index(name) :: 4]
+    return png(frame["width"], frame["height"], rgb)
+
+
 def png(width, height, rgb):
     """A PNG file from raw pixels: 3 bytes (red, green, blue) each, row by row from the top."""
     if len(rgb) != width * height * 3:

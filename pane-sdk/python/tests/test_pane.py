@@ -2,6 +2,7 @@
 import pathlib
 import sys
 import tempfile
+import threading
 import unittest
 
 from sennit_pane import png
@@ -203,15 +204,165 @@ class Program(ProgramTest):
         app.send(type="error", text="too many widgets")
         app.wait_for(lambda: "Sennit: too many widgets" in app.log)
 
-    def test_a_canvas_can_be_drawn_with_plain_messages(self):
+    CANVAS = """
+        log = []
+        pane.on("drawn")(lambda m: log.append((m["seq"], m["shown"])))
+        def frame(n):
+            data = bytes([n, 1, 2, 255]) * 2
+            pane.send({"type": "frame", "seq": n, "format": "bgra", "width": 2, "height": 1}, data)
+        pane.on("text")(lambda m: pane.send({"type": "canvas", "label": f"{log}"}))
+        pane.send({"type": "canvas", "label": "Two dots"})
+        """
+
+    def test_a_canvas_and_its_size(self):
+        app = self.start(self.CANVAS + """
+        frame(1)
+        pane.on("size")(lambda m: pane.show(f"{m['width']} x {m['height']} at {m['scale']}"))
+        pane.run()
+        """)
+        app.wait_for(lambda: app.frames)
+        self.assertEqual(app.text(), "Two dots")
+        app.send(type="text", text="")
+        app.wait_for("[(1, True)]")
+        app.size(300, 200, 1.5)
+        app.wait_for("300 x 200 at 1.5")
+
+    def test_a_frame_waits_for_the_answer_to_the_one_before(self):
+        app = self.start(self.CANVAS + """
+        for n in range(1, 6):
+            frame(n)
+        pane.run()
+        """, answer_frames=None)
+        sent = lambda: [m["seq"] for m, _ in app.frames]
+        app.wait_for(lambda: app.frames)
+        app.send(type="text", text="")
+        app.wait_for("[(2, False), (3, False), (4, False)]")
+        self.assertEqual(sent(), [1])
+        app.drawn()
+        app.wait_for(lambda: sent() == [1, 5])
+        app.drawn(shown=False)
+        app.send(type="text", text="")
+        app.wait_for("(1, True), (5, False)]")
+
+    def test_frames_can_be_refused(self):
+        app = self.start(self.CANVAS + "frame(1); pane.run()", answer_frames=False)
+        app.wait_for(lambda: app.frames)
+        app.send(type="text", text="")
+        app.wait_for("[(1, False)]")
+
+    def test_look_shows_the_canvas(self):
         app = self.start("""
-            pane.on("drawn")(lambda m: pane.show(f"drawn {m['seq']}"))
-            pane.send({"type": "canvas", "label": "A dot"})
-            pane.send({"type": "frame", "seq": 1, "format": "rgba", "width": 1, "height": 1}, b"abcd")
+            @pane.tool
+            def draw(format: str):
+                data = {"bgra": bytes(range(8)), "rgba": bytes(range(8)), "png": pane.png(2, 1, b"abcdef")}
+                message = {"type": "frame", "seq": 1, "width": 2, "height": 1, "format": format}
+                pane.send(message, data[format])
+            @pane.tool
+            def widgets():
+                pane.show("Words")
+            pane.send({"type": "canvas", "label": "Two dots"})
             pane.run()
             """)
-        app.wait_for("drawn 1")
-        self.assertEqual(app.frames[0][1], b"abcd")
+        app.wait_for("Two dots")
+        self.assertEqual(app.call("look"), ("Two dots\nNothing is drawn yet.", [], False))
+        for format, rgb in [("bgra", (2, 1, 0, 6, 5, 4)), ("rgba", (0, 1, 2, 4, 5, 6)), ("png", b"abcdef")]:
+            app.call("draw", format=format)
+            self.assertEqual(app.call("look"), ("Two dots", [png(2, 1, bytes(rgb))], False))
+        app.call("widgets")
+        self.assertEqual(app.call("look"), ("Words", [], False))
+
+    def test_frames_that_do_not_fit_are_an_error(self):
+        app = self.start("""
+            wrong = []
+            good = {"type": "frame", "seq": 1, "format": "rgba", "width": 1, "height": 1}
+            for change in ({"width": 2}, {"seq": None}, {"height": 0}, {"format": "gif"}):
+                try:
+                    pane.send({**good, **change}, b"abcd")
+                except ValueError:
+                    wrong.append("x")
+            pane.show("wrong: " + "".join(wrong))
+            pane.run()
+            """)
+        app.wait_for("wrong: xxxx")
+
+    def test_waiting_moves_and_scrolling_are_merged_but_not_past_a_click(self):
+        app = self.start("""
+            import time
+            seen = []
+            @pane.on("pointer")
+            def pointer(m):
+                seen.append(f"{m['kind']} {m['x']}")
+            @pane.on("wheel")
+            def wheel(m):
+                seen.append(f"wheel {m['dy']}{' ctrl' if m['mods']['ctrl'] else ''}")
+            pane.on("focus")(lambda m: (pane.show("busy"), time.sleep(1)))
+            pane.on("text")(lambda m: pane.show(", ".join(seen)))
+            pane.show("ready")
+            pane.run()
+            """)
+        app.wait_for("ready")
+        app.send(type="focus", on=True)
+        app.wait_for("busy")
+        pointer = lambda kind, x: app.send(type="pointer", kind=kind, x=x, y=0, button=None, clicks=0, mods={})
+        wheel = lambda dy, ctrl=False: app.send(type="wheel", x=0, y=0, dx=0, dy=dy, mods={"ctrl": ctrl})
+        for x in range(4):
+            pointer("move", x)
+            wheel(2)
+        pointer("down", 3)
+        for x in range(4, 7):
+            pointer("move", x)
+        pointer("up", 6)
+        pointer("move", 7)
+        wheel(1)
+        wheel(1, True)
+        wheel(-3)
+        app.send(type="text", text="")
+        app.wait_for("move 3, wheel 8, down 3, move 6, up 6, move 7, wheel 1 ctrl, wheel -2")
+
+    def test_later_runs_on_the_thread_of_run(self):
+        app = self.start("""
+            import threading, time
+            main, order = threading.current_thread(), []
+            def add(name):
+                assert threading.current_thread() is main
+                order.append(name)
+                pane.show(" ".join(order))
+                return name
+            def work():
+                got = pane.later(lambda: add("now")).result()
+                pane.later(lambda: add("got " + got))
+                try:
+                    pane.later(lambda: 1 / 0).result()
+                except ZeroDivisionError:
+                    pane.later(lambda: add("failed"))
+            pane.later(lambda: add("last"), 1.2)
+            pane.later(lambda: add("never"), 0.6).cancel()
+            pane.later(lambda: add("soon"), 0.5)
+            threading.Thread(target=work).start()
+            pane.run()
+            """)
+        app.wait_for("now got now failed soon last")
+
+    def test_a_tool_in_the_background_leaves_the_pane_usable(self):
+        app = self.start("""
+            import threading
+            go = threading.Event()
+            @pane.tool(background=True)
+            def slow(n: int) -> str:
+                "Takes long."
+                pane.later(lambda: pane.show("working", pane.button("Go", go.set))).result()
+                go.wait(8)
+                return pane.later(lambda: f"{n} {go.is_set()}").result()
+            pane.show("ready")
+            pane.run()
+            """)
+        app.wait_for("ready")
+        answers = []
+        asking = threading.Thread(target=lambda: answers.append(app.call("slow", n=3)))
+        asking.start()
+        app.click("Go")
+        asking.join(10)
+        self.assertEqual(answers, [("3 True", [], False)])
 
     def test_ends_when_told_or_when_sennit_is_gone(self):
         app = self.start("pane.show('up'); pane.run(); print('tidied up')")
@@ -261,6 +412,10 @@ class Program(ProgramTest):
             ("{'type': 'view', 'root': {'type': 'progress', 'value': '1'}}", "cannot be '1'"),
             ("{'type': 'image', 'id': 'a', 'format': 'png'}", "PNG or JPEG"),
             ("{'type': 'ready', 'protocol': 1}", "once"),
+            (
+                "{'type': 'frame', 'seq': 1, 'format': 'rgba', 'width': 1, 'height': 1}, b'abcd'",
+                "without a canvas",
+            ),
         ]:
             app = self.start(f"pane.send({message}); pane.run()")
             with self.assertRaisesRegex(AssertionError, why):

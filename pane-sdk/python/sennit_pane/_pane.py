@@ -2,11 +2,14 @@
 import base64
 import collections
 import concurrent.futures
+import heapq
+import itertools
 import json
 import os
 import pathlib
 import sys
 import threading
+import time
 import traceback
 
 from . import _mcp, _pictures, _stdio, _widgets
@@ -16,13 +19,14 @@ from ._tools import Tool, WrongArgument
 PROTOCOL = 1
 MAX_LINE = 1024 * 1024
 MAX_PICTURE = 16 * 1024 * 1024
+MAX_BYTES = 64 * 1024 * 1024
 # How long the program may tidy up after `bye`. Sennit ends it after 2 seconds.
 GRACE = 1.5
 EVENTS = (
     "theme size shown hidden drawn focus pointer wheel key text click toggle changed submit point "
     "hover saved error"
 ).split()
-# Of these only the newest counts, when several wait.
+# Of these only the newest counts, when several wait. Mouse moves and scrolling: see `_merges`.
 NEWEST = ("hover", "changed", "size", "theme")
 
 
@@ -40,6 +44,12 @@ class Pane:
         self._known = {}
         self._values = {}
         self._pictures = {}
+        # The label, while the program draws the pane itself.
+        self._canvas = None
+        # The newest frame, the number of the one Sennit has not answered, and one that waits.
+        self._frame = self._unanswered = self._next_frame = None
+        self._timers = []
+        self._count = itertools.count()
         look = Tool(self.look, read_only=True)
         self._tools = {look.name: look}
 
@@ -88,6 +98,8 @@ class Pane:
                 continue
             if kind == "bye":
                 break
+            if kind == "drawn":
+                self._answered(message.get("seq"))
             self._put(message)
         self._end()
 
@@ -105,35 +117,109 @@ class Pane:
         always on this thread. Returns when Sennit ends the program."""
         self._start()
         while True:
-            with self._waiting:
-                self._waiting.wait_for(lambda: self._queue or self._ended)
-                if self._ended:
-                    return
-                work = self._queue.popleft()
-            try:
-                work() if callable(work) else self._handle(work)
-            except Exception:
-                traceback.print_exc()
+            work = self._next()
+            if work is None:
+                return
+            _guarded(*((work,) if callable(work) else (self._handle, work)))
+
+    def _next(self):
+        """Waits for something to do, or None when Sennit ends the program."""
+        with self._waiting:
+            while not self._ended:
+                now = time.monotonic()
+                while self._timers and self._timers[0][0] <= now:
+                    self._queue.append(heapq.heappop(self._timers)[2])
+                if self._queue:
+                    return self._queue.popleft()
+                left = self._timers[0][0] - now if self._timers else 3600
+                self._waiting.wait(min(left, 3600))
+        return None
 
     def _put(self, work):
         with self._waiting:
-            last = self._queue[-1] if self._queue else None
-            if (
-                isinstance(work, dict)
-                and isinstance(last, dict)
-                and work["type"] in NEWEST
-                and (work["type"], work.get("id")) == (last["type"], last.get("id"))
-            ):
-                self._queue.pop()
+            if isinstance(work, dict):
+                work = self._merged(work)
             self._queue.append(work)
             self._waiting.notify_all()
+
+    def _merged(self, new):
+        """Takes out the waiting message that this one replaces. Looks back only to the last one
+        that has to stay: a mouse move must not pass a click."""
+        same = _merges(new)
+        if same:
+            for at in range(len(self._queue) - 1, -1, -1):
+                old = self._queue[at]
+                merges = _merges(old) if isinstance(old, dict) else None
+                if merges is None:
+                    break
+                if merges == same:
+                    del self._queue[at]
+                    if new["type"] == "wheel":
+                        new = {**new, "dx": old["dx"] + new["dx"], "dy": old["dy"] + new["dy"]}
+                    break
+        return new
+
+    def later(self, function, seconds=0):
+        """Calls `function()` on the thread of `run`, once, after this many seconds. Can be called
+        from any thread. Returns a `concurrent.futures.Future`: `cancel()` stops it, and
+        `result()` waits for what the function returns. Do not wait on the thread of `run`."""
+        future = concurrent.futures.Future()
+
+        def work():
+            if future.set_running_or_notify_cancel():
+                try:
+                    future.set_result(function())
+                except Exception as e:
+                    traceback.print_exc()
+                    future.set_exception(e)
+
+        if seconds > 0:
+            with self._waiting:
+                heapq.heappush(self._timers, (time.monotonic() + seconds, next(self._count), work))
+                self._waiting.notify_all()
+        else:
+            self._put(work)
+        return future
 
     # Sending.
 
     def send(self, message, data=b""):
-        """Sends any message of the protocol, also those without a function here."""
+        """Sends any message of the protocol, also those without a function here.
+
+        A `frame` waits until Sennit has answered the one before. If another one comes meanwhile,
+        only the newest is sent; the others are answered with `shown` false."""
         self._start()
-        self._write(message, data)
+        if message["type"] == "frame":
+            self._send_frame(message, bytes(data))
+            return
+        with self._lock:
+            self._write(message, data)
+            if message["type"] == "canvas":
+                self._canvas = message.get("label") or "The program draws this itself."
+
+    def _send_frame(self, message, data):
+        _pictures.check_frame(message, len(data))
+        _check_size(message, data)
+        skipped = None
+        with self._lock:
+            self._frame = message, data
+            if self._unanswered is None:
+                self._write(message, data)
+                self._unanswered = message["seq"]
+            else:
+                skipped, self._next_frame = self._next_frame, self._frame
+        if skipped:
+            self._put({"type": "drawn", "seq": skipped[0]["seq"], "shown": False})
+
+    def _answered(self, seq):
+        with self._lock:
+            if seq != self._unanswered:
+                return
+            self._unanswered = None
+            if self._next_frame:
+                (message, data), self._next_frame = self._next_frame, None
+                self._write(message, data)
+                self._unanswered = message["seq"]
 
     def _write(self, message, data=b""):
         if data:
@@ -142,8 +228,7 @@ class Pane:
         # Sennit would stop the program for these.
         if len(line) > MAX_LINE:
             raise ValueError(f"a {message['type']} message can have 1 MB, not {len(line):,} bytes")
-        if message["type"] == "image" and len(data) > MAX_PICTURE:
-            raise ValueError(f"a picture can have 16 MB, not {len(data):,} bytes")
+        _check_size(message, data)
         with self._lock:
             try:
                 _stdio.write_all(self._out, line + data)
@@ -176,6 +261,7 @@ class Pane:
                 values[id] = (first, plain[field])
             self._write({"type": "view", "root": root})
             self._root, self._known, self._values = root, known, values
+            self._canvas = None
 
     def value(self, id, default=None):
         """What the user has set or typed in the widget with this id."""
@@ -194,7 +280,8 @@ class Pane:
             if plain["type"] == "input":
                 raise ValueError("the text of an input belongs to the user")
             self._changed(id, type(self._values[id][1])(value))
-            self._write({"type": "view", "root": self._root})
+            if self._canvas is None:
+                self._write({"type": "view", "root": self._root})
 
     def _changed(self, id, value):
         plain = self._known[id][1]
@@ -280,7 +367,7 @@ class Pane:
         for function in self._handlers.get(kind, ()):
             _guarded(function, message)
         with self._lock:
-            if id not in self._known:
+            if id is None or id not in self._known:
                 return
             on, call = self._known[id][0].on, None
             if kind == "click":
@@ -302,17 +389,28 @@ class Pane:
 
     # Tools for the agent.
 
-    def tool(self, function):
+    def tool(self, function=None, *, background=False):
         """Decorator: the agent may call this function. It reads the docstring to know what it
         does. Type hints say what it takes; Annotated[int, "days"] explains one argument.
 
-        It can return text, a picture, anything that fits in JSON, or a list of texts and pictures."""
-        tool = Tool(function)
-        self._tools[tool.name] = tool
-        return function
+        It can return text, a picture, anything that fits in JSON, or a list of texts and pictures.
+
+        `@tool(background=True)` is for slow ones: it runs on a thread of its own, also several
+        times at once, and the pane stays usable. `later(...)` gets back to the thread of `run`."""
+
+        def add(function):
+            tool = Tool(function, background=background)
+            self._tools[tool.name] = tool
+            return function
+
+        return add(function) if function else add
 
     def look(self):
         """Shows what the user sees in the pane: the text of everything, and the pictures."""
+        with self._lock:
+            label, frame = self._canvas, self._frame
+        if label is not None:
+            return [label, _pictures.of_frame(*frame)] if frame else [label, "Nothing is drawn yet."]
         with self._lock:
             if self._root is None:
                 return ["The pane is empty."]
@@ -327,9 +425,33 @@ class Pane:
             if future.set_running_or_notify_cancel():
                 future.set_result(_result(tool, arguments))
 
-        # Looking works also while the program is busy.
-        work() if tool.function == self.look else self._put(work)
+        if tool.function == self.look:
+            work()  # also while the program is busy
+        elif tool.background:
+            threading.Thread(target=work, daemon=True).start()
+        else:
+            self._put(work)
         return future
+
+
+def _merges(message):
+    """What a waiting message has to have in common with a new one that replaces it, or None if it
+    always stays."""
+    kind = message["type"]
+    if kind in NEWEST:
+        return kind, message.get("id")
+    if kind == "pointer" and message.get("kind") == "move":
+        return (kind,)
+    if kind == "wheel":
+        return kind, tuple(sorted((message.get("mods") or {}).items()))
+    return None
+
+
+def _check_size(message, data):
+    """Sennit would refuse more, or stop the program."""
+    most = MAX_BYTES if message.get("format") in ("bgra", "rgba") else MAX_PICTURE
+    if len(data) > most:
+        raise ValueError(f"a {message['type']} can have {most >> 20} MB, not {len(data):,} bytes")
 
 
 def _guarded(function, *args):
