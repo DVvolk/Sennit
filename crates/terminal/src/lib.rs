@@ -2,7 +2,7 @@
 //!
 //! The reader thread feeds the PTY output into a `vt100` parser; the UI asks for a
 //! [`Snapshot`] of the visible screen and writes keystrokes back with [`Terminal::write`].
-use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize, SlavePty};
 use std::io::{self, Read, Write};
 use std::num::NonZeroU16;
 use std::path::PathBuf;
@@ -203,7 +203,9 @@ pub struct Terminal {
     parser: Arc<Mutex<vt100::Parser<Replies>>>,
     input: InputSender,
     master: Mutex<Box<dyn MasterPty + Send>>,
-    child: Mutex<Box<dyn Child + Send + Sync>>,
+    /// The program, until `start` runs it.
+    waiting: Mutex<Option<(Box<dyn SlavePty + Send>, CommandBuilder)>>,
+    child: Mutex<Option<Box<dyn Child + Send + Sync>>>,
     exited: Arc<AtomicBool>,
 }
 
@@ -216,9 +218,18 @@ fn nz(v: u16) -> NonZeroU16 {
 }
 
 impl Terminal {
-    /// Starts the program in a new PTY. `on_update` is called from the reader thread
-    /// whenever the screen may have changed (and once when the program exits).
+    /// `open` and `start` in one, for when the size is known from the beginning.
     pub fn spawn(opts: SpawnOptions, on_update: impl Fn() + Send + 'static) -> io::Result<Self> {
+        let terminal = Self::open(opts, on_update)?;
+        terminal.start()?;
+        Ok(terminal)
+    }
+
+    /// Prepares a PTY for the program, which runs once `start` is called. Resize in between:
+    /// what a shell prints first (a greeting, for example) is laid out for the size it starts
+    /// with. `on_update` is called from the reader thread whenever the screen may have changed
+    /// (and once when the program exits).
+    pub fn open(opts: SpawnOptions, on_update: impl Fn() + Send + 'static) -> io::Result<Self> {
         let pty = native_pty_system();
         let pair = pty
             .openpty(PtySize {
@@ -241,8 +252,6 @@ impl Terminal {
         for (k, v) in &opts.env {
             cmd.env(k, v);
         }
-        let child = pair.slave.spawn_command(cmd).map_err(io::Error::other)?;
-        drop(pair.slave);
 
         let mut reader = pair.master.try_clone_reader().map_err(io::Error::other)?;
         let mut writer = pair.master.take_writer().map_err(io::Error::other)?;
@@ -296,9 +305,20 @@ impl Terminal {
             parser,
             input,
             master: Mutex::new(pair.master),
-            child: Mutex::new(child),
+            waiting: Mutex::new(Some((pair.slave, cmd))),
+            child: Mutex::new(None),
             exited,
         })
+    }
+
+    /// Runs the program of `open`. Does nothing when it was started before.
+    pub fn start(&self) -> io::Result<()> {
+        let Some((slave, cmd)) = lock(&self.waiting).take() else {
+            return Ok(());
+        };
+        let child = slave.spawn_command(cmd).map_err(io::Error::other)?;
+        *lock(&self.child) = Some(child);
+        Ok(())
     }
 
     /// Sends bytes (keystrokes, pasted text) to the program. Never blocks: the bytes are
@@ -447,7 +467,9 @@ impl Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        let _ = lock(&self.child).kill();
+        if let Some(child) = lock(&self.child).as_mut() {
+            let _ = child.kill();
+        }
     }
 }
 
@@ -456,19 +478,19 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
+    fn options(cmd: &[&str]) -> SpawnOptions {
+        SpawnOptions {
+            rows: 24,
+            cols: 80,
+            cwd: None,
+            command: Some(cmd.iter().map(|s| s.to_string()).collect()),
+            scrollback: None,
+            env: Vec::new(),
+        }
+    }
+
     fn run(cmd: &[&str]) -> Terminal {
-        Terminal::spawn(
-            SpawnOptions {
-                rows: 24,
-                cols: 80,
-                cwd: None,
-                command: Some(cmd.iter().map(|s| s.to_string()).collect()),
-                scrollback: None,
-                env: Vec::new(),
-            },
-            || {},
-        )
-        .expect("spawn")
+        Terminal::spawn(options(cmd), || {}).expect("spawn")
     }
 
     fn screen_text(t: &Terminal) -> String {
@@ -583,6 +605,18 @@ mod tests {
         let text = wait_for(&t, "10 40");
         assert!(text.contains("10 40"), "{text:?}");
         assert_eq!(t.snapshot().rows.len(), 10);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_starts_with_the_size_set_before_it() {
+        let t = Terminal::open(options(&["stty", "size"]), || {}).expect("open");
+        t.resize(30, 200);
+        assert!(!t.exited(), "waits for start");
+        t.start().expect("start");
+        t.start().expect("a second start does nothing");
+        let text = wait_for(&t, "30 200");
+        assert_eq!(text.trim(), "30 200");
     }
 
     #[cfg(unix)]

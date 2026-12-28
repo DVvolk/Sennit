@@ -9,7 +9,14 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::path::Path;
+use std::time::Duration;
 use terminal::{Color, MouseMode, Snapshot, SpawnOptions, Style, Terminal};
+
+/// How long the first size of a new pane has to rest before its shell starts: the window may
+/// still be settling when the app opens with a terminal.
+const SIZE_RESTS: Duration = Duration::from_millis(60);
+/// A shell nobody looks at yet starts after this long all the same.
+const START_ANYWAY: Duration = Duration::from_secs(1);
 
 /// A selection in visible-screen cells (row, column).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -88,6 +95,8 @@ pub(crate) struct TerminalPane {
     cell: (f32, f32),
     /// Current size in (rows, columns).
     size: (u16, u16),
+    /// Its size on screen is known, and the shell starts in a moment (or has).
+    measured: bool,
     selection: Option<Selection>,
     dragging: bool,
     _task: Task<()>,
@@ -312,7 +321,8 @@ impl Workbench {
                 .unwrap_or_else(|| "shell".into()),
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-        let spawned = Terminal::spawn(
+        // The shell itself starts once the pane knows its size (`on_terminal_bounds`).
+        let opened = Terminal::open(
             SpawnOptions {
                 rows: 24,
                 cols: 80,
@@ -325,7 +335,7 @@ impl Workbench {
                 let _ = tx.send(());
             },
         );
-        match spawned {
+        match opened {
             Ok(term) => {
                 let task = cx.spawn_in(window, async move |this, cx| {
                     while rx.recv().await.is_some() {
@@ -349,16 +359,41 @@ impl Workbench {
                     bounds: Bounds::default(),
                     cell: (8.0, 18.0),
                     size: (24, 80),
+                    measured: false,
                     selection: None,
                     dragging: false,
                     _task: task,
                 });
+                self.start_shell_after(START_ANYWAY, self.next_term_id, window, cx);
             }
             Err(e) => {
                 self.notice = format!("Could not start a terminal: {e}");
             }
         }
         cx.notify();
+    }
+
+    /// Runs the program of pane `id` after `wait`, unless it runs already.
+    fn start_shell_after(
+        &self,
+        wait: Duration,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update_in(cx, |this, window, cx| {
+                let started = this.pane_mut(id).map(|p| p.term.start());
+                if let Some(Err(e)) = started {
+                    this.close_terminal(id, window, cx);
+                    this.notice = format!("Could not start a terminal: {e}");
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Opens a new tab with a shell; the current tab stays alive in the background.
@@ -659,7 +694,13 @@ impl Workbench {
         cx.notify();
     }
 
-    fn on_terminal_bounds(&mut self, id: u64, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+    fn on_terminal_bounds(
+        &mut self,
+        id: u64,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(p) = self.pane_mut(id) else {
             return;
         };
@@ -670,10 +711,17 @@ impl Workbench {
         }
         let cols = (f32::from(bounds.size.width) / cw).floor() as u16;
         let rows = (f32::from(bounds.size.height) / ch).floor() as u16;
-        if cols >= 2 && rows >= 1 && (rows, cols) != p.size {
+        if cols < 2 || rows < 1 {
+            return;
+        }
+        let first = !std::mem::replace(&mut p.measured, true);
+        if (rows, cols) != p.size {
             p.size = (rows, cols);
             p.term.resize(rows, cols);
             cx.notify();
+        }
+        if first {
+            self.start_shell_after(SIZE_RESTS, id, window, cx);
         }
     }
 
@@ -1399,9 +1447,11 @@ struct Look {
 /// Reports a pane's grid area while painting, so its size follows the layout.
 fn bounds_probe(me: WeakEntity<Workbench>, id: u64) -> impl IntoElement {
     canvas(
-        move |bounds, _window, cx| {
-            me.update(cx, |this, cx| this.on_terminal_bounds(id, bounds, cx))
-                .ok();
+        move |bounds, window, cx| {
+            me.update(cx, |this, cx| {
+                this.on_terminal_bounds(id, bounds, window, cx)
+            })
+            .ok();
         },
         |_, _, _, _| {},
     )

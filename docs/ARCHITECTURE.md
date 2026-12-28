@@ -83,6 +83,9 @@ A file that is open with unsaved changes is not replaced.
 `Workbench::terminal` has the keyboard, `term_tabs` are the others, and `term_split.rs` holds which of them are on
 screen and in what order. A tab that was not on screen takes the active one's place.
 
+A shell starts once its pane has been drawn and measured (`Terminal::open`, then `start`): what it prints first is laid
+out for the size it finds, and lines already printed are not wrapped again when that changes.
+
 ### Crash recovery
 
 Unsaved edits (`recovery.rs`, `workbench/recover.rs`): every two seconds tabs with new unsaved edits
