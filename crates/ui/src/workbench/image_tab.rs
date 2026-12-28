@@ -92,20 +92,26 @@ pub(crate) fn view(file: &ImageFile, cx: &App) -> AnyElement {
                 .child(file.summary()),
         )
         .child(
-            div().flex_1().min_h_0().p_4().child(
-                img(file.image.clone())
-                    .size_full()
-                    .object_fit(ObjectFit::ScaleDown)
-                    .with_fallback({
-                        let muted = theme.muted_foreground;
-                        move || {
-                            div()
-                                .text_sm()
-                                .text_color(muted)
-                                .child("Could not show this image.")
-                                .into_any_element()
-                        }
-                    }),
+            // The picture itself has to be absolute: otherwise gpui takes its height from the
+            // width and the picture's shape, and a wide tab draws it behind the terminal.
+            div().flex_1().min_h_0().relative().child(
+                div().absolute().inset_4().child(
+                    img(file.image.clone())
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::ScaleDown)
+                        .with_fallback({
+                            let muted = theme.muted_foreground;
+                            move || {
+                                div()
+                                    .text_sm()
+                                    .text_color(muted)
+                                    .child("Could not show this image.")
+                                    .into_any_element()
+                            }
+                        }),
+                ),
             ),
         )
         .into_any_element()
