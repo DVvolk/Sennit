@@ -1512,7 +1512,10 @@ impl Workbench {
         this.start_recovery(window, cx);
         this.inspect_all_attempts(window, cx);
         let data = this.root.clone();
-        std::thread::spawn(move || crate::proof::clean_up(&data));
+        std::thread::spawn(move || {
+            crate::proof::clean_up(&data);
+            crate::update::clean_up(&data.join("updates"), crate::update::CURRENT);
+        });
         // Developer aids for screenshot checks: open the palette / run a search at startup.
         #[cfg(debug_assertions)] // developer aid: compiled out of release builds
         match std::env::var("SENNIT_SCREEN").as_deref() {

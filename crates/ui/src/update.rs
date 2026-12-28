@@ -351,8 +351,38 @@ pub fn apply_update(
     apply_update_with(release, platform, work, pubkey, &download)
 }
 
-/// `apply_update` with the download step supplied (tests serve local files).
+/// `apply_update` with the download step supplied (tests serve local files). The folder `work`
+/// is removed again, unless it holds the installer that still has to run: `clean_up` removes
+/// that one after the update.
 pub fn apply_update_with(
+    release: &Release,
+    platform: &Platform,
+    work: &Path,
+    pubkey: &str,
+    download: &dyn Fn(&str, &Path) -> Result<(), String>,
+) -> Result<Applied, String> {
+    let res = verify_and_place(release, platform, work, pubkey, download);
+    if !matches!(res, Ok(Applied::Installer(_))) {
+        let _ = std::fs::remove_dir_all(work);
+    }
+    res
+}
+
+/// Removes the downloads in `updates` (one folder per version) that `current` no longer needs.
+/// A newer one stays: another running copy of the app may be about to start its installer.
+pub fn clean_up(updates: &Path, current: &str) {
+    let Ok(entries) = std::fs::read_dir(updates) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let version = entry.file_name().to_string_lossy().into_owned();
+        if parse_version(&version).is_some() && !is_newer(current, &version) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+fn verify_and_place(
     release: &Release,
     platform: &Platform,
     work: &Path,
@@ -802,6 +832,17 @@ mod tests {
         tamper: bool,
     ) -> Release {
         let name = format!("sennit-{version}-x86_64.AppImage");
+        local_release_of(dir, version, name, payload, key, tamper)
+    }
+
+    fn local_release_of(
+        dir: &Path,
+        version: &str,
+        name: String,
+        payload: &[u8],
+        key: &Path,
+        tamper: bool,
+    ) -> Release {
         let asset = dir.join(&name);
         std::fs::write(&asset, payload).unwrap();
         let sums = dir.join("SHA256SUMS");
@@ -894,6 +935,44 @@ mod tests {
         // And the real downloader never fetches anything but https.
         assert!(download("http://example.com/x", &work.join("x")).is_err());
         assert!(download("file:///etc/passwd", &work.join("y")).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[core::prelude::v1::test]
+    fn a_verified_installer_is_still_there_to_run() {
+        if !has_ssh_keygen() {
+            return;
+        }
+        let d = tmpdir("installer");
+        let (key, public) = make_key(&d, "release");
+        let platform = Platform::WindowsInstaller;
+        let name = asset_name("0.2.0", &platform).unwrap();
+        let work = d.join("updates").join("0.2.0");
+        let release = |tamper| local_release_of(&d, "0.2.0", name.clone(), b"setup", &key, tamper);
+
+        let done = apply_update_with(&release(false), &platform, &work, &public, &local_fetch);
+        assert_eq!(done, Ok(Applied::Installer(work.join(&name))));
+        assert_eq!(std::fs::read(work.join(&name)).unwrap(), b"setup");
+
+        std::fs::remove_file(d.join("SHA256SUMS.sig")).unwrap(); // ssh-keygen would keep it
+        let bad = apply_update_with(&release(true), &platform, &work, &public, &local_fetch);
+        assert!(bad.is_err());
+        assert!(!work.exists(), "a refused download is not kept");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[core::prelude::v1::test]
+    fn downloads_are_removed_once_their_version_runs() {
+        let d = tmpdir("cleanup");
+        for name in ["0.1.9", "0.2.0", "0.10.0", "something-else"] {
+            std::fs::create_dir_all(d.join(name)).unwrap();
+            std::fs::write(d.join(name).join("setup.exe"), "x").unwrap();
+        }
+        clean_up(&d, "0.2.0");
+        assert!(!d.join("0.1.9").exists() && !d.join("0.2.0").exists());
+        assert!(d.join("0.10.0/setup.exe").exists(), "not installed yet");
+        assert!(d.join("something-else").exists(), "not ours");
+        clean_up(&d.join("missing"), "0.2.0");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

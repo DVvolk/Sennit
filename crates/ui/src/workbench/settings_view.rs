@@ -151,16 +151,16 @@ impl Workbench {
         cx.notify();
         let work = self.root.join("updates").join(&release.version);
         cx.spawn_in(window, async move |this, cx| {
-            let w = work.clone();
             let res = bridge::run(async move {
-                tokio::task::spawn_blocking(move || apply_update(&release, &platform(), &w, &key))
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|r| r)
+                tokio::task::spawn_blocking(move || {
+                    apply_update(&release, &platform(), &work, &key)
+                })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r)
             })
             .await
             .and_then(|r| r);
-            let _ = std::fs::remove_dir_all(&work);
             this.update(cx, |this, cx| {
                 this.update_status = match res {
                     Ok(Applied::Restart(p)) => UpdateStatus::ReadyToRestart(p),
@@ -797,6 +797,7 @@ impl Workbench {
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .gap_2()
                                 .child(
@@ -822,6 +823,8 @@ impl Workbench {
                                 )
                                 .child(
                                     div()
+                                        .min_w_0()
+                                        .max_w_full()
                                         .text_sm()
                                         .text_color(theme.muted_foreground)
                                         .child(status),

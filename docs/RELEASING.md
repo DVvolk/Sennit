@@ -13,7 +13,8 @@
   the download and leaves the installed copy untouched. Downloads are https-only from the project's own
   release URLs.
 - What "install" means per system: the **AppImage** is replaced in place (restart to use it); on
-  **Windows** the verified installer is run; on **macOS** the verified dmg is mounted read-only, its app
+  **Windows** the verified installer is run (it stays in `<data>/updates/<version>` until the new version
+  starts once); on **macOS** the verified dmg is mounted read-only, its app
   is copied with `ditto` next to the running `.app`, must pass `codesign --verify --strict`, and is then
   swapped in (the old bundle is put back if the swap fails) and restarted with `open -n`. A Mac copy run
   from the mounted dmg or from App Translocation (not moved out of Downloads) is not updated in place:
