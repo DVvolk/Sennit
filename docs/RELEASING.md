@@ -52,6 +52,12 @@ the last two and the file names: installed apps look for them and cannot update 
 3. Review the draft, then publish it. From that moment installed apps can see it, and `distribute.yml`
    updates the package managers (their files go to the `packages` pre-release).
 
+The libraries Sennit uses are not compiled again for every release. `release-libraries.yml` does that on
+`main` whenever they change (`scripts/deps-key.py` decides: the version number does not count) and stores
+the result in GitHub's cache, where the release build picks it up. If you change a dependency, a
+`Cargo.toml` or the Rust version, let that workflow finish before you push a tag. A release without the
+stored libraries still works, it only takes much longer.
+
 ## Rotating or losing the key
 
 Installed apps trust only the key they were built with. To rotate: ship a release (signed with the *old*

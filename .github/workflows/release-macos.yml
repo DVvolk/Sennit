@@ -37,7 +37,10 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup show
       - run: rustup target add ${{ matrix.target }}
-      # No cache: one saved for a tag cannot be read by the next tag.
+      - uses: ./.github/actions/libraries
+        with:
+          runner: ${{ inputs.runner }}
+          target: ${{ matrix.target }}
       - run: cargo build --release --locked -p ui --target ${{ matrix.target }}
       # Not called macos-...: release.yml takes those as finished dmgs.
       - uses: actions/upload-artifact@v4

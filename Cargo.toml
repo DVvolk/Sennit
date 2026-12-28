@@ -16,7 +16,8 @@ publish = false
 opt-level = 3
 
 [profile.release]
-lto = "fat"
+# "fat" makes the download 2% smaller, but doubles the time to build our own code (measured 102 -> 203 s).
+lto = "thin"
 strip = true
 codegen-units = 1
 # Optimize for size: measured 68.4 -> 58.4 MiB (-14.6%) with no behaviour change.

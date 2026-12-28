@@ -1,0 +1,90 @@
+name: Libraries for the next release
+
+# Compiles the libraries Sennit uses, the way a release does, and stores them. release.yml then only
+# has to build our own code. This has to happen on main: a tag can read what main stored, but not
+# what another tag did. When nothing changed it only fetches them, which keeps GitHub from throwing
+# them out (it does after a week without use, or when the storage is full).
+on:
+  push:
+    branches: [main]
+    paths:
+      - Cargo.lock
+      - '**/Cargo.toml'
+      - rust-toolchain.toml
+      - .cargo/config.toml
+      - scripts/deps-key.py
+      - .github/actions/libraries/**
+      - .github/workflows/release-libraries.yml
+  schedule:
+    - cron: '17 4 */3 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-libraries
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  libraries:
+    name: ${{ matrix.runner }} ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The machines and targets of release.yml and release-macos.yml.
+        include:
+          - { runner: ubuntu-22.04, target: native }
+          - { runner: windows-latest, target: native }
+          - { runner: macos-26-intel, target: aarch64-apple-darwin }
+          - { runner: macos-26-intel, target: x86_64-apple-darwin }
+    env:
+      # As in release-macos.yml; nothing else looks at it.
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+    steps:
+      - uses: actions/checkout@v4
+      - id: libraries
+        uses: ./.github/actions/libraries
+        with:
+          runner: ${{ matrix.runner }}
+          target: ${{ matrix.target }}
+      - name: Linux build dependencies
+        if: runner.os == 'Linux' && steps.libraries.outputs.hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config clang libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig1-dev libvulkan-dev
+      - name: Compile the libraries
+        if: steps.libraries.outputs.hit != 'true'
+        shell: bash
+        run: |
+          rm -rf target # an earlier set would only make this one bigger
+          rustup show
+          args=(--release)
+          if [ "${{ matrix.target }}" != native ]; then
+            rustup target add "${{ matrix.target }}"
+            args+=(--target "${{ matrix.target }}")
+          fi
+          # An empty program: everything it could use gets compiled, but the slow last step, which
+          # optimizes all of it together, has nothing to do.
+          echo 'fn main() {}' > crates/ui/src/main.rs
+          cargo build --locked -p ui "${args[@]}"
+          # Our own code never comes from here.
+          own=()
+          for c in crates/*/Cargo.toml; do
+            own+=(-p "$(sed -n 's/^name = "\(.*\)"/\1/p' "$c" | head -1)")
+          done
+          cargo clean "${args[@]}" "${own[@]}"
+      - uses: actions/cache/save@v4
+        if: steps.libraries.outputs.hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.libraries.outputs.key }}

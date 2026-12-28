@@ -14,7 +14,7 @@ on:
 permissions:
   contents: read
 
-# No build cache in here: one saved for a tag cannot be read by the next tag.
+# The compiled libraries come from release-libraries.yml: what a tag saves cannot be read by the next tag.
 env:
   CARGO_TERM_COLOR: always
 
@@ -54,6 +54,9 @@ jobs:
             libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig1-dev libvulkan-dev \
             desktop-file-utils
       - run: rustup show
+      - uses: ./.github/actions/libraries
+        with:
+          runner: ubuntu-22.04
       - run: cargo build --release --locked -p ui
       - name: Third-party licenses
         run: python3 scripts/third-party-licenses.py > THIRD_PARTY_LICENSES.txt
@@ -85,6 +88,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
+      - uses: ./.github/actions/libraries
+        with:
+          runner: windows-latest
       - run: cargo build --release --locked -p ui
       - name: Collect files
         shell: bash

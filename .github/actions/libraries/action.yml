@@ -1,0 +1,38 @@
+name: Compiled libraries
+description: >-
+  Brings back the libraries that release-libraries.yml compiled for this kind of machine, so a
+  release only builds our own code. Without them the build works too, only slower.
+inputs:
+  runner:
+    description: The kind of machine, as in runs-on
+    required: true
+  target:
+    description: The Rust target, when it is not the machine's own
+    default: native
+outputs:
+  key:
+    description: What to save them under
+    value: ${{ steps.key.outputs.key }}
+  hit:
+    description: '"true" when exactly these libraries were there'
+    value: ${{ steps.restore.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - id: key
+      shell: bash
+      run: |
+        python=$(command -v python3 || command -v python)
+        echo "key=libraries-${{ inputs.runner }}-${{ inputs.target }}-$("$python" scripts/deps-key.py)" >> "$GITHUB_OUTPUT"
+    - id: restore
+      uses: actions/cache/restore@v4
+      with:
+        # The same list, in the same order, as where release-libraries.yml saves them.
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          target
+        key: ${{ steps.key.outputs.key }}
+        # Most libraries of an earlier set still fit; cargo compiles the others.
+        restore-keys: libraries-${{ inputs.runner }}-${{ inputs.target }}-
