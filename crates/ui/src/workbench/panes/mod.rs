@@ -3,18 +3,51 @@
 mod area;
 mod canvas;
 mod card;
+mod run;
 mod widgets;
 
 use super::Workbench;
-use crate::bridge;
-use ::panes::messages::{SavedBy, PROTOCOL};
-use ::panes::{Event, Format, FromProgram, Program, Start, ToProgram, Widget};
+use ::panes::{Format, Program, ToProgram, Widget};
 use gpui_kit::*;
-use std::collections::HashMap;
-use std::path::Path;
+use std::cell::Cell;
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 actions!(panes, [TogglePane]);
+
+/// A program may open files and fill the clipboard only this long after the user did something
+/// in its pane.
+const AFTER_INPUT: Duration = Duration::from_secs(1);
+
+/// A program the pane can show.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Spec {
+    /// Unique, see `panes::manifest::check_name`.
+    pub name: String,
+    pub title: String,
+    pub command: Vec<String>,
+}
+
+impl Spec {
+    #[cfg(debug_assertions)] // developer aid: compiled out of release builds
+    pub(crate) fn from_line(line: &str) -> Self {
+        Self {
+            name: "test".into(),
+            title: "Test".into(),
+            command: line.split_whitespace().map(str::to_owned).collect(),
+        }
+    }
+}
+
+/// How the tools of a program are reached. Kept while the app runs, so that a program that is
+/// started again has the same.
+#[derive(Clone, Default)]
+struct Access {
+    token: String,
+    port: Option<u16>,
+}
 
 /// A picture of the program, ready to draw.
 pub(crate) struct Picture {
@@ -23,7 +56,21 @@ pub(crate) struct Picture {
 
 /// The program in the pane.
 struct Running {
+    spec: Spec,
+    /// The project it was started for.
+    folder: Option<PathBuf>,
     program: Option<Program>,
+    /// It said so with its first message.
+    ready: bool,
+    /// It has not read its messages for a while.
+    stuck: bool,
+    /// The app ended it and waits for that.
+    stopping: bool,
+    /// The size it was told, in real pixels, and the scale.
+    size: Option<(u32, u32, f32)>,
+    look: Option<run::Look>,
+    /// The end of what it logged.
+    log: VecDeque<String>,
     title: String,
     view: Option<Widget>,
     pictures: HashMap<String, Picture>,
@@ -34,12 +81,26 @@ struct Running {
     /// Why there is nothing to see, or no more.
     note: String,
     _events: Task<()>,
+    /// Ends it when it does not get ready.
+    _ready: Task<()>,
+}
+
+impl Running {
+    /// Whether nothing of it is left.
+    fn ended(&self) -> bool {
+        self.program.is_none() && !self.stopping
+    }
 }
 
 pub(crate) struct Panes {
     shown: bool,
     area: area::Area,
     running: Option<Running>,
+    /// Started as soon as the one that is there has ended.
+    next: Option<Spec>,
+    access: HashMap<String, Access>,
+    /// When the user last did something in the pane.
+    input: Cell<Option<Instant>>,
 }
 
 impl Panes {
@@ -48,13 +109,29 @@ impl Panes {
             shown: false,
             area: area::Area::new(cx),
             running: None,
+            next: None,
+            access: HashMap::new(),
+            input: Cell::new(None),
         }
     }
 
     fn send(&self, message: ToProgram) {
+        if matches!(
+            message,
+            ToProgram::Click { .. }
+                | ToProgram::Toggle { .. }
+                | ToProgram::Submit { .. }
+                | ToProgram::Point { .. }
+        ) {
+            self.input.set(Some(Instant::now()));
+        }
         if let Some(program) = self.running.as_ref().and_then(|r| r.program.as_ref()) {
             program.send(&message);
         }
+    }
+
+    fn after_input(&self) -> bool {
+        self.input.get().is_some_and(|t| t.elapsed() < AFTER_INPUT)
     }
 }
 
@@ -69,7 +146,14 @@ fn decode(bytes: &[u8], format: Format) -> Result<Picture, String> {
         Format::Jpeg => image::ImageFormat::Jpeg,
         Format::Bgra | Format::Rgba => return Err("Send pictures as PNG or JPEG.".into()),
     };
-    let mut pixels = image::load_from_memory_with_format(bytes, format)
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    // The size in the header was checked already; this is for a file that says two things.
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(::panes::limits::MAX_SIDE);
+    limits.max_image_height = Some(::panes::limits::MAX_SIDE);
+    reader.limits(limits);
+    let mut pixels = reader
+        .decode()
         .map_err(|e| format!("Could not read the picture: {e}"))?
         .into_rgba8();
     // gpui takes BGRA.
@@ -79,137 +163,4 @@ fn decode(bytes: &[u8], format: Format) -> Result<Picture, String> {
     Ok(Picture {
         image: Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])),
     })
-}
-
-impl Workbench {
-    /// Starts a program in the pane, in place of the one that is there.
-    #[cfg_attr(not(debug_assertions), allow(dead_code))]
-    pub(super) fn start_pane(
-        &mut self,
-        command: Vec<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let title = command.first().cloned().unwrap_or_default();
-        let folder = self.agent_cwd();
-        let start = Start {
-            command,
-            folder: folder.clone(),
-            hello: ToProgram::Hello {
-                protocol: PROTOCOL,
-                app: format!("{} {}", crate::brand::APP_NAME, crate::update::CURRENT),
-                os: std::env::consts::OS.into(),
-                folder: self
-                    .workspace
-                    .as_ref()
-                    .map(|f| f.to_string_lossy().into_owned()),
-                data_dir: super::data_root()
-                    .join("panes")
-                    .to_string_lossy()
-                    .into_owned(),
-                theme: Default::default(),
-                mcp_token: String::new(),
-                mcp_port: None,
-            },
-        };
-        let started = {
-            let _guard = bridge::enter();
-            ::panes::start(start)
-        };
-        let mut running = Running {
-            program: None,
-            title,
-            view: None,
-            pictures: HashMap::new(),
-            kept: Default::default(),
-            visible: false,
-            note: "Starting…".into(),
-            _events: Task::ready(()),
-        };
-        match started {
-            Err(e) => running.note = e.to_string(),
-            Ok((program, mut events)) => {
-                running.program = Some(program);
-                running._events = cx.spawn_in(window, async move |this, cx| {
-                    while let Some(event) = events.recv().await {
-                        // One after the other: a program that is too fast has to wait.
-                        let event = match event {
-                            Event::Message(FromProgram::Image { id, format }, bytes) => {
-                                let picture = cx
-                                    .background_spawn(async move { decode(&bytes, format) })
-                                    .await;
-                                this.update(cx, |this, cx| this.pane_picture(id, picture, cx))
-                            }
-                            event => this.update(cx, |this, cx| this.pane_event(event, cx)),
-                        };
-                        if event.is_err() {
-                            break;
-                        }
-                    }
-                });
-            }
-        }
-        self.panes.running = Some(running);
-        self.panes.shown = true;
-        self.panes.area.over = true;
-        cx.notify();
-    }
-
-    fn pane_picture(
-        &mut self,
-        id: String,
-        picture: Result<Picture, String>,
-        cx: &mut Context<Self>,
-    ) {
-        match picture {
-            Ok(picture) => {
-                if let Some(r) = &mut self.panes.running {
-                    r.pictures.insert(id, picture);
-                    cx.notify();
-                }
-            }
-            Err(text) => self.panes.send(ToProgram::Error { text }),
-        }
-    }
-
-    fn pane_event(&mut self, event: Event, cx: &mut Context<Self>) {
-        let Some(r) = &mut self.panes.running else {
-            return;
-        };
-        match event {
-            Event::Message(FromProgram::Title { title }, _) => r.title = title,
-            Event::Message(FromProgram::View { root }, _) => {
-                r.kept.new_view(&root);
-                r.view = Some(root);
-            }
-            Event::Exited(why) => {
-                r.program = None;
-                r.note = why;
-            }
-            Event::Log(line) => {
-                eprintln!("[pane] {line}");
-                return;
-            }
-            _ => return,
-        }
-        cx.notify();
-    }
-
-    /// Tells the program about a file that was written, by a chat or the user.
-    pub(super) fn pane_file_written(&self, path: &Path, by: Option<i64>) {
-        if self
-            .workspace
-            .as_ref()
-            .is_some_and(|folder| path.starts_with(folder))
-        {
-            self.panes.send(ToProgram::Saved {
-                path: path.to_string_lossy().into_owned(),
-                by: if by.is_some() {
-                    SavedBy::Agent
-                } else {
-                    SavedBy::User
-                },
-            });
-        }
-    }
 }

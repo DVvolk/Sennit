@@ -185,7 +185,7 @@ impl Panes {
 }
 
 impl Picture {
-    fn size(&self) -> (u32, u32) {
+    pub(in crate::workbench::panes) fn size(&self) -> (u32, u32) {
         let size = self.image.size(0);
         (size.width.0.max(0) as u32, size.height.0.max(0) as u32)
     }

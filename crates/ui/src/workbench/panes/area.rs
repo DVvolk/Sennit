@@ -113,6 +113,7 @@ impl Workbench {
             self.panes.area.over = false;
         }
         self.tell_pane_visible(place != Place::Hidden);
+        self.follow_app(cx);
         match place {
             Place::Hidden => {
                 let offer = self.panes.running.is_some()
@@ -196,6 +197,20 @@ impl Workbench {
             icon_button("pane-hide", IconName::PanelRightClose, "Hide the pane")
         }
         .on_click(cx.listener(|this, _, window, cx| this.toggle_pane(window, cx)));
+        let running = self.panes.running.as_ref();
+        let restart = running.map(|_| {
+            icon_button(
+                "pane-restart",
+                IconName::RefreshCw,
+                "Start the program again",
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.restart_pane(window, cx)))
+        });
+        // Left of the other: nothing moves under the mouse when it is gone.
+        let stop = running.filter(|r| r.program.is_some()).map(|_| {
+            icon_button("pane-stop", IconName::Square, "Stop the program")
+                .on_click(cx.listener(|this, _, _, cx| this.stop_pane(cx)))
+        });
         let title = div()
             .flex_1()
             .min_w_0()
@@ -212,20 +227,28 @@ impl Workbench {
             .border_color(theme.border)
             .map(|d| {
                 if over {
-                    d.child(close).child(title)
+                    d.child(close).child(title).children(stop).children(restart)
                 } else {
-                    d.child(title.pl_2()).child(close)
+                    d.child(title.pl_2())
+                        .children(stop)
+                        .children(restart)
+                        .child(close)
                 }
             });
-        let mut ended = None;
+        let mut notice = None;
         let body = match &self.panes.running {
             Some(r) if r.view.is_some() => {
                 // Its last content stays, but nothing answers any more.
-                ended = r.program.is_none().then(|| r.note.clone());
+                notice = r.notice();
                 self.view_pane_widgets(window, cx)
             }
-            Some(r) => empty_state(IconName::Frame, r.title.clone(), r.note.clone(), &theme)
-                .into_any_element(),
+            Some(r) => empty_state(
+                IconName::Frame,
+                r.title.clone(),
+                r.notice().unwrap_or_else(|| r.note.clone()),
+                &theme,
+            )
+            .into_any_element(),
             None => empty_state(
                 IconName::Frame,
                 "No program yet",
@@ -242,14 +265,21 @@ impl Workbench {
             .bg(theme.background)
             .when(!over, |d| d.border_l_1().border_color(theme.border))
             .child(header)
-            .children(ended.map(|why| {
+            .children(notice.map(|why| {
                 div()
                     .flex_none()
                     .px_3()
                     .pt_3()
                     .child(banner(why, theme.warning))
             }))
-            .child(div().flex_1().min_h_0().child(body))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(self.pane_size_probe(cx))
+                    .child(body),
+            )
             .into_any_element()
     }
 }

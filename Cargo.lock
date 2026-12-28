@@ -5398,6 +5398,7 @@ name = "panes"
 version = "0.1.28"
 dependencies = [
  "agents",
+ "getrandom 0.3.4",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

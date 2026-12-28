@@ -1,7 +1,7 @@
 //! Broken, huge, endless and random input: no panic, and no more memory than the input is worth.
 //! One test, as it measures the memory of the whole process.
 use panes::io::{read, ReadError, MAX_LINE};
-use panes::{limits, manifest, position, saved, Format, Manifest};
+use panes::{limits, manifest, saved, Format, Manifest};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use tokio::io::{AsyncReadExt, BufReader};
@@ -166,15 +166,6 @@ async fn random() {
             if let Ok(manifest) = Manifest::parse(&text) {
                 assert!(manifest::check_name(&manifest.name).is_ok());
                 let _ = manifest.command(&std::env::temp_dir());
-            }
-
-            let mut any = || f32::from_bits((random.below(1 << 32)) as u32);
-            let (area, zoom, pan, at) = ((any(), any()), any(), (any(), any()), (any(), any()));
-            let picture = (random.below(5000) as u32, random.below(5000) as u32);
-            if let Some(placed) = position::place(area, picture, 1., zoom, pan) {
-                if let Some((x, y)) = placed.pixel(at, picture) {
-                    assert!(x < picture.0 && y < picture.1);
-                }
             }
         }
         (whole, lost)

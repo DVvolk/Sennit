@@ -1464,8 +1464,7 @@ impl Workbench {
         // Developer aid: `SENNIT_PANE="python demo.py"` starts that program in the pane.
         #[cfg(debug_assertions)] // developer aid: compiled out of release builds
         if let Ok(command) = std::env::var("SENNIT_PANE") {
-            let command = command.split_whitespace().map(str::to_owned).collect();
-            this.start_pane(command, window, cx);
+            this.start_pane(panes::Spec::from_line(&command), window, cx);
         }
         this.system_appearance(window.appearance(), cx);
         cx.observe_window_appearance(window, |this, window, cx| {
