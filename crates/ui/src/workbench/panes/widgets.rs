@@ -18,6 +18,7 @@ use gpui_kit::component::text::TextView;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+pub(super) use picture::to_png;
 use std::collections::{HashMap, HashSet};
 
 /// The most room a list or table takes when others are above and below it.

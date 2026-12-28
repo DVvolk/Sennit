@@ -3,7 +3,9 @@
 mod area;
 mod canvas;
 mod card;
+mod offer;
 mod run;
+pub(super) mod servers;
 mod widgets;
 
 use super::Workbench;
@@ -78,6 +80,7 @@ struct Running {
     pictures: HashMap<String, Picture>,
     /// What the user did in the widgets.
     kept: widgets::Kept,
+    offer: Option<offer::Offer>,
     /// Whether the program was told that its pane is on screen.
     visible: bool,
     /// Why there is nothing to see, or no more.
@@ -101,18 +104,29 @@ pub(crate) struct Panes {
     /// Started as soon as the one that is there has ended.
     next: Option<Spec>,
     access: HashMap<String, Access>,
+    files: servers::RunFiles,
     /// When the user last did something in the pane.
     input: Cell<Option<Instant>>,
 }
 
 impl Panes {
     pub(crate) fn new(cx: &mut Context<Workbench>) -> Self {
+        let files = servers::RunFiles::new(&super::data_root());
+        let old = files.clone();
+        cx.background_spawn(async move { old.remove_leftovers() })
+            .detach();
+        cx.on_app_quit(|this, _| {
+            this.panes.files.close();
+            async {}
+        })
+        .detach();
         Self {
             shown: false,
             area: area::Area::new(cx),
             running: None,
             next: None,
             access: HashMap::new(),
+            files,
             input: Cell::new(None),
         }
     }
