@@ -102,6 +102,7 @@ pub(crate) struct Panes {
     /// Started as soon as the one that is there has ended.
     next: Option<Spec>,
     access: HashMap<String, Access>,
+    programs: card::Programs,
     files: servers::RunFiles,
     /// When the user last did something in the pane.
     input: Cell<Option<Instant>>,
@@ -124,6 +125,7 @@ impl Panes {
             running: None,
             next: None,
             access: HashMap::new(),
+            programs: Default::default(),
             files,
             input: Cell::new(None),
         }

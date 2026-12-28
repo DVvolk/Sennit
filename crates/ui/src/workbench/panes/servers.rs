@@ -282,7 +282,6 @@ impl Workbench {
 
     /// Takes back what the user allowed for the tools of a program. For when it is removed or its
     /// command changes: the yes was for the program before.
-    #[allow(dead_code)] // for the settings card
     pub(super) fn forget_pane_permission(&mut self, name: &str) {
         self.settings
             .allowed_tools
