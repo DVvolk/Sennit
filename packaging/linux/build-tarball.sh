@@ -1,5 +1,5 @@
 #!/bin/sh
-# Packs a release binary as a plain tarball, the source for the Arch (AUR / pacman) package and the
+# Packs a release binary as a plain tarball, the source for the Arch (pacman) package and the
 # Flatpak:
 #
 #   packaging/linux/build-tarball.sh <binary> <version> [out-dir]

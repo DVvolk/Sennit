@@ -42,7 +42,7 @@ Tag `vX.Y.Z` (it must equal `version` in `Cargo.toml`) and push the tag. CI buil
 
 Publishing a draft release starts `distribute.yml`. It points `arch/PKGBUILD`, `../bucket/sennit.json`
 (Scoop), `flatpak/io.github.NotExenis.Sennit.yml` and the AppStream metainfo at the release
-(`scripts/bump-packaging.py`, committed to `main` by the workflow), then updates the AUR, builds a
+(`scripts/bump-packaging.py`, committed to `main` by the workflow), then builds a
 pacman package and opens a winget pull request. Jobs whose secrets are missing are
 skipped with a warning. Release files used: `sennit-<v>-linux-x86_64.tar.gz` (Arch, Flatpak;
 `linux/build-tarball.sh`) and `sennit-<v>-windows-x64.zip` (Scoop). `release.yml` builds
@@ -52,18 +52,16 @@ manifests point at it.
 
 ### One-time setup (by the maintainer)
 
-- **AUR** (`sennit-bin`): make an account on aur.archlinux.org, add an SSH public key to it, and
-  set the repository secrets `AUR_SSH_PRIVATE_KEY` (a key used only for this), `AUR_USERNAME` and
-  `AUR_EMAIL`. The first push creates the package.
 - **pacman**: nothing to set up. Official Arch repositories only take packages adopted by an Arch
-  maintainer, so this is a `.pkg.tar.zst` on the `packages` pre-release (`sudo pacman -U <url>`), next to the AUR.
+  maintainer, so this is a `.pkg.tar.zst` on the `packages` pre-release (`sudo pacman -U <url>`).
 - **Scoop**: nothing to set up; this repository is the bucket (`bucket/sennit.json`).
 - **winget** (`NotExenis.Sennit`): the first version must be submitted by hand, e.g. with
   [Komac](https://github.com/russellbanks/Komac) (`komac new NotExenis.Sennit --urls <setup.exe url>
   --submit`) or `wingetcreate new <setup.exe url>` on Windows. Installer type `inno`, scope `user`.
   Then fork `microsoft/winget-pkgs` to your account and set the secret `WINGET_TOKEN` (a classic
   token with the `public_repo` scope); later versions are opened automatically.
-- **Flathub** (`io.github.NotExenis.Sennit`): submit `flatpak/io.github.NotExenis.Sennit.yml` (with
+- **Flathub** (`io.github.NotExenis.Sennit`): on hold. Its rules (checked 2026-12-28) want a build from source,
+  no AI-written or AI-assisted manifest, and a pull request written by a person. Otherwise: submit `flatpak/io.github.NotExenis.Sennit.yml` (with
   `flatpak/host-run`) as a pull request to `flathub/flathub` on its `new-pr` branch, following
   docs.flathub.org/docs/for-app-authors/submission. The `io.github.NotExenis` id is verified through
   the GitHub account. After it is accepted, Flathub's external data checker (`x-checker-data`) opens

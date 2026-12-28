@@ -5,7 +5,7 @@ name: Release
 # SHA256SUMS, attests build provenance, and creates a DRAFT GitHub release for you to review and
 # publish by hand. The release holds only those three files and the signed checksums, which the
 # app's updater needs. The tarball and the zip for package managers are built here too, but stay
-# workflow artifacts until publishing starts distribute.yml (AUR, pacman package, Scoop, winget).
+# workflow artifacts until publishing starts distribute.yml (pacman package, Scoop, winget).
 on:
   push:
     tags: ['v*']

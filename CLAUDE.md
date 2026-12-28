@@ -60,7 +60,7 @@ crates/
   terminal/     shell in a PTY + VT emulator, snapshots of the screen.
   ui/           the gpui program: src/*.rs is mostly logic without views, src/workbench/ the state and views.
 extensions-sdk/ separate workspace (wasm32), not part of `cargo test --workspace`
-packaging/      AppImage, Windows installer, macOS, Flatpak, AUR, winget (packaging/README.md)
+packaging/      AppImage, Windows installer, macOS, Flatpak, pacman, winget (packaging/README.md)
 docs/           GUIDE (all features, for users), ARCHITECTURE, DEPENDENCIES, EXTENSIONS, RELEASING, ROADMAP
 ```
 

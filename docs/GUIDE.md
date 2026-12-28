@@ -223,7 +223,7 @@ The AI command-line tools are not included: install and sign in to `claude`, `cu
 | Arch Linux (pacman) | `sudo pacman -U <url>`, with the url of the newest `.pkg.tar.zst` from [the package files](https://github.com/NotExenis/Sennit/releases/tag/packages) |
 | Windows (Scoop) | `scoop bucket add sennit https://github.com/NotExenis/Sennit` then `scoop install sennit` |
 
-Packages for the AUR, Flathub and winget are prepared but not available yet.
+A package for winget is prepared but not available yet.
 
 The Flatpak runs `claude`, `git`, `ssh` and your shell **on your system** (through
 `flatpak-spawn --host`), so it uses your normal logins and keys. Package-manager installs are
