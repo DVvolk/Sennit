@@ -14,6 +14,26 @@ pub struct Notes {
 /// Newest first. Every release has an entry (a test compares the first one with `Cargo.toml`).
 pub const RELEASES: &[Notes] = &[
 Notes {
+    version: "0.1.27",
+    items: &[
+        (
+            "Ten themes",
+            "Pick a dark or light theme in Settings > Appearance. Colors you chose yourself stay \
+             on top of it.",
+        ),
+        (
+            "Code colors of their own",
+            "Eight sets of colors for code only go with any theme. Choose one in Settings > \
+             Appearance.",
+        ),
+        (
+            "Updating on Windows works again",
+            "“Run installer” could not find the installer it had just downloaded. From this \
+             version on, updates from Settings > About install again.",
+        ),
+    ],
+},
+Notes {
     version: "0.1.26",
     items: &[
         (
