@@ -380,6 +380,8 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A question from before may show a command that is gone.
+        self.panes.programs.ask.take_if(|a| a.start);
         if self.refuse_remote() {
             return;
         }

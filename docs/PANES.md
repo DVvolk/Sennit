@@ -312,7 +312,8 @@ stdin. With `"bytes": N` in a message from the program, exactly N raw bytes foll
 | | |
 |---|---|
 | A line | 1 MB |
-| A view | 2,000 widgets, 32 deep |
+| A view | 2,000 widgets, 16 deep |
+| All Markdown in a view | 1,000 lines, 100,000 bytes, lists and quotes 50 deep |
 | A table | 5,000 rows |
 | A slider | `min` below `max`, `step` above 0 |
 | A picture or frame | 1 to 4096 pixels on each side; PNG and JPEG 16 MB |

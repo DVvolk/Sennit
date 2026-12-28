@@ -354,7 +354,12 @@ impl Workbench {
                         }
                     }
                 }
-                FromProgram::Title { title } => r.title = title,
+                FromProgram::Title { title } => {
+                    r.title = ::panes::manifest::clean_title(&title);
+                    if r.title.is_empty() {
+                        r.title.clone_from(&r.spec.title);
+                    }
+                }
                 FromProgram::View { root } => {
                     r.kept.new_view(&root);
                     r.view = Some(root);

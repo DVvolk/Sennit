@@ -1,11 +1,16 @@
 //! What a message may hold. [`crate::io::read`] applies all of this except [`room_for`], so what
 //! it returns can be drawn. The texts are for the author of the program.
-use crate::messages::{Format, FromProgram, Widget};
+use crate::messages::{Format, FromProgram, TextStyle, Widget};
 use std::collections::HashSet;
 
 pub const MAX_WIDGETS: usize = 2000;
 /// Widgets inside each other, the outermost included.
-pub const MAX_DEPTH: usize = 32;
+pub const MAX_DEPTH: usize = 16;
+/// Lines and bytes of all Markdown in a view together. All of it is laid out on every redraw.
+pub const MAX_MARKDOWN_LINES: usize = 1000;
+pub const MAX_MARKDOWN: usize = 100_000;
+/// Lists and quotes inside each other in Markdown.
+pub const MAX_MARKDOWN_DEPTH: usize = 50;
 /// Rows in a table.
 pub const MAX_ROWS: usize = 5000;
 /// Bytes in an id.
@@ -23,6 +28,12 @@ pub enum Refused {
     TooManyWidgets,
     #[error("The widgets are nested more than {MAX_DEPTH} deep.")]
     TooDeep,
+    #[error(
+        "The Markdown of a view has more than {MAX_MARKDOWN_LINES} lines or {MAX_MARKDOWN} bytes."
+    )]
+    TooMuchMarkdown,
+    #[error("The Markdown has lists or quotes nested more than {MAX_MARKDOWN_DEPTH} deep.")]
+    DeepMarkdown,
     #[error("An id is empty.")]
     EmptyId,
     #[error("An id is longer than {MAX_ID} bytes.")]
@@ -122,6 +133,7 @@ pub fn check_view(root: &Widget) -> Result<(), Refused> {
         depth: usize,
         count: &mut usize,
         ids: &mut HashSet<&'a str>,
+        markdown: &mut (usize, usize),
     ) -> Result<(), Refused> {
         *count += 1;
         if *count > MAX_WIDGETS {
@@ -136,7 +148,21 @@ pub fn check_view(root: &Widget) -> Result<(), Refused> {
             | Widget::Scroll { children } => {
                 return children
                     .iter()
-                    .try_for_each(|c| walk(c, depth + 1, count, ids));
+                    .try_for_each(|c| walk(c, depth + 1, count, ids, markdown));
+            }
+            Widget::Text {
+                text,
+                style: TextStyle::Markdown,
+            } => {
+                markdown.0 += text.lines().count();
+                markdown.1 += text.len();
+                if markdown.0 > MAX_MARKDOWN_LINES || markdown.1 > MAX_MARKDOWN {
+                    return Err(Refused::TooMuchMarkdown);
+                }
+                if text.lines().any(|l| nesting(l) > MAX_MARKDOWN_DEPTH) {
+                    return Err(Refused::DeepMarkdown);
+                }
+                return Ok(());
             }
             Widget::Text { .. } | Widget::Progress { .. } | Widget::Divider | Widget::Unknown => {
                 return Ok(())
@@ -166,7 +192,28 @@ pub fn check_view(root: &Widget) -> Result<(), Refused> {
             _ => Ok(()),
         }
     }
-    walk(root, 1, &mut 0, &mut HashSet::new())
+    walk(root, 1, &mut 0, &mut HashSet::new(), &mut (0, 0))
+}
+
+/// How deep the start of a line of Markdown is nested at most: its quote and list signs, and two
+/// spaces for each list around it.
+fn nesting(line: &str) -> usize {
+    let (mut signs, mut spaces) = (0, 0);
+    let mut rest = line;
+    while let Some(c) = rest.chars().next() {
+        rest = &rest[c.len_utf8()..];
+        match c {
+            ' ' => spaces += 1,
+            '\t' => spaces += 4,
+            '>' => signs += 1,
+            '-' | '*' | '+' | '.' | ')' if rest.is_empty() || rest.starts_with([' ', '\t']) => {
+                signs += 1
+            }
+            '0'..='9' => {}
+            _ => break,
+        }
+    }
+    signs + spaces / 2
 }
 
 /// The width and height in the header of a PNG or JPEG. Nothing is decoded.
@@ -321,6 +368,27 @@ pub(crate) mod tests {
     #[test]
     fn measures_depth() {
         let deep = |n| (1..n).fold(Widget::Divider, |w, _| column(vec![w]));
+        let markdown = |text: String| {
+            check_view(&Widget::Text {
+                text,
+                style: TextStyle::Markdown,
+            })
+        };
+        assert_eq!(markdown("- a\n".repeat(MAX_MARKDOWN_LINES)), Ok(()));
+        assert_eq!(
+            markdown("a\n".repeat(MAX_MARKDOWN_LINES + 1)),
+            Err(Refused::TooMuchMarkdown)
+        );
+        assert_eq!(
+            markdown("a".repeat(MAX_MARKDOWN + 1)),
+            Err(Refused::TooMuchMarkdown)
+        );
+        for sign in [">", "> ", "- ", "1. ", "    "] {
+            let text = |n: usize| format!("x\n{}a", sign.repeat(n));
+            assert_eq!(markdown(text(20)), Ok(()), "{sign}");
+            assert_eq!(markdown(text(60)), Err(Refused::DeepMarkdown), "{sign}");
+        }
+        assert_eq!(markdown("-".repeat(200)), Ok(()));
         assert_eq!(check_view(&deep(MAX_DEPTH)), Ok(()));
         assert_eq!(check_view(&deep(MAX_DEPTH + 1)), Err(Refused::TooDeep));
     }

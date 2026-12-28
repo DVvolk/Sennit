@@ -20,7 +20,9 @@ pub enum ManifestError {
     LongName(usize),
     #[error("There is already a pane named '{0}'.")]
     NameTaken(String),
-    #[error("The title has to be one line of at most {MAX_TITLE} characters.")]
+    #[error(
+        "The title has to be one line of at most {MAX_TITLE} characters, without hidden ones."
+    )]
     Title,
     #[error("The command for {0} is empty.")]
     EmptyCommand(&'static str),
@@ -81,6 +83,12 @@ pub fn hidden(c: char) -> bool {
         || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
             | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
             | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// The title a program gives itself while it runs, fit for one line. Empty if nothing is left.
+pub fn clean_title(title: &str) -> String {
+    let seen = title.chars().filter(|c| !hidden(*c)).take(MAX_TITLE);
+    seen.collect::<String>().trim().into()
 }
 
 /// The name after `-m`, as in `python -m name`, and its place in the command. Python looks for it
@@ -328,6 +336,13 @@ mod tests {
             );
         }
         assert!(with("'a'", "['./größe', '']").is_ok());
+    }
+
+    #[test]
+    fn a_title_fits_on_one_line() {
+        assert_eq!(clean_title(" a\u{202e}b\nc "), "abc");
+        assert_eq!(clean_title(&"ü".repeat(500)).chars().count(), MAX_TITLE);
+        assert_eq!(clean_title("\n"), "");
     }
 
     #[test]
