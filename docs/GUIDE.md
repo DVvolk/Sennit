@@ -203,13 +203,15 @@ table, a small tutor, anything it draws. Claude can get its tools too, so you bo
 
 - **Add one:** Settings > Panes > "Add from folder" for a program that comes with a `pane.toml`, or "Add by hand"
   with a title and a command. You see the exact command before it is saved, and are asked again when the command
-  in the `pane.toml` changed.
+  in the `pane.toml` changed. In a command typed by hand, write the full path of a script: the program works in the open project, so
+  `tutor.py` alone would be that project's file, and is refused.
 - **Open and close:** the frame button in the title bar, or "Show or hide the program pane" in the command palette (you can give it a
   shortcut in Settings). Hiding does not stop the program; the square button does, and the arrow next to it starts it again.
   In a window narrower than 1000 pixels the pane takes the place of the main view until you go back.
 - **Change program or see its log:** click the title of the pane. It shows one program at a time.
 - **Per project:** a program works for the open project and stops when you open another one. Each project remembers which program
   you used last. "Start with project" in Settings starts it when you open the project; otherwise it starts when you open the pane.
+  In a project on a server no program starts.
 - **Add to message:** a program can offer a text and a picture for the chat, for example the spot you clicked in a chart. It goes into your
   message only when you press that button, and you still send it yourself.
 - **Tools for Claude:** chats with Claude in the open project get the tools of the running program, and Claude asks before it uses them. A

@@ -2,89 +2,64 @@
 //! the pane offers when nothing runs. A command runs only after the user saw it as it is.
 use super::super::settings_view::PANES_TAB;
 use super::super::{Screen, Workbench};
+use super::command::{
+    check_title, command_now, from_project, join_command, read_manifest, shown_command,
+    typed_command,
+};
 use super::Spec;
 use crate::shape::Corners as _;
-use crate::widgets::{banner, card, empty_state, icon_button, section_label};
-use ::panes::{manifest, saved, Manifest, Saved, Source};
+use crate::widgets::{banner, empty_state, section_label};
+use ::panes::{saved, Saved, Source};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use store::Db;
 
 /// Where the list is stored.
 const LIST_KEY: &str = "pane_programs";
-const MAX_TITLE: usize = 80;
 
 /// A command that waits for the user's yes. Exactly this command is saved and started.
 struct Ask {
     program: Saved,
     command: Vec<String>,
-    /// It is in the list already.
-    known: bool,
+    /// Its entry in the list as it was when the user began, unless it is new.
+    was: Option<Saved>,
     /// Asked in the pane, because it is about to start. Otherwise in the settings.
     start: bool,
 }
 
 /// The boxes to add a program by hand or to change one.
-struct Form {
-    title: Entity<InputState>,
-    command: Entity<InputState>,
-    /// The name of the program that is changed.
-    editing: Option<String>,
+pub(super) struct Form {
+    pub(super) title: Entity<InputState>,
+    pub(super) command: Entity<InputState>,
+    /// The program that is changed, as it was when the user began.
+    pub(super) editing: Option<Saved>,
 }
 
+/// The user's programs, and what is going on with them. The list is a copy: another window, which is
+/// another process, may change it, so it is read again before every change and every start.
 #[derive(Default)]
 pub(super) struct Programs {
-    list: Vec<Saved>,
+    pub(super) list: Vec<Saved>,
     /// Entries that could not be read. They are kept as they are.
-    unread: Vec<Value>,
-    /// The folder that was open when this last looked. `None`: it has not looked yet.
-    project: Option<Option<PathBuf>>,
+    pub(super) unread: Vec<Value>,
+    /// The project that was open when this last looked. `None`: it has not looked yet.
+    project: Option<Option<String>>,
     ask: Option<Ask>,
-    form: Option<Form>,
+    pub(super) form: Option<Form>,
     /// Said in the settings.
-    notice: String,
+    pub(super) notice: String,
     /// Why a program could not be started, said in the pane.
     problem: Option<String>,
     /// The pane shows the log instead of the program.
     pub(super) log: bool,
-    log_scroll: ScrollHandle,
+    pub(super) log_scroll: ScrollHandle,
     /// Reads a `pane.toml`. A new one ends the one before.
     reading: Option<Task<()>>,
-}
-
-/// The list as it is stored, and what of it cannot be used.
-fn read_list(text: &str) -> (Vec<Saved>, Vec<Value>) {
-    let entries = match serde_json::from_str(text) {
-        Ok(Value::Array(entries)) => entries,
-        _ if text.trim().is_empty() => vec![],
-        _ => return (vec![], vec![Value::String(text.into())]),
-    };
-    let (mut list, mut unread) = (vec![], vec![]);
-    for entry in entries {
-        let read = serde_json::from_value::<Saved>(entry.clone()).ok();
-        if read.and_then(|s| saved::add(&mut list, s).ok()).is_none() {
-            unread.push(entry);
-        }
-    }
-    (list, unread)
-}
-
-fn write_list(list: &[Saved], unread: &[Value]) -> Result<String, String> {
-    let mut entries = vec![];
-    for s in list {
-        let entry = serde_json::to_value(s)
-            .map_err(|_| "The path of the folder has characters that cannot be used.")?;
-        entries.push(entry);
-    }
-    entries.extend_from_slice(unread);
-    Ok(Value::Array(entries).to_string())
 }
 
 /// A free name for a program that has only a title.
@@ -108,96 +83,20 @@ fn name_for(title: &str, list: &[Saved]) -> String {
         .unwrap_or(name)
 }
 
-/// Splits a typed command into words. On Windows a backslash is part of a path.
-fn split_command(line: &str) -> Result<Vec<String>, String> {
-    if !cfg!(windows) {
-        return agents::mcp::split_command(line).map_err(str::to_owned);
+/// The program would run on this computer, where the project is not.
+const ON_SERVER: &str = "Programs start only in projects on this computer, not in one on a server.";
+
+/// Why a program may not start, given its entry in the list as it is stored now.
+fn refusal(remote: bool, spec: &Spec, entry: Option<&Saved>) -> Option<String> {
+    if remote {
+        return Some(ON_SERVER.into());
     }
-    let (mut words, mut word, mut quote) = (vec![], None::<String>, None);
-    for c in line.chars() {
-        match quote {
-            Some(q) if c == q => quote = None,
-            None if c == '"' || c == '\'' => {
-                quote = Some(c);
-                word.get_or_insert_default();
-            }
-            None if c.is_whitespace() => words.extend(word.take()),
-            _ => word.get_or_insert_default().push(c),
-        }
-    }
-    if quote.is_some() {
-        return Err("A quote is not closed.".into());
-    }
-    words.extend(word);
-    Ok(words)
+    let agreed = spec.is_dev() || entry.is_some_and(|s| s.is_approved(&spec.command));
+    (!agreed).then(|| changed_elsewhere(&spec.title))
 }
 
-/// A command as one line that `split_command` reads back.
-fn join_command(command: &[String]) -> String {
-    let quote = |w: &String| {
-        let special =
-            |c: char| c.is_whitespace() || "'\"".contains(c) || (c == '\\' && !cfg!(windows));
-        if w.is_empty() || w.contains(special) {
-            format!("'{}'", w.replace('\'', "'\"'\"'"))
-        } else {
-            w.clone()
-        }
-    };
-    command.iter().map(quote).collect::<Vec<_>>().join(" ")
-}
-
-/// A command for the user to check: characters that cannot be seen are written out.
-fn shown_command(command: &[String]) -> String {
-    let mut shown = String::new();
-    for c in join_command(command).chars() {
-        let code = c.escape_debug();
-        if c.is_control() || code.clone().any(|c| c == '{') && c != '{' {
-            shown.extend(code);
-        } else {
-            shown.push(c);
-        }
-    }
-    shown
-}
-
-/// The command a program has now. Reads files: for worker threads.
-fn command_now(source: &Source) -> Result<Vec<String>, String> {
-    match source {
-        Source::Command(command) => Ok(command.clone()),
-        Source::Folder(folder) => read_manifest(folder).map(|(_, command)| command),
-    }
-}
-
-fn read_manifest(folder: &Path) -> Result<(Manifest, Vec<String>), String> {
-    use std::io::Read;
-    let path = folder.join(manifest::FILE);
-    let file = std::fs::File::open(&path)
-        .map_err(|e| format!("Could not open {}: {e}", path.display()))?;
-    let mut text = String::new();
-    file.take(manifest::MAX_FILE as u64 + 1)
-        .read_to_string(&mut text)
-        .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
-    let manifest = Manifest::parse(&text).map_err(|e| e.to_string())?;
-    let command = manifest.command(folder).map_err(|e| e.to_string())?;
-    Ok((manifest, command))
-}
-
-/// Checks what was typed for a program.
-fn typed(title: &str, command: &str) -> Result<(String, Vec<String>), String> {
-    let title = title.trim();
-    if title.is_empty() || title.chars().count() > MAX_TITLE {
-        return Err(format!("Enter a title of at most {MAX_TITLE} characters."));
-    }
-    let command = split_command(command)?;
-    let program = command.first().map(String::as_str).unwrap_or_default();
-    if program.trim().is_empty() {
-        return Err("Enter the command that starts the program.".into());
-    }
-    let path = Path::new(program);
-    if !path.is_absolute() && path.components().count() > 1 {
-        return Err("Enter the full path of the program, or only its name.".into());
-    }
-    Ok((title.into(), command))
+fn changed_elsewhere(title: &str) -> String {
+    format!("“{title}” was not started. It was changed or removed in the meantime.")
 }
 
 /// Which program was open in a project.
@@ -205,66 +104,137 @@ fn open_key(project: Option<&str>) -> String {
     format!("pane_open:{}", project.unwrap_or_default())
 }
 
-/// Puts a program in the list, or in the place it has there if it is `known`. Returns whether what
-/// the user allowed for its tools is no longer valid: that was for another command.
-fn put(list: &mut Vec<Saved>, program: Saved, known: bool) -> Result<bool, String> {
-    if !known {
-        // Something of an earlier program with this name may be left.
-        return saved::add(list, program)
-            .map(|()| true)
-            .map_err(|e| e.to_string());
-    }
-    let old = list
-        .iter_mut()
-        .find(|s| s.name == program.name)
-        .ok_or("The program is no longer in the list.")?;
-    let changed = old.approved != program.approved;
-    // The switch may have been used while a question was open.
-    let on = old.on;
-    *old = Saved { on, ..program };
-    Ok(changed)
+/// Changes the stored list, starting from what is stored now.
+fn change_list<T>(
+    db: &Db,
+    change: impl FnOnce(&mut Vec<Saved>) -> Result<T, String>,
+) -> Result<T, String> {
+    db.update_setting(LIST_KEY, |text| {
+        let (mut list, unread) = saved::read(&text.unwrap_or_default());
+        let changed = change(&mut list).and_then(|done| {
+            let text = saved::write(&list, &unread).map_err(|e| e.to_string())?;
+            Ok((text, done))
+        });
+        match changed {
+            Ok((text, done)) => (Some(text), Ok(done)),
+            Err(e) => (None, Err(e)),
+        }
+    })
+    .map_err(|e| format!("Could not save the list: {e}"))?
 }
 
-/// The Flatpak sandbox has none of the user's programs.
-fn unavailable() -> bool {
-    cfg!(target_os = "linux") && Path::new("/.flatpak-info").exists()
+/// The program in the pane, as seen by what may happen to it.
+#[derive(Clone, Copy)]
+struct Shown {
+    /// It is in the list.
+    listed: bool,
+    /// It is the one of `SENNIT_PANE`.
+    dev: bool,
+    /// It was started for the project that is open.
+    same_project: bool,
+    ended: bool,
+    /// The user or the app ended it, and it is not gone yet.
+    stopping: bool,
+    visible: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum AfterSwitch {
+    Keep,
+    /// Nothing runs any more; its last content goes.
+    Clear,
+    End,
+    /// Ends it and starts it for the new project.
+    Follow,
+}
+
+#[derive(Debug, PartialEq)]
+enum Again {
+    /// With the command the list or its `pane.toml` has now, if the user agreed to that.
+    FromList,
+    AsItWas,
+    /// It was removed.
+    No,
+}
+
+impl Shown {
+    /// What happens to it when a project is opened.
+    fn after_switch(self) -> AfterSwitch {
+        match self {
+            Shown {
+                same_project: true, ..
+            } => AfterSwitch::Keep,
+            Shown { ended: true, .. } => AfterSwitch::Clear,
+            Shown {
+                dev: true,
+                visible: true,
+                stopping: false,
+                ..
+            } => AfterSwitch::Follow,
+            _ => AfterSwitch::End,
+        }
+    }
+
+    fn again(self) -> Again {
+        match self {
+            Shown { dev: true, .. } => Again::AsItWas,
+            Shown { listed: true, .. } => Again::FromList,
+            _ => Again::No,
+        }
+    }
+
+    /// Whether its last content and the arrow to start it again stay.
+    fn stays(self) -> bool {
+        !self.ended || (self.same_project && self.again() != Again::No)
+    }
 }
 
 impl Programs {
-    fn find(&self, name: &str) -> Option<&Saved> {
+    pub(super) fn find(&self, name: &str) -> Option<&Saved> {
         self.list.iter().find(|s| s.name == name)
+    }
+
+    fn read(&mut self, db: &Db) -> Result<(), String> {
+        let text = db
+            .get_setting(LIST_KEY)
+            .map_err(|e| format!("Could not read the list of programs: {e}"))?;
+        (self.list, self.unread) = saved::read(&text.unwrap_or_default());
+        Ok(())
     }
 }
 
 impl Workbench {
-    fn save_programs(&mut self) -> Result<(), String> {
-        let text = write_list(&self.panes.programs.list, &self.panes.programs.unread)?;
-        self.db
-            .set_setting(LIST_KEY, &text)
-            .map_err(|e| format!("Could not save the list: {e}"))
+    fn change_programs<T>(
+        &mut self,
+        change: impl FnOnce(&mut Vec<Saved>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let done = change_list(&self.db, change);
+        // If this fails, the next change or start says so.
+        let _ = self.panes.programs.read(&self.db);
+        done
     }
 
     /// Called on every render: a program works for one project. Opening a project starts nothing
     /// but the program the user left open there, if they switched that on for it.
     pub(super) fn follow_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.panes.programs.project.as_ref() != Some(&self.workspace) {
+        if self.panes.programs.project.as_ref() != Some(&self.project()) {
             cx.defer_in(window, Self::pane_project_changed);
         }
     }
 
     fn pane_project_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let project = self.project();
         let programs = &mut self.panes.programs;
-        if programs.project.as_ref() == Some(&self.workspace) {
+        if programs.project.as_ref() == Some(&project) {
             return;
         }
-        if programs.project.is_none() {
-            let text = self.db.get_setting(LIST_KEY).ok().flatten();
-            (programs.list, programs.unread) = read_list(&text.unwrap_or_default());
-        }
-        programs.project = Some(self.workspace.clone());
+        programs.project = Some(project);
         programs.reading = None;
         programs.problem = None;
         programs.ask.take_if(|a| a.start);
+        if let Err(e) = programs.read(&self.db) {
+            programs.notice = e;
+        }
         self.end_other_project();
         if self.workspace.is_some() && self.remote.is_none() {
             if let Some(name) = self.last_program().filter(|s| s.on).map(|s| s.name.clone()) {
@@ -277,24 +247,62 @@ impl Workbench {
         cx.notify();
     }
 
-    /// Ends the program of the project that was open before.
+    fn shown_program(&self) -> Option<Shown> {
+        let r = self.panes.running.as_ref()?;
+        Some(Shown {
+            listed: self.panes.programs.find(&r.spec.name).is_some(),
+            dev: r.spec.is_dev(),
+            same_project: r.project == self.project(),
+            ended: r.ended(),
+            stopping: r.stopping,
+            visible: r.visible,
+        })
+    }
+
     fn end_other_project(&mut self) {
         self.panes.next = None;
-        let Some(r) = self.panes.running.as_ref() else {
+        let Some(shown) = self.shown_program() else {
             return;
         };
-        if r.folder == self.workspace {
-            return;
+        match shown.after_switch() {
+            AfterSwitch::Keep => {}
+            AfterSwitch::Clear => self.panes.running = None,
+            AfterSwitch::End => self.end_pane("Another project was opened.".into()),
+            AfterSwitch::Follow => {
+                self.end_pane("Another project was opened.".into());
+                self.panes.next = self.panes.running.as_ref().map(|r| r.spec.clone());
+            }
         }
-        if r.ended() {
+    }
+
+    /// Removes what is left of a program that was removed or belongs to another project.
+    pub(super) fn clear_ended_pane(&mut self) {
+        if self.shown_program().is_some_and(|s| !s.stays()) {
             self.panes.running = None;
-        } else if r.program.is_some() {
-            // `SENNIT_PANE` is no program of the list, and follows the project.
-            let own = self.panes.programs.find(&r.spec.name).is_some();
-            let next = (!own && r.visible).then(|| r.spec.clone());
-            self.end_pane("Another project was opened.".into());
-            self.panes.next = next;
         }
+    }
+
+    /// Says why nothing starts in a project on a server.
+    pub(super) fn refuse_remote(&mut self) -> bool {
+        let remote = self.remote.is_some();
+        if remote {
+            self.panes.programs.problem = Some(ON_SERVER.into());
+        }
+        remote
+    }
+
+    /// Whether a program that had to wait for another one to end may start: in the meantime it may
+    /// have been removed or changed.
+    pub(super) fn may_still_start(&mut self, spec: &Spec) -> bool {
+        let programs = &mut self.panes.programs;
+        let read = programs.read(&self.db);
+        let entry = programs.find(&spec.name).filter(|_| read.is_ok());
+        let refused = refusal(self.remote.is_some(), spec, entry);
+        let may = refused.is_none();
+        if !may {
+            programs.problem = refused;
+        }
+        may
     }
 
     /// The program that was open in this project.
@@ -310,19 +318,26 @@ impl Workbench {
         if self.panes.running.is_some() || programs.ask.as_ref().is_some_and(|a| a.start) {
             return;
         }
+        // Another window may have added it. A failure is told when it is started.
+        let _ = self.panes.programs.read(&self.db);
         if let Some(name) = self.last_program().map(|s| s.name.clone()) {
             self.open_program(name, window, cx);
         }
     }
 
     /// Whether this program is in the pane and runs.
-    fn program_runs(&self, name: &str) -> bool {
+    pub(super) fn program_runs(&self, name: &str) -> bool {
         let running = self.panes.running.as_ref();
         running.is_some_and(|r| r.spec.name == name && r.program.is_some())
     }
 
     /// Shows a program of the list in the pane, and starts it when it does not run.
-    fn open_program(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_program(
+        &mut self,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.screen = Screen::Workbench;
         self.panes.shown = true;
         self.panes.area.over = true;
@@ -338,14 +353,23 @@ impl Workbench {
 
     /// Starts the program in the pane again, with the command its `pane.toml` has now.
     pub(super) fn pane_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.panes.running.as_ref().map(|r| r.spec.name.clone());
-        match name.filter(|n| self.panes.programs.find(n).is_some()) {
-            Some(name) => {
-                self.panes.programs.problem = None;
-                self.read_and_start(name, true, window, cx);
+        let read = self.panes.programs.read(&self.db);
+        let (Some(shown), Some(r)) = (self.shown_program(), &self.panes.running) else {
+            return;
+        };
+        let (name, title) = (r.spec.name.clone(), r.spec.title.clone());
+        self.panes.programs.problem = read.err();
+        if self.panes.programs.problem.is_none() {
+            match shown.again() {
+                Again::FromList => self.read_and_start(name, true, window, cx),
+                Again::AsItWas => self.restart_pane(window, cx),
+                Again::No => {
+                    self.panes.programs.problem = Some(changed_elsewhere(&title));
+                    self.clear_ended_pane();
+                }
             }
-            None => self.restart_pane(window, cx),
         }
+        cx.notify();
     }
 
     /// Starts a program if the user agreed to the command it has now, and asks otherwise.
@@ -356,31 +380,50 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(program) = self.panes.programs.find(&name).cloned() else {
+        if self.refuse_remote() {
             return;
+        }
+        let read = self.panes.programs.read(&self.db);
+        let program = match (read, self.panes.programs.find(&name)) {
+            (Ok(()), Some(program)) => program.clone(),
+            (Err(e), _) => {
+                self.panes.programs.problem = Some(e);
+                return;
+            }
+            (_, None) => {
+                self.panes.programs.problem = Some(changed_elsewhere(&name));
+                return;
+            }
         };
+        let project = self.project();
         self.panes.programs.reading = Some(cx.spawn_in(window, async move |this, cx| {
             let source = program.source.clone();
             let command = cx
                 .background_spawn(async move { command_now(&source) })
                 .await;
             this.update_in(cx, |this, window, cx| {
-                match command {
-                    // It may have been changed or removed since.
-                    _ if this.panes.programs.find(&name) != Some(&program) => {}
-                    Err(e) => {
-                        this.panes.programs.problem =
-                            Some(format!("“{}” was not started. {e}", program.title))
+                if this.project() != project {
+                    return;
+                }
+                let read = this.panes.programs.read(&this.db);
+                // The approval that counts is the one stored now.
+                let now = this.panes.programs.find(&name).cloned();
+                let now = now.filter(|now| read.is_ok() && now.source == program.source);
+                let programs = &mut this.panes.programs;
+                match (command, now) {
+                    (_, None) => programs.problem = Some(changed_elsewhere(&program.title)),
+                    (Err(e), _) => {
+                        programs.problem = Some(format!("“{}” was not started. {e}", program.title))
                     }
-                    Ok(command) if program.is_approved(&command) => {
-                        this.start_program(&program, command, window, cx);
+                    (Ok(command), Some(now)) if now.is_approved(&command) => {
+                        this.start_program(&now, command, window, cx);
                         this.panes.area.over = over;
                     }
-                    Ok(command) => {
-                        this.panes.programs.ask = Some(Ask {
-                            program,
+                    (Ok(command), Some(now)) => {
+                        programs.ask = Some(Ask {
+                            program: now.clone(),
                             command,
-                            known: true,
+                            was: Some(now),
                             start: true,
                         })
                     }
@@ -416,7 +459,7 @@ impl Workbench {
         };
         let mut program = ask.program;
         program.approved = Some(ask.command.clone());
-        match self.keep_program(program.clone(), ask.known) {
+        match self.keep_program(program.clone(), ask.was.as_ref()) {
             Ok(()) if start => self.start_program(&program, ask.command, window, cx),
             Ok(()) => {
                 self.panes.programs.form = None;
@@ -433,39 +476,66 @@ impl Workbench {
         cx.notify();
     }
 
-    /// Saves a program. With another command it is another program to Claude: nothing is allowed for
-    /// good any more, and runs that began before cannot reach it.
-    fn keep_program(&mut self, program: Saved, known: bool) -> Result<(), String> {
+    /// Saves a program that is new or was `was`. With another command it is another program to
+    /// Claude: nothing is allowed for good any more, and runs that began before cannot reach it.
+    fn keep_program(&mut self, program: Saved, was: Option<&Saved>) -> Result<(), String> {
         let name = program.name.clone();
-        let programs = &mut self.panes.programs;
-        let before = programs.list.clone();
-        if put(&mut programs.list, program, known)? {
+        // A question in the pane was about what it was before.
+        self.panes.programs.ask.take_if(|a| a.program.name == name);
+        let another = self.change_programs(|list| match was {
+            Some(was) => saved::change(list, was, program),
+            // Something of an earlier program with this name may be left.
+            None => saved::add(list, program)
+                .map(|()| true)
+                .map_err(|e| e.to_string()),
+        })?;
+        if another {
             self.panes.access.remove(&name);
             self.forget_pane_permission(&name);
         }
-        // A question in the pane was about what it was before.
-        self.panes.programs.ask.take_if(|a| a.program.name == name);
-        self.save_programs()
-            .inspect_err(|_| self.panes.programs.list = before)
+        Ok(())
     }
 
-    fn remove_program(&mut self, name: &str, cx: &mut Context<Self>) {
-        if self.program_runs(name) {
-            self.stop_pane(cx);
-        }
-        self.panes.next.take_if(|s| s.name == name);
-        self.panes.access.remove(name);
-        let programs = &mut self.panes.programs;
-        programs.list.retain(|s| s.name != name);
-        programs.ask.take_if(|a| a.program.name == name);
-        let editing = |f: &mut Form| f.editing.as_deref() == Some(name);
-        programs.form.take_if(editing);
+    pub(super) fn start_with_project(&mut self, name: &str, on: bool) {
+        let done = self.change_programs(|list| {
+            if let Some(s) = list.iter_mut().find(|s| s.name == name) {
+                s.on = on;
+            }
+            Ok(())
+        });
+        self.panes.programs.notice = done.err().unwrap_or_default();
+    }
+
+    pub(super) fn remove_program(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.panes.programs.notice = self
+            .change_programs(|list| {
+                list.retain(|s| s.name != name);
+                Ok(())
+            })
+            .err()
+            .unwrap_or_default();
         self.forget_pane_permission(name);
-        self.panes.programs.notice = self.save_programs().err().unwrap_or_default();
+        self.panes.access.remove(name);
+        self.panes.next.take_if(|s| s.name == name);
+        let programs = &mut self.panes.programs;
+        programs.reading = None;
+        programs.ask.take_if(|a| a.program.name == name);
+        programs
+            .form
+            .take_if(|f| f.editing.as_ref().is_some_and(|s| s.name == name));
+        if self
+            .panes
+            .running
+            .as_ref()
+            .is_some_and(|r| r.spec.name == name)
+        {
+            self.end_pane("The program was removed.".into());
+            self.clear_ended_pane();
+        }
         cx.notify();
     }
 
-    fn pick_program_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn pick_program_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -492,7 +562,7 @@ impl Workbench {
                         on: false,
                         approved: None,
                     };
-                    (program, command, false)
+                    (program, command, None)
                 }));
                 cx.notify();
             })
@@ -502,23 +572,24 @@ impl Workbench {
     }
 
     /// Asks in the settings whether to save a program with this command.
-    fn offer_program(&mut self, new: Result<(Saved, Vec<String>, bool), String>) {
+    fn offer_program(&mut self, new: Result<(Saved, Vec<String>, Option<Saved>), String>) {
         let programs = &mut self.panes.programs;
-        let new = new.and_then(|(program, command, known)| {
-            if !known {
+        let new = programs.read(&self.db).and(new);
+        let new = new.and_then(|(program, command, was)| {
+            if was.is_none() {
                 // Before the user reads a command that cannot be saved anyway.
                 saved::add(&mut programs.list.clone(), program.clone())
                     .map_err(|e| e.to_string())?;
             }
-            Ok((program, command, known))
+            Ok((program, command, was))
         });
         match new {
-            Ok((program, command, known)) => {
+            Ok((program, command, was)) => {
                 programs.notice.clear();
                 programs.ask = Some(Ask {
                     program,
                     command,
-                    known,
+                    was,
                     start: false,
                 });
             }
@@ -526,8 +597,25 @@ impl Workbench {
         }
     }
 
-    fn open_form(&mut self, editing: Option<&Saved>, window: &mut Window, cx: &mut Context<Self>) {
-        let (title, command) = editing.map_or_else(Default::default, |s| {
+    pub(super) fn edit_program(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let read = self.panes.programs.read(&self.db);
+        match self.panes.programs.find(name).cloned() {
+            Some(program) => self.open_form(Some(program), window, cx),
+            None => self.panes.programs.notice = "The program is no longer in the list.".into(),
+        }
+        if let Err(e) = read {
+            self.panes.programs.notice = e;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn open_form(
+        &mut self,
+        editing: Option<Saved>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (title, command) = editing.as_ref().map_or_else(Default::default, |s| {
             let command = match &s.source {
                 Source::Command(command) => join_command(command),
                 Source::Folder(_) => String::new(),
@@ -545,84 +633,81 @@ impl Workbench {
         programs.form = Some(Form {
             title: input("Title, e.g. Backtest", title),
             command: input("Command, e.g. python and the full path of a file", command),
-            editing: editing.map(|s| s.name.clone()),
+            editing,
         });
         programs.ask.take_if(|a| !a.start);
         programs.notice.clear();
         cx.notify();
     }
 
-    fn submit_form(&mut self, cx: &mut Context<Self>) {
-        let programs = &self.panes.programs;
-        let Some(form) = &programs.form else {
+    pub(super) fn submit_form(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = &self.panes.programs.form else {
             return;
         };
-        let title = form.title.read(cx).value().to_string();
-        let old = form
-            .editing
-            .as_ref()
-            .and_then(|n| programs.find(n))
-            .cloned();
-        let line = match &old {
+        let title = check_title(&form.title.read(cx).value());
+        let line = form.command.read(cx).value().to_string();
+        let old = form.editing.clone();
+        let new = title.and_then(|title| match old {
             // Its command is in the `pane.toml`; only the title can be changed here.
-            Some(Saved {
-                source: Source::Folder(_),
-                approved,
-                ..
-            }) => join_command(approved.as_deref().unwrap_or_default()),
-            _ => form.command.read(cx).value().to_string(),
-        };
-        let from_folder = matches!(&old, Some(s) if matches!(s.source, Source::Folder(_)));
-        let new = typed(&title, &line).map(|(title, command)| match old {
+            Some(old) if matches!(old.source, Source::Folder(_)) => {
+                self.save_title(title, old)?;
+                Ok(None)
+            }
             Some(old) => {
-                let source = if from_folder {
-                    old.source.clone()
-                } else {
-                    Source::Command(command.clone())
+                let command = typed_command(&line)?;
+                if old.is_approved(&command) {
+                    self.save_title(title, old)?;
+                    return Ok(None);
+                }
+                let program = Saved {
+                    title,
+                    source: Source::Command(command.clone()),
+                    ..old.clone()
                 };
-                (
-                    Saved {
-                        title,
-                        source,
-                        ..old
-                    },
-                    command,
-                    true,
-                )
+                Ok(Some((program, command, Some(old))))
             }
             None => {
+                let command = typed_command(&line)?;
+                self.panes.programs.read(&self.db)?;
                 let program = Saved {
-                    name: name_for(&title, &programs.list),
+                    name: name_for(&title, &self.panes.programs.list),
                     title,
                     source: Source::Command(command.clone()),
                     on: false,
                     approved: None,
                 };
-                (program, command, false)
+                Ok(Some((program, command, None)))
             }
         });
-        match new {
-            // The command is the one the user agreed to before.
-            Ok((program, command, true)) if program.is_approved(&command) => {
-                self.panes.programs.notice = match self.keep_program(program, true) {
-                    Ok(()) => {
-                        self.panes.programs.form = None;
-                        "Saved.".into()
-                    }
-                    Err(e) => e,
-                };
-            }
-            new => self.offer_program(new),
+        if let Some(new) = new.transpose() {
+            self.offer_program(new);
         }
         cx.notify();
     }
 
+    /// Without a question: the command stays the one the user agreed to.
+    fn save_title(&mut self, title: String, old: Saved) -> Result<(), String> {
+        let new = Saved {
+            title,
+            ..old.clone()
+        };
+        self.keep_program(new, Some(&old))?;
+        self.panes.programs.form = None;
+        self.panes.programs.notice = "Saved.".into();
+        Ok(())
+    }
+
     /// The question with the full command, for the settings or the pane.
-    fn view_ask(&self, start: bool, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn view_ask(
+        &self,
+        start: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let programs = &self.panes.programs;
         let ask = programs.ask.as_ref().filter(|a| a.start == start)?;
         let title = &ask.program.title;
-        let before = ask.program.approved.as_ref().filter(|_| ask.known);
+        let before = ask.was.as_ref().and_then(|w| w.approved.as_ref());
         let heading = match (before.is_some(), start) {
             (true, _) => format!("The command of “{title}” changed"),
             (false, true) => format!("Start “{title}”?"),
@@ -647,7 +732,7 @@ impl Workbench {
                 .text_color(theme.muted_foreground)
                 .child(text)
         };
-        let yes = match (start, ask.known) {
+        let yes = match (start, ask.was.is_some()) {
             (true, _) => "Allow and start",
             (false, true) => "Allow and save",
             (false, false) => "Add",
@@ -678,6 +763,7 @@ impl Workbench {
                      delete your files and use the internet. Go on only if you trust it.",
                     theme.warning,
                 ))
+                .children(from_project(&ask.command).map(|t| banner(t, theme.warning)))
                 .child(small(
                     "It works in the folder of the open project. If this command changes, you are \
                      asked again. Changes inside the program's own files are not noticed."
@@ -707,239 +793,6 @@ impl Workbench {
                         ),
                 ),
         )
-    }
-
-    fn program_row(&self, i: usize, s: &Saved, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let act = |f: fn(&mut Self, String, &mut Window, &mut Context<Self>)| {
-            let name = s.name.clone();
-            cx.listener(move |this, _: &ClickEvent, window, cx| f(this, name.clone(), window, cx))
-        };
-        let from = match &s.source {
-            Source::Folder(folder) => format!("From {}", folder.display()),
-            Source::Command(_) => "Added by hand".into(),
-        };
-        let line = |text: String| {
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .truncate()
-                .child(text)
-        };
-        let name = s.name.clone();
-        div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .p_2()
-            .corners_md()
-            .border_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .truncate()
-                            .child(s.title.clone()),
-                    )
-                    .child(line(shown_command(
-                        s.approved.as_deref().unwrap_or_default(),
-                    )))
-                    .child(line(from)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_1p5()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("Start with project")
-                    .child(
-                        Switch::new(("pane-on", i))
-                            .checked(s.on)
-                            .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                                let programs = &mut this.panes.programs;
-                                if let Some(s) = programs.list.iter_mut().find(|s| s.name == name) {
-                                    s.on = *on;
-                                }
-                                let failed = this.save_programs().err();
-                                this.panes.programs.notice = failed.unwrap_or_default();
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(
-                Button::new(("pane-start", i))
-                    .small()
-                    .label(if self.program_runs(&s.name) {
-                        "Show"
-                    } else {
-                        "Start"
-                    })
-                    .on_click(act(Self::open_program)),
-            )
-            .child(
-                icon_button(("pane-edit", i), IconName::Pencil, "Edit").on_click(act(
-                    |this, name, window, cx| {
-                        let program = this.panes.programs.find(&name).cloned();
-                        this.open_form(program.as_ref(), window, cx)
-                    },
-                )),
-            )
-            .child(
-                icon_button(("pane-rm", i), IconName::Trash, "Remove")
-                    .on_click(act(|this, name, _, cx| this.remove_program(&name, cx))),
-            )
-    }
-
-    fn view_form(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
-        let programs = &self.panes.programs;
-        let form = programs.form.as_ref()?;
-        let old = form.editing.as_ref().and_then(|n| programs.find(n));
-        let from_folder = old.is_some_and(|s| matches!(s.source, Source::Folder(_)));
-        let heading = if old.is_some() {
-            "Edit program"
-        } else {
-            "Add by hand"
-        };
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(section_label(heading, theme))
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(
-                            div()
-                                .when_else(from_folder, |d| d.flex_1(), |d| d.w(px(200.)))
-                                .child(Input::new(&form.title)),
-                        )
-                        .when(!from_folder, |d| {
-                            d.child(div().flex_1().child(Input::new(&form.command)))
-                        }),
-                )
-                .when(from_folder, |d| {
-                    d.child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child("The command is in the pane.toml of its folder."),
-                    )
-                })
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(
-                            Button::new("pane-form-ok")
-                                .small()
-                                .primary()
-                                .label(if old.is_some() { "Save" } else { "Continue" })
-                                .on_click(cx.listener(|this, _, _, cx| this.submit_form(cx))),
-                        )
-                        .child(
-                            Button::new("pane-form-no")
-                                .small()
-                                .label("Cancel")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.panes.programs.form = None;
-                                    this.panes.programs.notice.clear();
-                                    cx.notify();
-                                })),
-                        ),
-                ),
-        )
-    }
-
-    /// The card in Settings > Panes.
-    pub(crate) fn panes_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let programs = &self.panes.programs;
-        let small = |text: String| {
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(text)
-        };
-        let page = card(&theme)
-            .gap_3()
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child("Programs for the pane"),
-            )
-            .child(small(
-                "Your own programs can show their content in a pane beside the editor or the chat. \
-                 They run with all your rights, outside the sandbox. A project never adds or starts \
-                 one by itself. Start with project opens a program again in the projects where you \
-                 used it last."
-                    .into(),
-            ));
-        if unavailable() {
-            return page
-                .child(small("Not available in the Flatpak version.".into()))
-                .into_any_element();
-        }
-        let rows: Vec<_> = programs
-            .list
-            .iter()
-            .enumerate()
-            .map(|(i, s)| self.program_row(i, s, &theme, cx))
-            .collect();
-        let lost = programs.unread.len();
-        let notice = programs.notice.clone();
-        // One thing at a time: the question takes the place of the boxes and buttons.
-        let below = self
-            .view_ask(false, &theme, cx)
-            .or_else(|| self.view_form(&theme, cx))
-            .unwrap_or_else(|| {
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        Button::new("pane-add-folder")
-                            .small()
-                            .icon(Icon::new(IconName::FolderOpen))
-                            .label("Add from folder")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.pick_program_folder(window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("pane-add-hand")
-                            .small()
-                            .icon(Icon::new(IconName::Plus))
-                            .label("Add by hand")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_form(None, window, cx)),
-                            ),
-                    )
-            });
-        page.when(rows.is_empty(), |d| {
-            d.child(small(
-                "No programs yet. A folder with a pane.toml says by itself how to start.".into(),
-            ))
-        })
-        .children(rows)
-        .when(lost > 0, |d| {
-            d.child(small(format!(
-                "{lost} saved program(s) could not be read and are left out."
-            )))
-        })
-        .child(below)
-        .when(!notice.is_empty(), |d| d.child(small(notice)))
-        .into_any_element()
     }
 
     /// The title in the header: a menu to change the program and to see the log.
@@ -1015,14 +868,11 @@ impl Workbench {
     }
 
     fn show_pane_settings(&mut self, cx: &mut Context<Self>) {
+        if let Err(e) = self.panes.programs.read(&self.db) {
+            self.panes.programs.notice = e;
+        }
         self.settings_tab = PANES_TAB;
         self.screen = Screen::Settings;
-        cx.notify();
-    }
-
-    fn show_pane_log(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.panes.programs.log = on;
-        self.panes.programs.log_scroll.scroll_to_bottom();
         cx.notify();
     }
 
@@ -1055,74 +905,7 @@ impl Workbench {
                 .child(ask);
             return Some(ask.into_any_element());
         }
-        let programs = &self.panes.programs;
-        let running = self.panes.running.as_ref().filter(|_| programs.log)?;
-        let scroll = &programs.log_scroll;
-        // New lines stay in view, unless the user scrolled up.
-        if scroll.max_offset().y + scroll.offset().y < px(8.) {
-            scroll.scroll_to_bottom();
-        }
-        let text = running
-            .log
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join("\n");
-        let bar = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .child(div().flex_1().text_sm().child("Log"))
-            .child(
-                Button::new("pane-log-copy")
-                    .small()
-                    .icon(Icon::new(IconName::Copy))
-                    .label("Copy")
-                    .disabled(text.is_empty())
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
-                    }),
-            )
-            .child(
-                Button::new("pane-log-close")
-                    .small()
-                    .label("Close")
-                    .on_click(cx.listener(|this, _, _, cx| this.show_pane_log(false, cx))),
-            );
-        let lines = running
-            .log
-            .iter()
-            .map(|l| div().min_w_0().child(l.clone()))
-            .collect::<Vec<_>>();
-        let quiet = lines.is_empty();
-        Some(
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(bar)
-                .child(
-                    div()
-                        .id("pane-log")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(scroll)
-                        .px_3()
-                        .pb_3()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_xs()
-                        .when(quiet, |d| {
-                            d.text_color(theme.muted_foreground)
-                                .child("The program has not logged anything.")
-                        })
-                        .children(lines),
-                )
-                .into_any_element(),
-        )
+        self.view_pane_log(theme, cx)
     }
 
     /// The pane without a program: what the user can open.
@@ -1199,115 +982,148 @@ impl Workbench {
 mod tests {
     use super::*;
 
-    fn words(line: &str) -> Vec<String> {
-        line.split(' ').map(String::from).collect()
-    }
-
     fn by_hand(name: &str, command: &str) -> Saved {
+        let command: Vec<String> = command.split(' ').map(String::from).collect();
         Saved {
             name: name.into(),
             title: name.to_uppercase(),
-            source: Source::Command(words(command)),
+            source: Source::Command(command.clone()),
             on: false,
-            approved: Some(words(command)),
+            approved: Some(command),
         }
     }
 
     #[core::prelude::v1::test]
-    fn the_saved_form_reads_back() {
-        let mut tutor = by_hand("tutor", "python tutor.py");
-        tutor.source = Source::Folder("panes/tutor".into());
-        tutor.on = true;
-        let list = vec![tutor, by_hand("map", "map")];
-        let text = write_list(&list, &[]).unwrap();
-        assert_eq!(read_list(&text), (list, vec![]));
-        assert_eq!(read_list(""), (vec![], vec![]));
-    }
-
-    #[core::prelude::v1::test]
-    fn a_broken_entry_does_not_lose_the_rest() {
-        let list = vec![by_hand("a", "a"), by_hand("b", "b")];
-        let mut entries: Vec<Value> =
-            serde_json::from_str(&write_list(&list, &[]).unwrap()).unwrap();
-        let broken = serde_json::json!({"name": "new", "source": {"web": "x"}});
-        entries.insert(1, broken.clone());
-        // The same name twice would give one program the approval of another.
-        entries.push(entries[0].clone());
-        let (read, unread) = read_list(&Value::Array(entries).to_string());
-        assert_eq!(read, list);
-        assert_eq!(unread.len(), 2);
-        // What could not be read is still there after the next change.
-        let again = read_list(&write_list(&read[..1], &unread[..1]).unwrap());
-        assert_eq!(again, (list[..1].to_vec(), vec![broken]));
-
-        let (read, unread) = read_list("[{");
-        assert!(read.is_empty());
-        assert!(write_list(&read, &unread).unwrap().contains("[{"));
-    }
-
-    #[core::prelude::v1::test]
-    fn a_changed_command_asks_again() {
-        let folder = std::env::temp_dir().join(format!("sennit-test-card-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let write = |args: &str| {
-            let command = format!("['python', '-u'{args}]");
-            let text = format!(
-                "name = 'tutor'\n[command]\nwindows = {command}\nlinux = {command}\nmacos = {command}"
-            );
-            std::fs::write(folder.join(manifest::FILE), text).unwrap();
+    fn what_happens_to_the_program_in_the_pane() {
+        let runs = Shown {
+            listed: true,
+            dev: false,
+            same_project: true,
+            ended: false,
+            stopping: false,
+            visible: true,
         };
-        write("");
-        let (manifest, command) = read_manifest(&folder).unwrap();
-        assert_eq!((manifest.name.as_str(), command.len()), ("tutor", 2));
-        let mut program = by_hand("tutor", "x");
-        program.source = Source::Folder(folder.clone());
-        program.approved = None;
-        assert!(!program.is_approved(&command));
-        program.approved = Some(command);
-        assert!(program.is_approved(&command_now(&program.source).unwrap()));
-        write(", '--all'");
-        assert!(!program.is_approved(&command_now(&program.source).unwrap()));
-        std::fs::remove_dir_all(&folder).unwrap();
-        assert!(command_now(&program.source).is_err());
-    }
-
-    #[core::prelude::v1::test]
-    fn a_command_survives_being_shown_and_typed() {
-        for command in [
-            vec!["python", "C:\\my panes\\a.py", "--name=it's"],
-            vec!["a", "", "b\"c", "'"],
-            vec!["C:\\x\\y.exe", "\\"],
-        ] {
-            let command: Vec<String> = command.into_iter().map(String::from).collect();
-            assert_eq!(split_command(&join_command(&command)).unwrap(), command);
+        let removed = Shown {
+            listed: false,
+            ..runs
+        };
+        let dev = Shown {
+            dev: true,
+            ..removed
+        };
+        let away = |s: Shown| Shown {
+            same_project: false,
+            ..s
+        };
+        let ended = |s: Shown| Shown { ended: true, ..s };
+        let stopping = |s: Shown| Shown {
+            stopping: true,
+            ..s
+        };
+        let unseen = |s: Shown| Shown {
+            visible: false,
+            ..s
+        };
+        use {AfterSwitch::*, Again::*};
+        // What it is, after a project was opened, on Restart, and whether it stays.
+        #[rustfmt::skip]
+        let table = [
+            ("it runs", runs, Keep, FromList, true),
+            ("it ended", ended(runs), Keep, FromList, true),
+            ("another project", away(runs), End, FromList, true),
+            ("ended, another project", ended(away(runs)), Clear, FromList, false),
+            ("removed, not gone yet", stopping(removed), Keep, No, true),
+            ("removed", ended(removed), Keep, No, false),
+            ("removed, another project", away(removed), End, No, true),
+            ("removed and ended, another project", ended(away(removed)), Clear, No, false),
+            ("SENNIT_PANE", dev, Keep, AsItWas, true),
+            ("SENNIT_PANE ended", ended(dev), Keep, AsItWas, true),
+            ("SENNIT_PANE, another project", away(dev), Follow, AsItWas, true),
+            ("SENNIT_PANE unseen", unseen(away(dev)), End, AsItWas, true),
+            ("SENNIT_PANE stopped", stopping(away(dev)), End, AsItWas, true),
+        ];
+        for (what, shown, after, again, stays) in table {
+            assert_eq!(shown.after_switch(), after, "{what}");
+            assert_eq!(shown.again(), again, "{what}");
+            assert_eq!(shown.stays(), stays, "{what}");
         }
-        assert!(split_command("python 'a").is_err());
-        if cfg!(windows) {
-            assert_eq!(
-                split_command(r#"python "C:\a b\c.py"  D:\x.py"#).unwrap(),
-                ["python", r"C:\a b\c.py", r"D:\x.py"]
-            );
-        }
     }
 
     #[core::prelude::v1::test]
-    fn nothing_in_a_shown_command_is_invisible() {
-        let shown = |w: &str| shown_command(&[w.to_string()]);
-        assert_eq!(shown("größe{1}\\x").replace('\'', ""), "größe{1}\\x");
-        assert_eq!(shown("a\u{202e}b"), "a\\u{202e}b");
-        assert_eq!(shown("a\u{200b}"), "a\\u{200b}");
-        assert_eq!(shown("a\nb"), "'a\\nb'");
+    fn only_an_agreed_command_starts_and_none_on_a_server() {
+        let tutor = by_hand("tutor", "tutor");
+        let spec = |name: &str, command: &str| Spec {
+            name: name.into(),
+            title: "Tutor".into(),
+            command: vec![command.into()],
+        };
+        let asked = spec("tutor", "tutor");
+        assert_eq!(refusal(false, &asked, Some(&tutor)), None);
+        assert_eq!(refusal(true, &asked, Some(&tutor)).unwrap(), ON_SERVER);
+        assert!(refusal(false, &spec("tutor", "other"), Some(&tutor)).is_some());
+        assert!(refusal(false, &asked, None).is_some());
+        // The one of `SENNIT_PANE`, and no program of the user can have its name.
+        let dev = spec(Spec::DEV, "x");
+        assert_eq!(refusal(false, &dev, None).is_none(), cfg!(debug_assertions));
+        assert!(refusal(true, &dev, None).is_some());
+        let mut list = vec![];
+        assert!(saved::add(&mut list, by_hand(Spec::DEV, "x")).is_err());
+        // The same folder on a server is another project.
+        let key = |host| crate::workbench::project::key(std::path::Path::new("/p"), host);
+        assert_ne!(key(None), key(Some("box")));
     }
 
     #[core::prelude::v1::test]
-    fn typed_programs_are_checked() {
-        assert!(typed("Tutor", "python tutor.py").is_ok());
-        assert!(typed(" ", "python").is_err());
-        assert!(typed("Tutor", "").is_err());
-        assert!(typed("Tutor", "''").is_err());
-        // It would be looked up in whatever project is open.
-        assert!(typed("Tutor", "./tutor").is_err());
-        assert!(typed("Tutor", "bin/tutor").is_err());
+    fn two_windows_do_not_overwrite_each_other() {
+        let d = std::env::temp_dir().join(format!("sennit-test-pane-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (a, b) = (
+            Db::open(&d.join("app.db")).unwrap(),
+            Db::open(&d.join("app.db")).unwrap(),
+        );
+        let (mut in_a, mut in_b) = (Programs::default(), Programs::default());
+        let add =
+            |db: &Db, s: Saved| change_list(db, |l| saved::add(l, s).map_err(|e| e.to_string()));
+        let tutor = by_hand("tutor", "tutor");
+        add(&a, tutor.clone()).unwrap();
+        in_b.read(&b).unwrap();
+        // Both add one, without looking at the other.
+        add(&a, by_hand("map", "map")).unwrap();
+        add(&b, by_hand("chart", "chart")).unwrap();
+        in_a.read(&a).unwrap();
+        let names: Vec<_> = in_a.list.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["tutor", "map", "chart"]);
+
+        // The user agrees to another command in one window. The old one is not approved in the
+        // other any more, and cannot be put back from there.
+        let command = vec!["tutor".to_string(), "--all".into()];
+        let new = Saved {
+            source: Source::Command(command.clone()),
+            approved: Some(command.clone()),
+            ..tutor.clone()
+        };
+        assert_eq!(change_list(&a, |l| saved::change(l, &tutor, new)), Ok(true));
+        in_b.read(&b).unwrap();
+        let now = in_b.find("tutor").unwrap();
+        assert!(now.is_approved(&command) && !now.is_approved(&["tutor".into()]));
+        let old = change_list(&b, |l| saved::change(l, &tutor, tutor.clone()));
+        assert!(old.is_err());
+        in_a.read(&a).unwrap();
+        assert!(in_a.find("tutor").unwrap().is_approved(&command));
+
+        // A removed one does not come back with a change that was begun before.
+        change_list(&a, |l| {
+            l.retain(|s| s.name != "map");
+            Ok(())
+        })
+        .unwrap();
+        let map = by_hand("map", "map");
+        assert!(change_list(&b, |l| saved::change(l, &map, map.clone())).is_err());
+        in_b.read(&b).unwrap();
+        assert!(in_b.find("map").is_none());
+        drop((a, b));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[core::prelude::v1::test]
@@ -1323,33 +1139,6 @@ mod tests {
             saved::add(&mut list, by_hand(&got, "a")).unwrap();
         }
         let long = name_for(&"a".repeat(80), &list);
-        assert!(manifest::check_name(&format!("{long}-10")).is_ok());
-    }
-
-    #[core::prelude::v1::test]
-    fn a_permission_is_for_one_command() {
-        let mut list = vec![];
-        let first = by_hand("tutor", "python tutor.py");
-        assert_eq!(put(&mut list, first.clone(), false), Ok(true));
-        assert!(put(&mut list, first.clone(), false).is_err());
-
-        let mut renamed = first.clone();
-        renamed.title = "Teacher".into();
-        assert_eq!(put(&mut list, renamed, true), Ok(false));
-
-        list[0].on = true;
-        let changed = by_hand("tutor", "python tutor.py --all");
-        assert_eq!(put(&mut list, changed.clone(), true), Ok(true));
-        assert_eq!(
-            list,
-            [Saved {
-                on: true,
-                ..changed
-            }]
-        );
-
-        list.clear();
-        assert!(put(&mut list, first, true).is_err());
-        assert!(list.is_empty());
+        assert!(::panes::manifest::check_name(&format!("{long}-10")).is_ok());
     }
 }
