@@ -1,4 +1,4 @@
-<!-- 0.1.27 -->
+<!-- 0.1.28 -->
 | Your system | Download |
 |---|---|
 | Windows | the `.exe` |
@@ -7,22 +7,35 @@
 
 `SHA256SUMS` and `SHA256SUMS.sig` are for Sennit's own updater, which uses them to check a download. You don't need them.
 
-## On Windows: download this one by hand, once
+## Your own look
 
-Updating from inside Sennit was broken on Windows: it deleted the installer right before "Run installer" could start it ("The system cannot find the file specified"). That is fixed here, but the version you have now still has the problem. Download the `.exe` below and run it; your accounts, chats and settings stay. After that, updates from Settings > About should work.
+All in Settings > Appearance:
 
-## New
+- **Save looks**: theme, colors, fonts, shapes and background picture under one name. Export a look to a file, picture included, and import it on another computer. "Back to how it was" undoes the last switch.
+- **Follow the system's light and dark mode**, with a theme of your choice for each.
+- **Accent colors that go with your background picture**, one click away.
+- **A theme or accent for one project**, to tell its window from the others.
+- Round, slightly round or square corners, compact or roomy lists, and colored file icons.
+- Line spacing and ligatures for code are in Settings > Editor, line spacing for the terminal in Settings > Terminal.
 
-- **Ten themes**, dark and light, in Settings > Appearance. Colors you chose yourself stay on top of the theme.
-- **Code colors apart from the theme**: eight sets of colors for code only, which go with any theme.
+## Your own layout
+
+- **Zen mode** (F11): only the code, or only the chat in the Agent view, on the whole screen.
+- **Left bar and status bar**: right-click to hide what you don't use. Settings > General also changes the order of the left bar.
+
+## Your own chat
+
+- **A color per account**: click its circle on the Accounts page. It shows on replies, chat tabs and the account picker.
+- **Bubbles or flat messages**, and how wide the conversation gets in the Agent view: Settings > Chat and agent.
 
 ## Fixed
 
-- Updating from inside Sennit on Windows, see above.
-- A long error under "Check for updates" no longer runs off the screen.
+- **Windows: adding an account** could fail with "The request is not supported (os error 50)".
+- What a shell prints first, such as fastfetch, uses the full width of the terminal.
+- A picture in a wide tab is no longer drawn behind the terminal.
 
 ## Good to know
 
-- Versions up to 0.1.12 can't update to this one by themselves on any system: download it here once.
-- The Windows fix is covered by automatic tests, but has not been tried on a real Windows computer yet. Please report it if updating to a later version still fails.
+- On Windows with 0.1.25 or 0.1.26, updating from inside Sennit does not work: download the `.exe` here once. Your accounts, chats and settings stay. Versions up to 0.1.12 need this on every system.
+- The new things were tried by hand on Linux only. The Windows sign-in fix has not been tried on a real Windows computer yet, so please report it if adding an account still fails.
 - macOS asks you to allow the app once: System Settings > Privacy & Security > Open Anyway.

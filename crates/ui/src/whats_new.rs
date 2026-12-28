@@ -14,6 +14,37 @@ pub struct Notes {
 /// Newest first. Every release has an entry (a test compares the first one with `Cargo.toml`).
 pub const RELEASES: &[Notes] = &[
 Notes {
+    version: "0.1.28",
+    items: &[
+        (
+            "Save and share your look",
+            "Settings > Appearance keeps your theme, colors, fonts and background under a name, \
+             and can export them to a file for another computer. It can also follow your \
+             system's light and dark mode.",
+        ),
+        (
+            "Zen mode",
+            "F11 leaves only the code, or only the chat in the Agent view, on the whole screen. \
+             Press it again to bring everything back.",
+        ),
+        (
+            "Tell projects and accounts apart",
+            "Give a project its own theme or accent color in Settings > Appearance. Click an \
+             account's circle on the Accounts page to give it a color.",
+        ),
+        (
+            "Arrange it your way",
+            "Right-click the left bar or the status bar to hide what you do not use. Corners, \
+             list spacing, line spacing and the style of the chat are in Settings.",
+        ),
+        (
+            "Adding an account on Windows",
+            "Signing in could fail with “The request is not supported”. That should be fixed \
+             now.",
+        ),
+    ],
+},
+Notes {
     version: "0.1.27",
     items: &[
         (
