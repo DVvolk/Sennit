@@ -124,6 +124,7 @@ pub const CATEGORIES: &[&str] = &[
     "Terminal",
     "Chat and agent",
     "Remote",
+    "Panes",
 ];
 
 /// Every setting. The key is also the database key (the first few predate this registry).

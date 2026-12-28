@@ -104,7 +104,6 @@ impl Running {
 
 impl Workbench {
     /// Shows a program in the pane. The one that is there is ended first.
-    #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub(crate) fn start_pane(&mut self, spec: Spec, window: &mut Window, cx: &mut Context<Self>) {
         self.panes.shown = true;
         self.panes.area.over = true;
@@ -130,7 +129,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn end_pane(&mut self, why: String) {
+    pub(super) fn end_pane(&mut self, why: String) {
         if let Some(r) = &mut self.panes.running {
             if let Some(program) = r.program.take() {
                 program.stop();
@@ -303,7 +302,9 @@ impl Workbench {
                 }
                 FromProgram::Log { text } => {
                     r.log(&text);
-                    return;
+                    if !self.panes.programs.log {
+                        return;
+                    }
                 }
                 // Not shown yet, but always answered.
                 FromProgram::Frame { seq, .. } => {
@@ -323,7 +324,9 @@ impl Workbench {
             Event::Stuck(stuck) => r.stuck = stuck,
             Event::Log(line) => {
                 r.log(&line);
-                return;
+                if !self.panes.programs.log {
+                    return;
+                }
             }
             Event::Exited(why) => {
                 r.program = None;
@@ -333,6 +336,8 @@ impl Workbench {
                 }
                 if let Some(next) = self.panes.next.take() {
                     self.start_pane_now(next, window, cx);
+                } else if r.folder != self.workspace {
+                    self.panes.running = None;
                 }
             }
         }
@@ -366,17 +371,11 @@ impl Workbench {
         .detach();
     }
 
-    /// Called on every render: a program works for one project, and may draw in the app's colors.
+    /// Called on every render: a program may draw in the app's colors.
     pub(super) fn follow_app(&mut self, cx: &mut Context<Self>) {
         let Some(r) = &mut self.panes.running else {
             return;
         };
-        if r.folder != self.workspace && !r.ended() && r.program.is_some() {
-            let spec = r.visible.then(|| r.spec.clone());
-            self.end_pane("Another project was opened.".into());
-            self.panes.next = spec;
-            return;
-        }
         let look = Look::now(cx.theme());
         if r.look.replace(look) != Some(look) {
             let theme = pane_theme(cx.theme());
