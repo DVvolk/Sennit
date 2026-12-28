@@ -1,23 +1,55 @@
-//! A running pane program: its process and the messages from and to it.
-use crate::io::{line, read};
+//! A running pane program: its processes and the messages from and to it.
+//!
+//! The app starts the guard ([`crate::guard`]), and that starts the program, which has the
+//! guard's stdin, stdout and stderr. One task per program (`watch`) decides when it is over.
+mod queue;
+
+use crate::guard::{GUARD_ARG, REPORT};
+use crate::io::{read, ReadError};
 use crate::messages::{FromProgram, ToProgram};
-use std::path::PathBuf;
+use queue::Queue;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
-use tokio::sync::mpsc;
+use std::sync::{Arc, Condvar, LazyLock, Mutex, PoisonError};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::process::{Child, ChildStderr, ChildStdout, Command};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
+use tokio::time::{sleep_until, Instant};
+
+/// How long a program may take to finish after `bye`.
+const FINISH: Duration = Duration::from_secs(2);
+/// The same when the app quits, and how long quitting may take for all programs together.
+const FINISH_QUIT: Duration = Duration::from_millis(90);
+const QUIT: Duration = Duration::from_millis(150);
+/// How long to wait for the last output of a program that ended.
+const LAST_OUTPUT: Duration = Duration::from_secs(2);
+/// A longer line on stderr is cut into several.
+const MAX_LOG_LINE: u64 = 8 * 1024;
+/// What `agents` keeps from Claude: a program that runs it would bill or use another login.
+const LOGIN_VARS: [&str; 3] = [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("the program has no command")]
     NoCommand,
+    /// It would be looked up in the open project, which must not start programs.
+    #[error("{0} has to be a full path, or a name without a folder")]
+    RelativePath(String),
+    #[error("the folder {0} does not exist")]
+    NoFolder(PathBuf),
     #[error("could not start {0}: {1}")]
     Start(String, std::io::Error),
 }
 
 /// What to start.
 pub struct Start {
-    /// The program and its arguments.
+    /// The program and its arguments. The program is a full path or a name to look up in `PATH`.
     pub command: Vec<String>,
     /// The folder it works in.
     pub folder: PathBuf,
@@ -31,86 +63,305 @@ pub enum Event {
     Message(FromProgram, Vec<u8>),
     /// A line it wrote to stderr.
     Log(String),
-    /// It ended, or was stopped for the reason given.
+    /// `true`: it has read nothing for 60 s although messages wait. `false`: it reads again.
+    Stuck(bool),
+    /// It could not be started, ended, or was stopped, for the reason given. The last event.
     Exited(String),
 }
 
-/// A started program. Dropping it ends the program.
+/// A started program. Dropping it ends the program at once.
 pub struct Program {
-    out: mpsc::Sender<Vec<u8>>,
-    _stop: tokio::sync::oneshot::Sender<()>,
+    shared: Arc<Shared>,
+    /// A message asks to wait for the program to finish; without one it is ended.
+    stop: oneshot::Sender<()>,
+}
+
+struct Shared {
+    queue: Queue,
+    /// `bye` was sent: events that nobody takes are dropped, so the program can read it.
+    stopping: watch::Sender<bool>,
+}
+
+impl Shared {
+    fn bye(&self) {
+        self.queue.bye();
+        self.stopping.send_replace(true);
+    }
 }
 
 impl Program {
-    /// Whether there was room for the message.
+    /// Whether the message was taken: not after the program ended, or when far too many wait.
     pub fn send(&self, message: &ToProgram) -> bool {
-        self.out.try_send(line(message)).is_ok()
+        self.shared.queue.push(message)
+    }
+
+    /// Says `bye`, and ends the program if it is still there after 2 s. Returns at once;
+    /// `Event::Exited` tells when it is over.
+    pub fn stop(self) {
+        self.shared.bye();
+        let _ = self.stop.send(());
     }
 }
 
 /// Starts a program. Must be called inside a tokio runtime. When the receiver is not read, the
-/// program has to wait.
+/// program has to wait. A program that cannot be started is told with `Event::Exited`.
 pub fn start(start: Start) -> Result<(Program, mpsc::Receiver<Event>), Error> {
+    // Not the AppImage file, which would put another process between the app and the guard.
+    let guard = std::env::current_exe().map_err(|e| Error::Start("the guard".into(), e))?;
+    start_with_guard(start, &guard)
+}
+
+/// `start` with another executable as the guard: one that calls [`crate::guard::run`] when its
+/// first argument is [`GUARD_ARG`].
+pub fn start_with_guard(
+    start: Start,
+    guard: &Path,
+) -> Result<(Program, mpsc::Receiver<Event>), Error> {
     let (name, args) = start.command.split_first().ok_or(Error::NoCommand)?;
-    let mut cmd = Command::new(agents::program(name));
-    cmd.args(args)
+    let path = Path::new(name);
+    if name.is_empty() {
+        return Err(Error::NoCommand);
+    }
+    if !path.is_absolute() && path.components().count() > 1 {
+        return Err(Error::RelativePath(name.clone()));
+    }
+    if !start.folder.is_dir() {
+        return Err(Error::NoFolder(start.folder));
+    }
+    let mut cmd = Command::new(guard);
+    cmd.arg(GUARD_ARG)
+        .arg(std::process::id().to_string())
+        .arg(agents::program(name))
+        .args(args)
         .current_dir(&start.folder)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .stderr(Stdio::piped());
+    for var in LOGIN_VARS {
+        cmd.env_remove(var);
+    }
+    #[cfg(unix)]
+    cmd.process_group(0);
     agents::quiet(&mut cmd);
     let failed = |e| Error::Start(name.clone(), e);
-    let mut child = cmd.spawn().map_err(failed)?;
-    let (Some(mut stdin), Some(stdout), Some(stderr)) =
+    let mut processes = Processes(cmd.spawn().map_err(failed)?);
+    let child = &mut processes.0;
+    let (Some(stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
         return Err(failed(std::io::Error::other("no pipes")));
     };
 
-    let (out, mut out_rx) = mpsc::channel::<Vec<u8>>(256);
+    let shared = Arc::new(Shared {
+        queue: Queue::default(),
+        stopping: watch::Sender::new(false),
+    });
+    shared.queue.push(&start.hello);
     // Small, as each may carry a picture.
     let (events, events_rx) = mpsc::channel(2);
-    let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
-    let _ = out.try_send(line(&start.hello));
-    tokio::spawn(async move {
-        while let Some(line) = out_rx.recv().await {
-            if stdin.write_all(&line).await.is_err() {
-                break;
-            }
-        }
-    });
-    let log = events.clone();
-    tokio::spawn(async move {
-        let mut lines = BufReader::new(stderr).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            if log.send(Event::Log(line)).await.is_err() {
-                break;
-            }
-        }
-    });
-    tokio::spawn(async move {
-        let mut from = BufReader::with_capacity(256 * 1024, stdout);
-        let why = loop {
-            let next = tokio::select! {
-                next = read(&mut from) => next,
-                _ = &mut stopped => return,
-            };
-            match next {
-                Ok(Some((message, bytes))) => {
-                    if events.send(Event::Message(message, bytes)).await.is_err() {
-                        return;
-                    }
-                }
-                Ok(None) => break "The program ended.".to_string(),
-                Err(e) => break format!("The program was stopped: {e}"),
+    let (stop, stopped) = oneshot::channel();
+
+    let (to, tell) = (shared.clone(), events.clone());
+    let writing = tokio::spawn(async move {
+        let stuck = |is| {
+            let tell = tell.clone();
+            async move {
+                let _ = tell.send(Event::Stuck(is)).await;
             }
         };
-        drop(child);
+        to.queue.write(stdin, stuck).await;
+    });
+    let out = Out {
+        events: events.clone(),
+        stopping: shared.stopping.subscribe(),
+    };
+    let reading = tokio::spawn(read_messages(stdout, out.clone()));
+    let logging = tokio::spawn(read_log(stderr, out));
+    let running = Running::new();
+    let watched = shared.clone();
+    tokio::spawn(async move {
+        let why = watch(processes, &watched, stopped, reading, logging).await;
+        writing.abort();
+        // Takes nothing more.
+        watched.bye();
+        drop(running);
         let _ = events.send(Event::Exited(why)).await;
     });
-    Ok((Program { out, _stop: stop }, events_rx))
+    Ok((Program { shared, stop }, events_rx))
 }
 
-/// Ends all programs, for when the app quits.
-pub fn end_all() {}
+/// Waits until the program ended or has to, and ends what is left of it. Returns the reason.
+async fn watch(
+    mut processes: Processes,
+    shared: &Shared,
+    mut stop: oneshot::Receiver<()>,
+    mut reading: JoinHandle<End>,
+    mut logging: JoinHandle<Option<String>>,
+) -> String {
+    let mut quit = QUITTING.subscribe();
+    let (mut read, mut logged, mut stopped, mut quitting) = (false, false, false, false);
+    let mut broken = None;
+    let mut report = None;
+    let mut until: Option<Instant> = None;
+    let within = |until: &mut Option<Instant>, time| {
+        let new = Instant::now() + time;
+        *until = Some(until.map_or(new, |old| old.min(new)));
+    };
+    while !(read && logged) {
+        tokio::select! {
+            end = &mut reading, if !read => {
+                read = true;
+                match end {
+                    Ok(End::Closed) => within(&mut until, LAST_OUTPUT),
+                    Ok(End::Broken(why)) => {
+                        broken = Some(why);
+                        break;
+                    }
+                    Ok(End::Unheard) | Err(_) => break,
+                }
+            }
+            said = &mut logging, if !logged => {
+                logged = true;
+                report = said.ok().flatten();
+                within(&mut until, LAST_OUTPUT);
+            }
+            asked = &mut stop, if !stopped => {
+                stopped = true;
+                if asked.is_err() {
+                    break;
+                }
+                within(&mut until, FINISH);
+            }
+            _ = quit.wait_for(|quit| *quit), if !quitting => {
+                quitting = true;
+                shared.bye();
+                within(&mut until, FINISH_QUIT);
+            }
+            _ = sleep_until(until.unwrap_or_else(Instant::now)), if until.is_some() => break,
+        }
+    }
+    processes.end();
+    let _ = tokio::time::timeout(Duration::from_secs(1), processes.0.wait()).await;
+    reading.abort();
+    logging.abort();
+    match (broken, report) {
+        (Some(why), _) => format!("The program was stopped: {why}"),
+        (_, Some(report)) => report,
+        _ if stopped || quitting => "The program was stopped.".into(),
+        _ => "The program ended unexpectedly.".into(),
+    }
+}
+
+/// The guard, and through it the program and everything it started. Dropping it ends them.
+struct Processes(Child);
+
+impl Processes {
+    fn end(&mut self) {
+        // None: the guard was waited for, and its number may be that of another process by now.
+        if let Some(_guard) = self.0.id() {
+            // First the group: the guard alone would leave the program behind.
+            #[cfg(unix)]
+            crate::guard::end_group(_guard);
+            let _ = self.0.start_kill();
+        }
+    }
+}
+
+impl Drop for Processes {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// How reading the messages came to an end.
+enum End {
+    Closed,
+    /// Nobody takes the events any more.
+    Unheard,
+    Broken(String),
+}
+
+#[derive(Clone)]
+struct Out {
+    events: mpsc::Sender<Event>,
+    stopping: watch::Receiver<bool>,
+}
+
+impl Out {
+    /// Waits until there is room, or drops the event once the program is being stopped. `false`
+    /// when nobody takes events, although the program is not being stopped.
+    async fn send(&mut self, event: Event) -> bool {
+        let stopping = &mut self.stopping;
+        let stop = async { stopping.wait_for(|stop| *stop).await.is_ok() };
+        let sent = tokio::select! {
+            biased;
+            room = self.events.reserve() => room.map(|room| room.send(event)).is_ok(),
+            _ = stop => true,
+        };
+        sent || *self.stopping.borrow()
+    }
+}
+
+async fn read_messages(stdout: ChildStdout, mut out: Out) -> End {
+    let mut from = BufReader::with_capacity(256 * 1024, stdout);
+    loop {
+        match read(&mut from).await {
+            Ok(Some((message, bytes))) => {
+                if !out.send(Event::Message(message, bytes)).await {
+                    return End::Unheard;
+                }
+            }
+            // Also in the middle of a message: the guard knows more about why.
+            Ok(None) | Err(ReadError::Io(_)) => return End::Closed,
+            Err(e) => return End::Broken(e.to_string()),
+        }
+    }
+}
+
+/// Passes on what the program writes to stderr. Returns what the guard says at the end.
+async fn read_log(stderr: ChildStderr, mut out: Out) -> Option<String> {
+    let mut from = BufReader::new(stderr);
+    loop {
+        let mut line = Vec::new();
+        let mut limited = (&mut from).take(MAX_LOG_LINE);
+        if limited.read_until(b'\n', &mut line).await.ok()? == 0 {
+            return None;
+        }
+        let line = String::from_utf8_lossy(&line);
+        let line = line.trim_end_matches(['\n', '\r']);
+        if let Some(report) = line.strip_prefix(REPORT) {
+            return Some(report.to_string());
+        }
+        out.send(Event::Log(line.to_string())).await;
+    }
+}
+
+/// Set once, when the app quits.
+static QUITTING: LazyLock<watch::Sender<bool>> = LazyLock::new(|| watch::Sender::new(false));
+/// How many programs are not over yet.
+static RUNNING: Mutex<usize> = Mutex::new(0);
+static ONE_LESS: Condvar = Condvar::new();
+
+struct Running;
+
+impl Running {
+    fn new() -> Self {
+        *RUNNING.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        Self
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        *RUNNING.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        ONE_LESS.notify_all();
+    }
+}
+
+/// Ends all programs, for when the app quits: says `bye` and waits up to 150 ms. What is left
+/// then is ended by its guard as soon as the app is gone.
+pub fn end_all() {
+    QUITTING.send_replace(true);
+    let running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+    let _ = ONE_LESS.wait_timeout_while(running, QUIT, |running| *running > 0);
+}
