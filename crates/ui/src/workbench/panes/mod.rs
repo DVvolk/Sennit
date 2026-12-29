@@ -1,6 +1,7 @@
 //! The pane beside the editor or the Agent view that a program of the user's fills. The
 //! `panes` crate runs the program; here its messages turn into what is on screen.
 mod area;
+pub(super) mod by_claude;
 mod canvas;
 mod card;
 mod command;

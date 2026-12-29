@@ -20,6 +20,7 @@ async fn turn(dir: &str, prompt: &str, resume: Option<String>) -> Option<String>
             instructions: String::new(),
             mcp_config: None,
             mcp_own: Vec::new(),
+            panes: Vec::new(),
             extra_args: Vec::new(),
             images: Vec::new(),
         })
@@ -34,6 +35,9 @@ async fn turn(dir: &str, prompt: &str, resume: Option<String>) -> Option<String>
             AgentEvent::Usage(_)
             | AgentEvent::Asks(_)
             | AgentEvent::AskEnded(_)
+            | AgentEvent::OpensPane(_)
+            | AgentEvent::ServersGiven { .. }
+            | AgentEvent::Reply(_)
             | AgentEvent::Denied(_)
             | AgentEvent::InputUsed(_)
             | AgentEvent::SubagentStarted { .. }

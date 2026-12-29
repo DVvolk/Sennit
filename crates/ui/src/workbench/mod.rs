@@ -397,6 +397,8 @@ pub struct ActiveRun {
     pub forms: HashMap<String, choices::ChoiceForm>,
     /// Calls (by id) the user said no to, so nobody asks about them again after the reply.
     pub said_no: Vec<String>,
+    /// Programs the agent opens in the pane.
+    pub panes: panes::by_claude::Openings,
     /// Sends messages into the turn, when the CLI takes them (Claude).
     pub input: Option<agents::RunInput>,
     /// Size of the conversation after the agent's latest step, when the CLI reports it.

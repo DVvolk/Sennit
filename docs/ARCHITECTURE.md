@@ -688,11 +688,19 @@ says so.
 
 Permissions go by name, and any project can bring a server with the name of a pane. So every run starts without rules for `mcp__pane-*`
 (`take_pane_rules`), and only one that really got the pane's server gets the rules for it back. Saved ones count only if the database still has them and
-the program runs with the command in the list. "Always allow" is saved only when the question came from a run that had the pane's server; otherwise it holds
+the program runs with the command in the list. The yes to a command saves the rule for all tools of that program (`allow_pane_tools`), and so does "Always allow" later; the question says so. "Always allow" is saved only when the question came from a run that had the pane's server; otherwise it holds
 for that run alone. The rules are taken back in the database when the command changes or the program is removed (`forget_pane_permission`). Every window has
 its own copy of the list of rules, so it is saved as changes to what is stored (`Settings::change_tools`), not as a whole.
 `Panes::given` remembers the server each chat's last run got. The mark in the header (`tools_mark`) comes from it: a run kept alive for background work does not
 get tools later, and is ended with a click there, so that the next message starts one that has them.
+
+**Claude opens a program** (`by_claude.rs`, `agents/open_pane.rs`). A run in a chat for which programs work, and that can ask, gets a tool `open` of the server
+`sennit-panes` and is told which programs are in the list. The server is the app itself: the CLI sends the MCP messages over its stdout (`"type": "sdk"` in the config, as
+the Agent SDK does it), and the `agents` crate answers all but the call. Before the call the CLI asks for permission. The app then works out the command. If the user agreed to
+exactly that one before and nothing else runs in the pane, it says yes itself; otherwise the question is shown in the chat (`Wish`). The call starts the program and is
+answered once it is ready and the CLI has its server (`mcp_set_servers`, which takes the whole list of such servers and so has to name `sennit-panes` again).
+A call that came without the question, because a project's settings allow it, opens nothing (`Openings::agreed`). A program is not offered when Claude knows
+another server of its name.
 
 Debug builds start a program in the pane with `SENNIT_PANE="python demo.py"`, without asking.
 

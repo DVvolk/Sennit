@@ -415,6 +415,14 @@ pub struct Question {
     pub(crate) input: Value,
 }
 
+impl Question {
+    /// The program the agent wants to open in the pane, if that is the question.
+    pub fn pane(&self) -> Option<&str> {
+        (self.call.tool == crate::open_pane::TOOL)
+            .then(|| self.input["name"].as_str().unwrap_or_default())
+    }
+}
+
 /// A question with options the agent asks (its `AskUserQuestion` tool).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Choice {
