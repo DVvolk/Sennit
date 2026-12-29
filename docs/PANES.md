@@ -122,7 +122,7 @@ program's environment.
 | `input` | `id`, *`value`*, *`placeholder`* | `changed` while typing, `submit` on Enter |
 | `slider` | `id`, `min`, `max`, `step`, `value` | `changed` while it moves, `submit` when let go |
 | `select` | `id`, `options` (texts), *`value`* | `changed` |
-| `table` | `id`, `columns`, `rows` (lists of texts) | `click` with `row`, counted from 0 |
+| `table` | `id`, `columns`, `rows` (lists of texts; one that starts with ✓ is green, with ✗ red) | `click` with `row`, counted from 0 |
 | `progress` | `value` from 0 to 1 | |
 | `image` | `id`, *`hover`* | `point`, and `hover` if it is true |
 | `divider` | | |
@@ -238,7 +238,7 @@ show()
 pane.run()
 ```
 
-The helper adds a tool `look`, which gives Claude what the user sees. In another language:
+The helper adds a tool `look`, which gives Claude what the user sees and the errors in clicks, timers and threads since the last time. In another language:
 
 - Serve MCP over HTTP (the "streamable HTTP" transport) at `http://127.0.0.1:<port>/mcp`, and name the
   port as `mcp_port` in `ready`. `hello` has the port of last time, to try first.
@@ -254,6 +254,13 @@ changes or the program is removed. It can be taken back under Settings, in the l
 says what the program is for ("Backtest lab" rather than "Lab"). Asked about a backtest, Claude opens it
 in the same reply. The user is asked in the chat the first time, when the command changed, and when another
 program has to end for it.
+
+**Claude can also write a program.** It is told when a pane helps, reads a guide first
+(`crates/agents/src/pane_guide.md`) and hands over a title, a sentence for the user and one Python file. The
+question in the chat shows all three. After a yes the program is saved in `pane-programs/<name>` in Sennit's data
+folder, with a copy of the Python helper, and opened. It is in the list under Settings like any other. Claude can
+change its file and reload it without asking again, and is told about it only in the project it was written for.
+Removing it from the list leaves the folder. Python has to be installed (`python` on Windows, `python3` elsewhere).
 
 **After a change to its code** the program is started again by itself: when the reply is over, or at once
 if none is running. The Python helper notices changes to the Python files that were loaded, as soon as they

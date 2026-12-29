@@ -52,7 +52,7 @@ fn request(dir: &Path, ask: bool, extra_args: Vec<String>) -> RunRequest {
         instructions: String::new(),
         mcp_config: None,
         mcp_own: Vec::new(),
-        panes: Vec::new(),
+        panes: None,
         extra_args,
         images: Vec::new(),
     }
@@ -130,10 +130,11 @@ async fn questions_are_answered_during_the_turn_and_removals_never_slip_through(
 
 async fn a_pane_is_opened_during_the_turn(d: &Path) {
     let mut req = request(d, true, Vec::new());
-    req.panes = vec![PaneProgram {
+    req.panes = Some(vec![PaneProgram {
         name: "lab".into(),
         title: "Lab".into(),
-    }];
+        code: None,
+    }]);
     let mut run = ClaudeBackend.start(req).unwrap();
     let input = run.input().unwrap();
     let (mut call, mut reply) = (None, String::new());

@@ -325,13 +325,10 @@ impl AgentBackend for ClaudeBackend {
         }
         cmd.args(model_args(&req));
         let asks = asks(&req, &extra);
-        let opens = asks && !req.panes.is_empty();
+        let panes = req.panes.as_ref().filter(|_| asks);
         let mut instructions = req.instructions.clone();
-        if opens {
-            instructions = format!(
-                "{}\n\n{instructions}",
-                crate::open_pane::guidance(&req.panes)
-            );
+        if let Some(programs) = panes {
+            instructions = format!("{}\n\n{instructions}", crate::open_pane::guidance(programs));
         }
         // `=` form: text that starts with a dash is still taken as the value.
         cmd.arg(format!(
@@ -360,20 +357,25 @@ impl AgentBackend for ClaudeBackend {
             arg.push(path);
             cmd.arg(arg);
         }
-        if opens {
+        if panes.is_some() {
             cmd.arg(format!("--mcp-config={}", crate::open_pane::config()));
         }
         if !req.mcp_own.is_empty() {
             let own = crate::mcp::claude_config(&req.mcp_own);
             cmd.arg(format!("--mcp-config={own}"));
         }
-        let allowed: Vec<&String> = req
+        let mut allowed: Vec<&str> = req
             .allowed_tools
             .iter()
             .filter(|t| {
                 !req.approved_removals.is_empty() || !crate::permissions::is_removal_rule(t)
             })
+            .map(String::as_str)
             .collect();
+        if panes.is_some() {
+            // Only a text.
+            allowed.push(crate::open_pane::GUIDE_TOOL);
+        }
         if !allowed.is_empty() {
             // Variadic flag: keep it last so nothing else is read as a tool.
             cmd.arg("--allowedTools").args(allowed);
@@ -635,6 +637,11 @@ fn tool_summary(name: &str, input: &Value) -> String {
             };
             return format!("{what} {}", input["name"].as_str().unwrap_or("a pane"));
         }
+        crate::open_pane::CREATE_TOOL => {
+            let title = input["title"].as_str().unwrap_or("a program");
+            return format!("Write {title} for the pane");
+        }
+        crate::open_pane::GUIDE_TOOL => return "Read how to use the pane".into(),
         _ => None,
     };
     if let Some(action) = name.strip_prefix("mcp__sennit-computer__") {
@@ -763,7 +770,7 @@ mod tests {
             instructions: String::new(),
             mcp_config: None,
             mcp_own: Vec::new(),
-            panes: Vec::new(),
+            panes: None,
             extra_args: Vec::new(),
             images: Vec::new(),
         };

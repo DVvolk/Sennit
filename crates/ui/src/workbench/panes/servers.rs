@@ -536,7 +536,7 @@ mod tests {
             instructions: String::new(),
             mcp_config: None,
             mcp_own: vec![],
-            panes: Vec::new(),
+            panes: None,
             extra_args: vec![],
             images: vec![],
         }
@@ -707,6 +707,7 @@ mod tests {
             source: ::panes::Source::Command(vec!["a".into()]),
             on: true,
             approved: Some(vec!["a".into()]),
+            project: None,
         };
         let list = saved::write(&[program], &[]).unwrap();
         db.set_setting(LIST_KEY, &list).unwrap();

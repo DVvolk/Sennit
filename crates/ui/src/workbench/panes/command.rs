@@ -190,6 +190,7 @@ mod tests {
             source: Source::Folder(folder.clone()),
             on: false,
             approved: None,
+            project: None,
         };
         assert!(!program.is_approved(&command));
         program.approved = Some(command);

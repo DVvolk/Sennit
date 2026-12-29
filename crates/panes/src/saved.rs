@@ -24,6 +24,9 @@ pub struct Saved {
     /// The command the user agreed to, as it was shown.
     #[serde(default)]
     pub approved: Option<Vec<String>>,
+    /// The project Claude wrote it for. In others Claude is not told about it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 impl Saved {
@@ -103,6 +106,7 @@ mod tests {
             source,
             on: true,
             approved: None,
+            project: None,
         }
     }
 

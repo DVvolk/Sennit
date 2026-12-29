@@ -702,6 +702,13 @@ the Agent SDK does it), and the `agents` crate answers all but the call. Before 
 exactly that one before and nothing else runs in the pane, it says yes itself; otherwise the question is shown in the chat (`Wish`). The call starts the program and is
 answered once it is ready and the CLI has its server, with a header that is new every time: the CLI keeps its connection to a server that looks the same, and
 would not see the changed tools of a program that was started again (`mcp_set_servers`, which takes the whole list of such servers and so has to name `sennit-panes` again).
+
+**Claude writes a program** (`made.rs`, `agents/pane_guide.md`). The same server has `guide`, answered in the `agents` crate, and `create`. The question before
+`create` is always shown. The name, the folder `<data>/pane-programs/<name>` and the command are worked out for it, but written only after the yes (`made::write`, never
+into a folder that exists). The call that follows is matched to the answer by its whole input (`Openings::made`), so other code than the one shown finds nothing. Rules for
+`Read` and `Edit` in that folder come with the yes and with later runs in the same project (`Saved::project`). When to use the pane is said in the system prompt
+(`open_pane::guidance`) and again in the description of `create`: a resumed chat keeps its old system prompt, but gets new tools.
+
 A call that came without the question, because a project's settings allow it, opens nothing (`Openings::agreed`). A program is not offered when Claude knows
 another server of its name.
 

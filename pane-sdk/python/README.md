@@ -53,6 +53,8 @@ Write `./dice.py`, not `dice.py`. The program works in the folder of the open pr
 - **Own files:** `data_dir()`. Two windows can run the same program, so use `with lock():` around changes.
 - **Everything else:** `send(message, data)` and `@on(kind)`.
 
+The agent's tool `look` shows it the pane, and what went wrong in clicks, `later` and threads since it last looked.
+
 `print` goes to the program's log. After `run()` returns you have about a second to save, and only a tenth of that when Sennit itself quits.
 
 ## Slow work and timers
