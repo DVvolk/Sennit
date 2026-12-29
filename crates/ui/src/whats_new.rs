@@ -14,6 +14,37 @@ pub struct Notes {
 /// Newest first. Every release has an entry (a test compares the first one with `Cargo.toml`).
 pub const RELEASES: &[Notes] = &[
 Notes {
+    version: "0.1.29",
+    items: &[
+        (
+            "Install language servers",
+            "The Extensions page now lists servers for Rust, TypeScript, Python, C++, Go and more. \
+             Press Install for problems, completion and go to definition in your code. Some need \
+             Node.js or Go.",
+        ),
+        (
+            "See why there is no code help",
+            "Click the language server's name in the status bar. It opens the right server, with \
+             the reason if it does not work.",
+        ),
+        (
+            "Paste in the terminal with Ctrl+V",
+            "Cmd+V on macOS. Choose another key in Settings > Keyboard. Ctrl+Shift+V did \
+             nothing before and works now too.",
+        ),
+        (
+            "Limits of OpenAI accounts",
+            "Settings > Usage shows how much of an OpenAI account's limits is used, as it does \
+             for Claude accounts.",
+        ),
+        (
+            "PHP and Rattle",
+            "PHP files get colors, code help and formatting. Rattle files and their proofs have \
+             early support.",
+        ),
+    ],
+},
+Notes {
     version: "0.1.28",
     items: &[
         (
