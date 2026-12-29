@@ -6,6 +6,7 @@ mod canvas;
 mod card;
 mod command;
 mod log;
+mod made;
 mod offer;
 mod run;
 pub(super) mod servers;

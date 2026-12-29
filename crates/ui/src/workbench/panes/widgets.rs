@@ -516,10 +516,14 @@ impl TableDelegate for Rows {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        div()
-            .w_full()
-            .truncate()
-            .child(self.cell_text(row, column, cx))
+        let text = self.cell_text(row, column, cx);
+        // Whether something is right is to be seen at a glance, and the mark says it too.
+        let color = match text.chars().next() {
+            Some('✓') => cx.theme().success,
+            Some('✗') => cx.theme().danger,
+            _ => cx.theme().foreground,
+        };
+        div().w_full().truncate().text_color(color).child(text)
     }
 
     fn cell_label(&self, row: usize, column: usize, cx: &App) -> Option<SharedString> {

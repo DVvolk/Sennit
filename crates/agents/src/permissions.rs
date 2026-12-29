@@ -6,6 +6,7 @@
 //! denies what is not allowed and reports the denials when the turn ends; the app then asks
 //! the user and resumes the session with the answer. Anything that removes files is always
 //! asked about or denied (see `removal_rules`), even with "allow everything".
+use crate::open_pane::{self, NewPane, PaneWish};
 use serde_json::{json, Value};
 
 /// Told to the agent in a turn in which it cannot ask, so that it stops at a refusal and leaves the
@@ -416,10 +417,13 @@ pub struct Question {
 }
 
 impl Question {
-    /// The program the agent wants to open in the pane, if that is the question.
-    pub fn pane(&self) -> Option<&str> {
-        (self.call.tool == crate::open_pane::TOOL)
-            .then(|| self.input["name"].as_str().unwrap_or_default())
+    /// What the agent wants to have in the pane, if that is the question.
+    pub fn pane(&self) -> Option<PaneWish> {
+        match self.call.tool.as_str() {
+            open_pane::TOOL => Some(PaneWish::Open(open_pane::text(&self.input, "name"))),
+            open_pane::CREATE_TOOL => Some(PaneWish::Create(NewPane::read(&self.input))),
+            _ => None,
+        }
     }
 }
 

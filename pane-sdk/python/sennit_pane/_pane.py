@@ -56,6 +56,8 @@ class Pane:
         self._frame = self._unanswered = self._next_frame = None
         self._timers = []
         self._outdated = False
+        # What went wrong since the agent last looked.
+        self._errors = collections.deque(maxlen=3)
         self._count = itertools.count()
         look = Tool(self.look, read_only=True)
         self._tools = {look.name: look}
@@ -69,6 +71,7 @@ class Pane:
         with self._starting:
             if self._hello is not None:
                 return
+            threading.excepthook = self._thread_failed
             pipes = _stdio.pipes()
             if pipes is None:
                 raise SystemExit(
@@ -136,7 +139,7 @@ class Pane:
             work = self._next()
             if work is None:
                 return
-            _guarded(*((work,) if callable(work) else (self._handle, work)))
+            self._guarded(*((work,) if callable(work) else (self._handle, work)))
 
     def _next(self):
         """Waits for something to do, or None when Sennit ends the program."""
@@ -186,7 +189,7 @@ class Pane:
                 try:
                     future.set_result(function())
                 except Exception as e:
-                    traceback.print_exc()
+                    self._failed()
                     future.set_exception(e)
 
         if seconds > 0:
@@ -386,7 +389,7 @@ class Pane:
         elif kind == "error":
             _log(f"Sennit: {message.get('text')}")
         for function in self._handlers.get(kind, ()):
-            _guarded(function, message)
+            self._guarded(function, message)
         with self._lock:
             if id is None or id not in self._known:
                 return
@@ -426,8 +429,30 @@ class Pane:
 
         return add(function) if function else add
 
+    def _guarded(self, function, *args):
+        try:
+            function(*args)
+        except Exception:
+            self._failed()
+
+    def _failed(self):
+        """Nobody waits for the function that failed: for the log, and for the next `look`."""
+        traceback.print_exc()
+        self._errors.append(traceback.format_exc(limit=-3).strip())
+
+    def _thread_failed(self, args):
+        if args.exc_type is not SystemExit:
+            text = traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback, limit=-3)
+            self._errors.append("".join(text).strip())
+        threading.__excepthook__(args)
+
     def look(self):
-        """Shows what the user sees in the pane: the text of everything, and the pictures."""
+        """Shows what the user sees in the pane: the text of everything, and the pictures. Also what
+        went wrong in the program since the last time."""
+        errors = [self._errors.popleft() for _ in range(len(self._errors))]
+        return self._shown() + [f"This went wrong in the program:\n{e}" for e in errors]
+
+    def _shown(self):
         with self._lock:
             label, frame = self._canvas, self._frame
         if label is not None:
@@ -476,13 +501,6 @@ def _check_size(message, data):
     most = MAX_BYTES if message.get("format") in ("bgra", "rgba") else MAX_PICTURE
     if len(data) > most:
         raise ValueError(f"a {message['type']} can have {most >> 20} MB, not {len(data):,} bytes")
-
-
-def _guarded(function, *args):
-    try:
-        function(*args)
-    except Exception:
-        traceback.print_exc()
 
 
 def _result(tool, arguments):

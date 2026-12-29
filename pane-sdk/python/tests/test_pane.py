@@ -307,6 +307,24 @@ class Program(ProgramTest):
         app.call("widgets")
         self.assertEqual(app.call("look"), ("Words", [], False))
 
+    def test_look_tells_what_went_wrong(self):
+        app = self.start("""
+            import threading
+            def click():
+                raise ValueError("in a click")
+            def thread():
+                raise ValueError("in a thread")
+            pane.show(pane.button("Go", on_click=click))
+            pane.later(lambda: threading.Thread(target=thread).start())
+            pane.run()
+            """)
+        app.click("Go")
+        app.wait_for(lambda: sum("ValueError: in a" in line for line in app.log) == 2)
+        text = app.call("look").text
+        self.assertIn("in a click", text)
+        self.assertIn("in a thread", text)
+        self.assertEqual(app.call("look").text, "[Go]")
+
     def test_frames_that_do_not_fit_are_an_error(self):
         app = self.start("""
             wrong = []

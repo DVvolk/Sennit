@@ -3,15 +3,18 @@
 //! ready and then has its tools.
 use super::super::chat::Approval;
 use super::super::Workbench;
-use super::card::changed_elsewhere;
-use super::command::command_now;
+use super::card::{changed_elsewhere, name_for};
+use super::command::{command_now, shown_command};
 use super::servers::{other_servers, server_rule};
-use super::Spec;
+use super::{made, Spec};
+use crate::shape::Corners as _;
 use crate::widgets::banner;
-use ::panes::manifest::server_name;
+use ::panes::manifest::{hidden, server_name};
 use ::panes::Saved;
 use agents::mcp::McpServer;
-use agents::{Answer, PaneCall, PaneProgram, Question, RunRequest, PANES_SERVER};
+use agents::{
+    Answer, NewPane, PaneCall, PaneProgram, PaneWish, Question, RunRequest, PANES_SERVER,
+};
 use gpui_kit::component::button::*;
 use gpui_kit::component::*;
 use gpui_kit::*;
@@ -31,6 +34,8 @@ struct Wish {
     command: Vec<String>,
     /// The title of the program that ends for it.
     ends: Option<String>,
+    /// Claude wrote it, and its files are written after the yes.
+    new: Option<NewPane>,
 }
 
 impl Wish {
@@ -44,6 +49,10 @@ impl Wish {
 pub(crate) struct Openings {
     /// The names of the programs it was told about.
     offered: Vec<String>,
+    /// The names of all servers Claude knows, which no program may take.
+    servers: Vec<String>,
+    /// What Claude wrote and the user answered, with the name it got.
+    made: Vec<(NewPane, String)>,
     /// Questions that nobody has seen yet, by their ids.
     looking: Vec<String>,
     /// What the questions are about, by their ids.
@@ -72,19 +81,26 @@ enum State {
 }
 
 /// The programs that can be offered. A server that is there already must not be taken for one of
-/// ours: Claude goes by the names.
-fn offered(list: &[Saved], servers: &[String]) -> Vec<PaneProgram> {
-    let taken = |name: &str| servers.iter().any(|s| s.eq_ignore_ascii_case(name));
-    if taken(PANES_SERVER) {
-        return Vec::new();
+/// ours: Claude goes by the names. `None`: not even our own server can be there.
+fn offered(list: &[Saved], servers: &[String], project: Option<&str>) -> Option<Vec<PaneProgram>> {
+    if taken(servers, PANES_SERVER) {
+        return None;
     }
-    list.iter()
-        .filter(|s| !taken(&server_name(&s.name)))
+    let here = |s: &&Saved| s.project.is_none() || s.project.as_deref() == project;
+    let programs = list
+        .iter()
+        .filter(here)
+        .filter(|s| !taken(servers, &server_name(&s.name)))
         .map(|s| PaneProgram {
             name: s.name.clone(),
             title: s.title.clone(),
-        })
-        .collect()
+            code: made::folder(s).map(made::main_file),
+        });
+    Some(programs.collect())
+}
+
+fn taken(servers: &[String], name: &str) -> bool {
+    servers.iter().any(|s| s.eq_ignore_ascii_case(name))
 }
 
 /// Why a program ended, with the end of its output: often Claude can fix what is wrong.
@@ -115,9 +131,10 @@ impl Workbench {
             }
             this.panes.programs.read(&this.db).ok()?;
             let own = this.mcp.servers.iter().map(|s| s.name.clone());
-            Some((this.panes.programs.list.clone(), own.collect::<Vec<_>>()))
+            let list = this.panes.programs.list.clone();
+            Some((list, own.collect::<Vec<_>>(), this.project()))
         });
-        let Some((list, mut servers)) = found.ok().flatten().filter(|(l, _)| !l.is_empty()) else {
+        let Some((list, mut servers, project)) = found.ok().flatten() else {
             return;
         };
         let args = req.extra_args.clone();
@@ -125,11 +142,21 @@ impl Workbench {
             cx.background_spawn(async move { other_servers(&cwd, &args) })
                 .await,
         );
-        req.panes = offered(&list, &servers);
-        let names = req.panes.iter().map(|p| p.name.clone()).collect();
+        req.panes = offered(&list, &servers, project.as_deref());
+        let Some(programs) = &req.panes else {
+            return;
+        };
+        let names: Vec<_> = programs.iter().map(|p| p.name.clone()).collect();
+        // The yes to a program Claude wrote was also one to changing it.
+        let agreed = list
+            .iter()
+            .filter(|s| s.approved.is_some() && names.contains(&s.name));
+        req.allowed_tools
+            .extend(agreed.filter_map(made::folder).flat_map(made::file_rules));
         this.update(cx, |this, _| {
             if let Some(run) = this.runs.get_mut(&chat_id) {
                 run.panes.offered = names;
+                run.panes.servers = servers;
             }
         })
         .ok();
@@ -143,8 +170,15 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let name = q.pane().unwrap_or_default().to_owned();
         let read = self.panes.programs.read(&self.db);
+        let name = match q.pane() {
+            Some(PaneWish::Create(new)) => {
+                self.claude_wrote_pane(chat_id, q, new, read, window, cx);
+                return;
+            }
+            Some(PaneWish::Open(name)) => name,
+            None => return,
+        };
         let program = self.panes.programs.find(&name).cloned();
         let Some(run) = self.runs.get_mut(&chat_id) else {
             return;
@@ -161,6 +195,7 @@ impl Workbench {
                         program,
                         command,
                         ends: None,
+                        new: None,
                     })
                 }
                 Err(e) => Err(e),
@@ -171,6 +206,39 @@ impl Workbench {
             .ok();
         });
         run.panes.tasks.push(task);
+    }
+
+    /// Claude wrote a program: always a question. Nothing is written yet.
+    fn claude_wrote_pane(
+        &mut self,
+        chat_id: i64,
+        q: Question,
+        new: NewPane,
+        read: Result<(), String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let project = self.project();
+        let Some(run) = self.runs.get_mut(&chat_id) else {
+            return;
+        };
+        // Two questions can wait at the same time.
+        let waiting = |n: &str| {
+            let mut wishes = run.panes.wishes.values();
+            wishes.any(|w| w.program.name == n)
+        };
+        let name = name_for(&new.title, &self.panes.programs.list, |n| {
+            taken(&run.panes.servers, &server_name(n)) || made::left_behind(n) || waiting(n)
+        });
+        let plan = read.and_then(|()| made::plan(&name, &new.title, &new.code, project));
+        let wish = plan.map(|(program, command)| Wish {
+            program,
+            command,
+            ends: None,
+            new: Some(new),
+        });
+        run.panes.looking.push(q.id.clone());
+        self.pane_wish(chat_id, name, q, wish, window, cx);
     }
 
     /// Asks the user, if that is needed.
@@ -217,13 +285,30 @@ impl Workbench {
         name: String,
         agreed: Result<Vec<String>, String>,
     ) -> bool {
-        let rules = agreed.as_ref().map_or_else(
+        let mut rules = agreed.as_ref().map_or_else(
             |_| Vec::new(),
             |command| self.pane_rules_of(&name, command.clone()),
         );
+        let new = match q.pane() {
+            Some(PaneWish::Create(new)) => Some(new),
+            _ => None,
+        };
+        if new.is_some() && agreed.is_ok() {
+            let program = self.panes.programs.find(&name);
+            rules.extend(
+                program
+                    .and_then(made::folder)
+                    .into_iter()
+                    .flat_map(made::file_rules),
+            );
+        }
         let Some(run) = self.runs.get_mut(&chat_id) else {
             return false;
         };
+        if let Some(new) = new {
+            run.panes.offered.push(name.clone());
+            run.panes.made.push((new, name.clone()));
+        }
         run.panes.agreed.insert(name, agreed);
         let input = run.input.as_ref();
         input.is_some_and(|i| i.answer(q, &Answer::Allow { rules }))
@@ -241,7 +326,13 @@ impl Workbench {
         let saved = if !now.is_some_and(|s| s.is_approved(&wish.command)) {
             let mut program = wish.program.clone();
             program.approved = Some(wish.command.clone());
-            self.keep_program(program, Some(&wish.program))
+            match &wish.new {
+                // Exactly what was shown.
+                Some(new) => {
+                    made::write(&program, &new.code).and_then(|()| self.keep_program(program, None))
+                }
+                None => self.keep_program(program, Some(&wish.program)),
+            }
         } else {
             Ok(())
         };
@@ -258,13 +349,18 @@ impl Workbench {
     pub(crate) fn claude_opens_pane(
         &mut self,
         chat_id: i64,
-        call: PaneCall,
+        mut call: PaneCall,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(run) = self.runs.get_mut(&chat_id) else {
             return;
         };
+        if let Some(new) = &call.new {
+            // By everything it was called with: only what the user saw has a name.
+            let made = run.panes.made.iter().position(|(m, _)| m == new);
+            call.name = made.map_or_else(String::new, |i| run.panes.made.remove(i).1);
+        }
         // A rule of the project can let the call through without a question.
         let agreed = run.panes.agreed.remove(&call.name);
         let agreed = agreed.unwrap_or_else(|| Err("The user was not asked about this.".into()));
@@ -402,9 +498,24 @@ impl Workbench {
 
     fn answer_opening(&self, chat_id: i64, call: &PaneCall, result: Result<&str, &str>) {
         let run = self.runs.get(&chat_id);
-        if let Some(input) = run.and_then(|r| r.input.as_ref()) {
+        let Some(input) = run.and_then(|r| r.input.as_ref()) else {
+            return;
+        };
+        let program = self.panes.programs.find(&call.name);
+        let Some(folder) = program.and_then(made::folder) else {
             input.answer_pane(call, result);
-        }
+            return;
+        };
+        // Also when it did not start: then it is there to be fixed.
+        let more = |text: &str| {
+            format!(
+                "{text}\nIts name is {}. You wrote its code: {}. After a change to that file, call `open` with this name and `restart`.",
+                call.name,
+                made::main_file(folder)
+            )
+        };
+        let result = result.map(more).map_err(more);
+        input.answer_pane(call, result.as_deref().map_err(String::as_str));
     }
 
     /// What was allowed for the tools of a program with this command.
@@ -426,10 +537,58 @@ impl Workbench {
     ) -> Option<AnyElement> {
         let wish = openings.wishes.get(&q.id)?;
         let theme = cx.theme().clone();
-        let title = format!("Claude wants to open “{}”. Allow it?", wish.program.title);
+        let title = &wish.program.title;
+        let title = match &wish.new {
+            Some(_) => format!("Claude wrote “{title}” for the pane. Open it?"),
+            None => format!("Claude wants to open “{title}”. Allow it?"),
+        };
+        let new = wish.new.as_ref().map(|new| {
+            let purpose: String = new
+                .purpose
+                .chars()
+                .filter(|c| !hidden(*c))
+                .take(300)
+                .collect();
+            div()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .children((!purpose.trim().is_empty()).then(|| {
+                    div().min_w_0().text_color(theme.foreground).child(purpose)
+                }))
+                .child(
+                    div()
+                        .id("pane-code")
+                        .max_h(px(160.))
+                        .overflow_y_scroll()
+                        .p_2()
+                        .corners_md()
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.background)
+                        .font_family(theme.mono_font_family.clone())
+                        .text_xs()
+                        .text_color(theme.foreground)
+                        .children(new.code.lines().map(|line| {
+                            let line = if line.is_empty() { " " } else { line };
+                            div().min_w_0().child(line.to_owned())
+                        })),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("Runs {}", shown_command(&wish.command))),
+                )
+                .child(
+                    "It runs with all your rights, outside the sandbox. Claude can change it, run it \
+                     again and use its tools later without asking.",
+                )
+        });
         let ends = wish.ends.as_ref();
         let ends = ends.map(|t| format!("This ends “{t}”, which is in the pane now."));
-        let details = wish.is_new().then(|| {
+        let details = (wish.is_new() && wish.new.is_none()).then(|| {
             let before = wish.program.approved.as_ref();
             self.command_details(&wish.command, before, &theme)
         });
@@ -450,6 +609,7 @@ impl Workbench {
                 .flex()
                 .flex_col()
                 .gap_1p5()
+                .children(new)
                 .children(details)
                 .children(ends)
                 .child(buttons)
@@ -471,17 +631,33 @@ mod tests {
             source: Source::Command(vec![name.into()]),
             on: false,
             approved: None,
+            project: None,
         };
         let list = [program("lab"), program("tutor")];
         let names = |servers: &[&str]| {
             let servers: Vec<_> = servers.iter().map(|s| s.to_string()).collect();
-            let got = offered(&list, &servers).into_iter().map(|p| p.name);
-            got.collect::<Vec<_>>()
+            let got = offered(&list, &servers, Some("here"))?
+                .into_iter()
+                .map(|p| p.name);
+            Some(got.collect::<Vec<_>>())
         };
-        assert_eq!(names(&["other"]), ["lab", "tutor"]);
-        assert_eq!(names(&["Pane-Lab"]), ["tutor"]);
+        let some = |names: &[&str]| Some(names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+        assert_eq!(names(&["other"]), some(&["lab", "tutor"]));
+        assert_eq!(names(&["Pane-Lab"]), some(&["tutor"]));
         // A server with the name of ours would get the calls.
-        assert!(names(&["sennit-panes"]).is_empty());
+        assert_eq!(names(&["sennit-panes"]), None);
+
+        let mut written = program("cases");
+        written.project = Some("here".into());
+        let there = |project| {
+            offered(std::slice::from_ref(&written), &[], project)
+                .unwrap()
+                .len()
+        };
+        assert_eq!(
+            (there(Some("here")), there(Some("other")), there(None)),
+            (1, 0, 0)
+        );
     }
 
     #[core::prelude::v1::test]
@@ -503,9 +679,11 @@ mod tests {
                 source: Source::Command(vec!["lab".into()]),
                 on: false,
                 approved: None,
+                project: None,
             },
             command: vec!["lab".into()],
             ends: None,
+            new: None,
         };
         assert!(wish.is_new());
         wish.program.approved = Some(vec!["lab".into()]);

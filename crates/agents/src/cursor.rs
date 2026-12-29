@@ -435,7 +435,7 @@ mod tests {
             instructions: "Be brief".into(),
             mcp_config: None,
             mcp_own: Vec::new(),
-            panes: Vec::new(),
+            panes: None,
             extra_args: Vec::new(),
             images: Vec::new(),
         };

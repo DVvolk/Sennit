@@ -63,7 +63,7 @@ pub(super) struct Programs {
 }
 
 /// A free name for a program that has only a title.
-fn name_for(title: &str, list: &[Saved]) -> String {
+pub(super) fn name_for(title: &str, list: &[Saved], taken: impl Fn(&str) -> bool) -> String {
     let words: Vec<_> = title
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -73,7 +73,7 @@ fn name_for(title: &str, list: &[Saved]) -> String {
     if name.is_empty() {
         name = "program".into();
     }
-    let free = |n: &String| !list.iter().any(|s| s.name.eq_ignore_ascii_case(n));
+    let free = |n: &String| !list.iter().any(|s| s.name.eq_ignore_ascii_case(n)) && !taken(n);
     if free(&name) {
         return name;
     }
@@ -583,6 +583,7 @@ impl Workbench {
                         source,
                         on: false,
                         approved: None,
+                        project: None,
                     };
                     (program, command, None)
                 }));
@@ -692,11 +693,12 @@ impl Workbench {
                 let command = typed_command(&line)?;
                 self.panes.programs.read(&self.db)?;
                 let program = Saved {
-                    name: name_for(&title, &self.panes.programs.list),
+                    name: name_for(&title, &self.panes.programs.list, |_| false),
                     title,
                     source: Source::Command(command.clone()),
                     on: false,
                     approved: None,
+                    project: None,
                 };
                 Ok(Some((program, command, None)))
             }
@@ -1027,6 +1029,7 @@ mod tests {
             source: Source::Command(command.clone()),
             on: false,
             approved: Some(command),
+            project: None,
         }
     }
 
@@ -1171,11 +1174,12 @@ mod tests {
             ("ml  Tutor", "ml-tutor-2"),
             ("数", "program"),
         ] {
-            let got = name_for(title, &list);
+            let got = name_for(title, &list, |_| false);
             assert_eq!(got, name);
             saved::add(&mut list, by_hand(&got, "a")).unwrap();
         }
-        let long = name_for(&"a".repeat(80), &list);
+        assert_eq!(name_for("x", &list, |n| n == "x"), "x-2");
+        let long = name_for(&"a".repeat(80), &list, |_| false);
         assert!(::panes::manifest::check_name(&format!("{long}-10")).is_ok());
     }
 }

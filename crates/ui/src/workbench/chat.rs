@@ -719,7 +719,7 @@ impl Workbench {
                 .then(|| self.mcp.claude_config())
                 .flatten(),
             mcp_own: computer.into_iter().collect(),
-            panes: Vec::new(),
+            panes: None,
             model: choice.model,
             effort: choice.effort,
             extra_args: self.chat_args(chat_id, provider),

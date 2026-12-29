@@ -385,7 +385,7 @@ mod tests {
             instructions: String::new(),
             mcp_config: None,
             mcp_own: Vec::new(),
-            panes: Vec::new(),
+            panes: None,
             extra_args: Vec::new(),
             images: Vec::new(),
         }

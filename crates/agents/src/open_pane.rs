@@ -1,4 +1,5 @@
-//! A tool of the app's own that opens a program in the pane during a reply. The CLI reaches it over
+//! Tools of the app's own for the pane: they open a program there during a reply, also one the agent
+//! just wrote. The CLI reaches it over
 //! its stdin and stdout, as it does for permission questions, so there is no port and no process.
 use crate::event::AgentEvent;
 use crate::mcp::{claude_config, McpServer, Transport};
@@ -8,6 +9,10 @@ use serde_json::{json, Value};
 pub const SERVER: &str = "sennit-panes";
 /// The tool as the CLI calls it.
 pub(crate) const TOOL: &str = "mcp__sennit-panes__open";
+pub(crate) const CREATE_TOOL: &str = "mcp__sennit-panes__create";
+pub(crate) const GUIDE_TOOL: &str = "mcp__sennit-panes__guide";
+/// How to write a good program for the pane.
+const GUIDE: &str = include_str!("pane_guide.md");
 /// What the ids of our own requests to the CLI start with.
 const OURS: &str = "pane:";
 
@@ -16,6 +21,40 @@ const OURS: &str = "pane:";
 pub struct PaneProgram {
     pub name: String,
     pub title: String,
+    /// The file with its code, if the agent wrote it.
+    pub code: Option<String>,
+}
+
+/// A program the agent wrote for the pane.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewPane {
+    pub title: String,
+    /// What it is for, for the user.
+    pub purpose: String,
+    /// One Python file.
+    pub code: String,
+}
+
+impl NewPane {
+    pub(crate) fn read(input: &Value) -> Self {
+        Self {
+            title: text(input, "title"),
+            purpose: text(input, "purpose"),
+            code: text(input, "code"),
+        }
+    }
+}
+
+/// What the agent asks the user for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PaneWish {
+    /// The program with this name.
+    Open(String),
+    Create(NewPane),
+}
+
+pub(crate) fn text(input: &Value, field: &str) -> String {
+    input[field].as_str().unwrap_or_default().to_owned()
 }
 
 /// The agent called the tool and waits. Answer with `RunInput::answer_pane`.
@@ -23,8 +62,10 @@ pub struct PaneProgram {
 pub struct PaneCall {
     /// The CLI's id for the call, which `RunInput::give_servers` takes too.
     pub id: String,
-    /// The program it wants.
+    /// The program it wants. Empty for a new one, which has no name yet.
     pub name: String,
+    /// It wrote this one.
+    pub new: Option<NewPane>,
     /// It is to be started again if it runs, to load what changed.
     pub restart: bool,
     rpc: Value,
@@ -43,14 +84,23 @@ pub(crate) fn config() -> String {
     json!({ "mcpServers": servers(&[]) }).to_string()
 }
 
-/// Told to the agent with a turn that has the tool.
+/// Told to the agent with a turn that has the tools. A resumed chat keeps what it was told when it began.
 pub(crate) fn guidance(programs: &[PaneProgram]) -> String {
+    let when = format!(
+        "Beside this chat is a pane that the user sees while you work. A small program fills it: one the user has, or one you write. They will rarely ask for it, so noticing when it helps is part of your job.\n\nUnderstand the task first. Then ask yourself what the user would otherwise have to take your word for. \"It all passes\", \"it holds up\" or \"it looks right\" each stand for many things they did not see and that you may have judged too kindly. Where there is that much behind the answer, show it. Put it in the pane before you change anything, so that both of you can watch it go from wrong to right, and work with it: you can look at it too, and it is your check as much as theirs. That you would be done sooner without it does not count against it, as it stays useful while the work goes on. Where the whole answer is one fact the user can check at a glance, such as a new name, a changed setting or what a line means, just answer. If the user does not want a pane, leave it for the rest of the chat.\n\nBefore you write a program for the pane, call `{GUIDE_TOOL}`. `{CREATE_TOOL}` puts it there."
+    );
+    if programs.is_empty() {
+        return when;
+    }
     let list: Vec<String> = programs
         .iter()
-        .map(|p| format!("“{}” ({})", p.title, p.name))
+        .map(|p| match &p.code {
+            Some(file) => format!("“{}” ({}, written by you: {file})", p.title, p.name),
+            None => format!("“{}” ({})", p.title, p.name),
+        })
         .collect();
     format!(
-        "The user has programs that show in a pane beside this chat: {}. When a request is about what one of them is for, use the tools of that program if you have them, and otherwise open it with `{TOOL}`, which gives you its tools. Work in it rather than doing the same another way, so that the user sees it. Such a program loads its code only when it starts: right after you changed its files, or when the user wants it updated, call `{TOOL}` with `restart` and check the result in it. Never ask the user to close and open it. The user may be asked before it opens.",
+        "{when}\n\nThe user has programs that show in a pane beside this chat: {}. When a request is about what one of them is for, use the tools of that program if you have them, and otherwise open it with `{TOOL}`, which gives you its tools. Work in it rather than doing the same another way, so that the user sees it. Such a program loads its code only when it starts: right after you changed its files, or when the user wants it updated, call `{TOOL}` with `restart` and check the result in it. Never ask the user to close and open it. The user may be asked before it opens.",
         list.join(", ")
     )
 }
@@ -81,16 +131,21 @@ pub(crate) fn parse_request(v: &Value) -> Option<AgentEvent> {
     let message = &r["message"];
     let rpc = message["id"].clone();
     let method = message["method"].as_str().unwrap_or_default();
+    let tool = message["params"]["name"].as_str().unwrap_or_default();
     let result = match method {
-        "tools/call" if message["params"]["name"] == "open" => {
+        "tools/call" if tool == "open" || tool == "create" => {
             let arguments = &message["params"]["arguments"];
-            let name = arguments["name"].as_str();
+            let new = tool == "create";
             return Some(AgentEvent::OpensPane(PaneCall {
                 id: id.to_owned(),
-                name: name.unwrap_or_default().to_owned(),
+                name: text(arguments, "name"),
+                new: new.then(|| NewPane::read(arguments)),
                 restart: arguments["restart"] == true,
                 rpc,
             }));
+        }
+        "tools/call" if tool == "guide" => {
+            json!({ "content": [{ "type": "text", "text": GUIDE }] })
         }
         "initialize" => json!({
             "protocolVersion": message["params"]["protocolVersion"],
@@ -109,6 +164,24 @@ pub(crate) fn parse_request(v: &Value) -> Option<AgentEvent> {
                 "required": ["name"],
             },
             // Not only after a search for tools.
+            "_meta": { "anthropic/alwaysLoad": true },
+        }, {
+            "name": "create",
+            "description": "Puts a program you wrote in the pane beside the chat and gives you its tools. The user sees the pane while you work and will rarely ask for it. It is for what they would otherwise have to take your word for: where much is behind an answer such as \"it all passes\" or \"it looks right\", show it, best before you change anything; not when the whole answer is one fact they can check at a glance. Read `guide` first. The user is shown the code and asked once. To change the program later, edit its file and call `open` with `restart`; do not create it again.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "A few words for the user" },
+                    "purpose": { "type": "string", "description": "What the user gets from it, in one sentence" },
+                    "code": { "type": "string", "description": "The Python file, as `guide` explains" },
+                },
+                "required": ["title", "purpose", "code"],
+            },
+            "_meta": { "anthropic/alwaysLoad": true },
+        }, {
+            "name": "guide",
+            "description": "How to decide what a program for the pane shows, and how to write one. Read it once before your first `create`.",
+            "inputSchema": { "type": "object", "properties": {} },
             "_meta": { "anthropic/alwaysLoad": true },
         }] }),
         // Notifications want no answer, but the CLI waits for one to its own request.
@@ -214,6 +287,12 @@ mod tests {
             format!("mcp__{SERVER}__{}", tools[0]["name"].as_str().unwrap()),
             TOOL
         );
+        assert_eq!(tools[1]["name"], "create");
+        let guide = sent(parse_request(&request(json!({
+            "id": 3, "method": "tools/call", "params": { "name": "guide" },
+        }))));
+        let content = &guide["response"]["response"]["mcp_response"]["result"]["content"];
+        assert_eq!(content[0]["text"], GUIDE);
         // Every request of the CLI is answered, or it would wait.
         sent(parse_request(&request(
             json!({ "method": "notifications/initialized" }),
@@ -237,7 +316,18 @@ mod tests {
     fn a_call_is_answered_by_its_ids() {
         let call = call();
         assert_eq!((call.id.as_str(), call.name.as_str()), ("r1", "lab"));
-        assert!(call.restart);
+        assert!(call.restart && call.new.is_none());
+        let arguments = json!({ "title": "Cases", "purpose": "p", "code": "x = 1" });
+        let params = json!({ "name": "create", "arguments": arguments });
+        let v = request(json!({ "id": 8, "method": "tools/call", "params": params }));
+        let Some(AgentEvent::OpensPane(made)) = parse_request(&v) else {
+            panic!("no call");
+        };
+        // The question before the call has the same input, which is how the two are matched.
+        assert_eq!(
+            (made.new, made.name.as_str()),
+            (Some(NewPane::read(&arguments)), "")
+        );
         let v: Value = serde_json::from_str(&answer_line(&call, Err("no"))).unwrap();
         let message = &v["response"]["response"]["mcp_response"];
         assert_eq!(
