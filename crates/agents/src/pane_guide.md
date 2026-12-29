@@ -69,6 +69,6 @@ Only here:
 
 You get two tools: `look(pictures)` for what the user sees, and `use(values, click, row)` to set and click as the user can; it tells only what is new. Both wait until everything has run. Look with pictures only for what has to be judged by eye.
 
-The pane is 500 to 900 pixels wide. Packages of the user may be missing: check, and do not install any without asking. After `create`, just edit the `main.py`: it runs again by itself. Keep it short, and do not calculate anything twice that a module of the project can tell you.
+The pane is 500 to 900 pixels wide. Where a run takes seconds, cache each piece and put it on the page as soon as it is there, not all at the end. Packages of the user may be missing: check, and do not install any without asking. After `create`, just edit the `main.py`: it runs again by itself. Keep it short, and do not calculate anything twice that a module of the project can tell you.
 
 For something that moves, plays or is drawn with the mouse, and only then, call `guide` with `drawing`.

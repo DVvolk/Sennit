@@ -29,7 +29,9 @@ def figure(theme, width, height, scale):
     }
     for name, stops in ramps.items():
         ramp = LinearSegmentedColormap.from_list(name, stops)
-        matplotlib.colormaps.register(ramp, force=True)
+        if name in matplotlib.colormaps:
+            matplotlib.colormaps.unregister(name)
+        matplotlib.colormaps.register(ramp)
     installed = {f.name for f in font_manager.fontManager.ttflist}
     wanted = [theme.get("font"), "Segoe UI", "Helvetica Neue", "Noto Sans"]
     # For everything made from now on, as axes and lines are added to the figure later.
