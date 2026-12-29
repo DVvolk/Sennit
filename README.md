@@ -51,6 +51,19 @@ Work and personal account? Switch whenever you like and carry on in the same cha
   <img src="docs/screenshots/accounts.png" alt="The Accounts page with two Claude accounts, a ChatGPT account and Cursor, each in its own color" width="900">
 </p>
 
+**Make it yours.** Ten themes, dark and light, and any picture you like behind your code.
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/look-plum.png" alt="The Plum theme with a sunset behind the code"></td>
+    <td><img src="docs/screenshots/look-sand.png" alt="The light Sand theme with dunes behind the code"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/look-forest.png" alt="The Forest theme with misty trees behind the code"></td>
+    <td><img src="docs/screenshots/look-midnight.png" alt="The Midnight theme with northern lights behind the code"></td>
+  </tr>
+</table>
+
 <sub>Recorded in Sennit 0.1.31 with example accounts and scripted replies.</sub>
 
 ## Get started
