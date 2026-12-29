@@ -74,6 +74,54 @@ pub struct Chat {
     pub parent: Option<i64>,
     /// The project it belongs to (see [`Db::set_chat_folder`]).
     pub folder: Option<String>,
+    /// Kept at the top of the list.
+    pub pinned: bool,
+    /// Out of the list until it is looked for, or written in again.
+    pub archived: bool,
+    /// The user's own labels, in alphabetical order.
+    pub tags: Vec<String>,
+    /// When something was last said in it, in seconds since 1970.
+    pub updated_at: i64,
+}
+
+/// The columns [`Chat::read`] takes, from `chats c`.
+const CHAT_COLUMNS: &str = "c.id, c.title, c.parent_id, c.folder, c.pinned, c.archived,
+    (SELECT group_concat(tag, ' ') FROM chat_tags t WHERE t.chat_id = c.id), c.updated_at";
+
+impl Chat {
+    fn read(r: &rusqlite::Row) -> rusqlite::Result<Self> {
+        let tags: Option<String> = r.get(6)?;
+        let mut tags: Vec<String> = tags
+            .iter()
+            .flat_map(|t| t.split(' '))
+            .map(str::to_string)
+            .collect();
+        tags.sort_by_key(|t| t.to_lowercase());
+        Ok(Self {
+            id: r.get(0)?,
+            title: r.get(1)?,
+            parent: r.get(2)?,
+            folder: r.get(3)?,
+            pinned: r.get(4)?,
+            archived: r.get(5)?,
+            tags,
+            updated_at: r.get(7)?,
+        })
+    }
+}
+
+/// A message the user marked to find again.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bookmark {
+    pub message: i64,
+    pub chat: i64,
+    pub chat_title: String,
+    /// The project of the chat.
+    pub folder: Option<String>,
+    /// How the message starts.
+    pub start: String,
+    /// When the message was written, in seconds since 1970.
+    pub created_at: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,6 +168,9 @@ pub struct Message {
     /// For a reply: where in `content` the answer starts. Before it is what the agent said
     /// while it worked; 0 if there is none, or it is not known.
     pub answer_at: usize,
+    /// When it was written, in seconds since 1970.
+    pub created_at: i64,
+    pub bookmarked: bool,
 }
 
 /// What a tool call was given and what came of it.
@@ -292,6 +343,14 @@ impl Db {
                 chat_id INTEGER PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
                 content TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS chat_tags (
+                chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+                tag TEXT NOT NULL COLLATE NOCASE,
+                PRIMARY KEY (chat_id, tag)
+            );
+            CREATE TABLE IF NOT EXISTS bookmarks (
+                message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE
+            );
             CREATE TABLE IF NOT EXISTS changed_files (
                 chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
                 path TEXT NOT NULL,
@@ -397,6 +456,18 @@ impl Db {
             self.conn.execute(
                 "ALTER TABLE messages ADD COLUMN answer_at INTEGER NOT NULL DEFAULT 0",
                 [],
+            )?;
+        }
+        let has_pinned = self
+            .conn
+            .prepare("SELECT 1 FROM pragma_table_info('chats') WHERE name = 'pinned'")?
+            .exists([])?;
+        if !has_pinned {
+            self.conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE chats ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+                 COMMIT;",
             )?;
         }
         self.join_loose_messages()
@@ -523,12 +594,7 @@ impl Db {
     pub fn create_chat(&self, title: &str) -> Result<Chat> {
         self.conn
             .execute("INSERT INTO chats (title) VALUES (?1)", params![title])?;
-        Ok(Chat {
-            id: self.conn.last_insert_rowid(),
-            title: title.into(),
-            parent: None,
-            folder: None,
-        })
+        self.chat(self.conn.last_insert_rowid())
     }
 
     /// A chat for a subagent of chat `parent`. It is deleted together with that chat.
@@ -537,27 +603,84 @@ impl Db {
             "INSERT INTO chats (title, parent_id) VALUES (?1, ?2)",
             params![title, parent],
         )?;
-        Ok(Chat {
-            id: self.conn.last_insert_rowid(),
-            title: title.into(),
-            parent: Some(parent),
-            folder: None,
-        })
+        self.chat(self.conn.last_insert_rowid())
+    }
+
+    fn chat(&self, id: i64) -> Result<Chat> {
+        let sql = format!("SELECT {CHAT_COLUMNS} FROM chats c WHERE c.id = ?1");
+        Ok(self.conn.query_row(&sql, params![id], Chat::read)?)
+    }
+
+    /// Keeps a chat at the top of the list, or no longer. Does not count as activity in it.
+    pub fn set_chat_pinned(&self, chat_id: i64, pinned: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE chats SET pinned = ?2 WHERE id = ?1",
+            params![chat_id, pinned],
+        )?;
+        Ok(())
+    }
+
+    /// Takes a chat out of the list, or puts it back. Does not count as activity in it.
+    pub fn set_chat_archived(&self, chat_id: i64, archived: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE chats SET archived = ?2 WHERE id = ?1",
+            params![chat_id, archived],
+        )?;
+        Ok(())
+    }
+
+    /// Replaces the tags of a chat. A tag is one word.
+    pub fn set_chat_tags(&self, chat_id: i64, tags: &[String]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM chat_tags WHERE chat_id = ?1", params![chat_id])?;
+        for tag in tags {
+            tx.execute(
+                "INSERT OR IGNORE INTO chat_tags (chat_id, tag) VALUES (?1, ?2)",
+                params![chat_id, tag],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Marks a message to find it again, or takes the mark off.
+    pub fn set_bookmark(&self, message_id: i64, on: bool) -> Result<()> {
+        let sql = if on {
+            "INSERT OR IGNORE INTO bookmarks (message_id) VALUES (?1)"
+        } else {
+            "DELETE FROM bookmarks WHERE message_id = ?1"
+        };
+        self.conn.execute(sql, params![message_id])?;
+        Ok(())
+    }
+
+    /// The marked messages of all chats, the latest message first.
+    pub fn bookmarks(&self) -> Result<Vec<Bookmark>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT m.id, c.id, c.title, c.folder, substr(m.content, 1, 400), m.created_at
+             FROM bookmarks b JOIN messages m ON m.id = b.message_id
+             JOIN chats c ON c.id = m.chat_id
+             ORDER BY m.created_at DESC, m.id DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Bookmark {
+                message: r.get(0)?,
+                chat: r.get(1)?,
+                chat_title: r.get(2)?,
+                folder: r.get(3)?,
+                start: r.get(4)?,
+                created_at: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     /// Most recently active first.
     pub fn list_chats(&self) -> Result<Vec<Chat>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, title, parent_id, folder FROM chats ORDER BY updated_at DESC, id DESC",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(Chat {
-                id: r.get(0)?,
-                title: r.get(1)?,
-                parent: r.get(2)?,
-                folder: r.get(3)?,
-            })
-        })?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {CHAT_COLUMNS} FROM chats c ORDER BY c.updated_at DESC, c.id DESC"
+        ))?;
+        let rows = stmt.query_map([], Chat::read)?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
@@ -569,24 +692,17 @@ impl Db {
             .replace('%', "\\%")
             .replace('_', "\\_");
         let pattern = format!("%{escaped}%");
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare(&format!(
             "WITH hits AS (
                 SELECT c.id, c.parent_id FROM chats c
                 WHERE c.title LIKE ?1 ESCAPE '\\'
                    OR EXISTS (SELECT 1 FROM messages m
                               WHERE m.chat_id = c.id AND m.content LIKE ?1 ESCAPE '\\'))
-             SELECT c.id, c.title, c.parent_id, c.folder FROM chats c
+             SELECT {CHAT_COLUMNS} FROM chats c
              WHERE c.id IN (SELECT id FROM hits) OR c.id IN (SELECT parent_id FROM hits)
-             ORDER BY c.updated_at DESC, c.id DESC",
-        )?;
-        let rows = stmt.query_map(params![pattern], |r| {
-            Ok(Chat {
-                id: r.get(0)?,
-                title: r.get(1)?,
-                parent: r.get(2)?,
-                folder: r.get(3)?,
-            })
-        })?;
+             ORDER BY c.updated_at DESC, c.id DESC"
+        ))?;
+        let rows = stmt.query_map(params![pattern], Chat::read)?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
@@ -911,9 +1027,13 @@ impl Db {
             ],
         )?;
         let id = self.conn.last_insert_rowid();
-        self.conn.execute(
-            "UPDATE chats SET updated_at = strftime('%s','now'), head_id = ?2 WHERE id = ?1",
-            params![chat_id, id],
+        // What the user writes in again is no longer put away.
+        let created_at = self.conn.query_row(
+            "UPDATE chats SET updated_at = strftime('%s','now'), head_id = ?2,
+                archived = archived AND NOT ?3
+             WHERE id = ?1 RETURNING updated_at",
+            params![chat_id, id, role == Role::User],
+            |r| r.get(0),
         )?;
         Ok(Message {
             id,
@@ -924,6 +1044,8 @@ impl Db {
             account_name: account.map(|a| a.name.clone()),
             detail: false,
             answer_at: 0,
+            created_at,
+            bookmarked: false,
         })
     }
 
@@ -1040,9 +1162,11 @@ impl Db {
                 UNION ALL
                 SELECT m.id, m.parent_id FROM shown s JOIN messages m ON m.id = s.parent_id)
              SELECT m.id, m.chat_id, m.role, m.content, m.account_id, m.account_name,
-                    d.message_id IS NOT NULL, m.answer_at
+                    d.message_id IS NOT NULL, m.answer_at, m.created_at,
+                    b.message_id IS NOT NULL
              FROM shown s JOIN messages m ON m.id = s.id
              LEFT JOIN tool_details d ON d.message_id = m.id
+             LEFT JOIN bookmarks b ON b.message_id = m.id
              ORDER BY m.id",
         )?;
         let rows = stmt.query_map(params![chat_id], |r| {
@@ -1055,6 +1179,8 @@ impl Db {
                 account_name: r.get(5)?,
                 detail: r.get(6)?,
                 answer_at: usize::try_from(r.get::<_, i64>(7)?).unwrap_or(0),
+                created_at: r.get(8)?,
+                bookmarked: r.get(9)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -1939,6 +2065,78 @@ mod tests {
         assert!(db.chat_options().unwrap().is_empty());
         db.set_draft(chat.id, Some("d")).unwrap();
         assert_eq!(db.draft(chat.id).unwrap().as_deref(), Some("d"));
+    }
+
+    #[test]
+    fn chats_from_before_pins_get_them() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE chats (id INTEGER PRIMARY KEY, title TEXT NOT NULL,
+                created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO chats (id, title, updated_at) VALUES (1, 'old', 7);",
+        )
+        .unwrap();
+        let db = Db::init(conn, None).unwrap();
+        let old = &db.list_chats().unwrap()[0];
+        assert!(!old.pinned && !old.archived && old.tags.is_empty());
+        assert_eq!(old.updated_at, 7);
+        db.set_chat_pinned(1, true).unwrap();
+        assert!(db.list_chats().unwrap()[0].pinned);
+    }
+
+    #[test]
+    fn an_archived_chat_comes_back_when_the_user_writes_in_it() {
+        let db = Db::open_in_memory().unwrap();
+        let chat = db.create_chat("t").unwrap().id;
+        let archived = || db.list_chats().unwrap()[0].archived;
+        db.set_chat_archived(chat, true).unwrap();
+        db.add_message(chat, Role::Assistant, "still busy", None)
+            .unwrap();
+        assert!(archived());
+        db.add_message(chat, Role::User, "one more thing", None)
+            .unwrap();
+        assert!(!archived());
+    }
+
+    #[test]
+    fn tags_are_replaced_and_go_with_their_chat() {
+        let db = Db::open_in_memory().unwrap();
+        let chat = db.create_chat("t").unwrap().id;
+        let tags = |list: &[&str]| list.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        db.set_chat_tags(chat, &tags(&["Work", "bug", "work"]))
+            .unwrap();
+        assert_eq!(db.list_chats().unwrap()[0].tags, ["bug", "Work"]);
+        assert_eq!(db.search_chats("t").unwrap()[0].tags, ["bug", "Work"]);
+        db.set_chat_tags(chat, &tags(&["tea"])).unwrap();
+        assert_eq!(db.list_chats().unwrap()[0].tags, ["tea"]);
+        db.delete_chat(chat).unwrap();
+        let left = "SELECT count(*) FROM chat_tags";
+        let left: i64 = db.conn.query_row(left, [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn bookmarks_are_found_over_all_chats_and_versions() {
+        let db = Db::open_in_memory().unwrap();
+        let (a, b) = (db.create_chat("a").unwrap(), db.create_chat("b").unwrap());
+        let one = db.add_message(a.id, Role::User, "one", None).unwrap();
+        let two = db.add_message(b.id, Role::User, "two", None).unwrap();
+        assert!(one.created_at > 0 && !one.bookmarked);
+        db.set_bookmark(one.id, true).unwrap();
+        db.set_bookmark(one.id, true).unwrap();
+        db.set_bookmark(two.id, true).unwrap();
+        assert!(db.messages(a.id).unwrap()[0].bookmarked);
+        // Another version takes its place in the chat, not in the bookmarks.
+        db.rewind_chat(a.id, one.id).unwrap();
+        db.add_message(a.id, Role::User, "other", None).unwrap();
+        let found = |db: &Db| -> Vec<(i64, i64)> {
+            let all = db.bookmarks().unwrap();
+            all.iter().map(|b| (b.chat, b.message)).collect()
+        };
+        assert_eq!(found(&db), [(b.id, two.id), (a.id, one.id)]);
+        db.delete_chat(b.id).unwrap();
+        db.set_bookmark(one.id, false).unwrap();
+        assert!(found(&db).is_empty());
     }
 
     #[test]

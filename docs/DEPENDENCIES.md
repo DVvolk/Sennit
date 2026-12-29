@@ -23,6 +23,10 @@ another dependency pulls it in anyway, so it costs no extra build time or size.
 
 `sha2` and `flate2` in lsp (both already in the tree; check a download, unpack `.gz`) and `zip` with only its deflate feature (clangd and all Windows downloads are zip files; Linux has no unzip program one can count on, and it refuses paths that lead outside the folder).
 
+## Times in the chat
+
+`jiff` in ui (local time and dates; already in the tree through `trash`). It reads the system's time zone; on Windows it brings its own list of zones.
+
 ## Search and file style
 
 `regex` (project search patterns; already in the tree through gpui), `ignore` (walks folders the way git sees them, `.gitignore` rules are too subtle to write by hand; was already built for a proc macro) and `globset` (comes with `ignore`; `.editorconfig` section names) in ui.

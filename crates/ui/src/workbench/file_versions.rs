@@ -632,6 +632,8 @@ mod tests {
             account_name: None,
             detail: false,
             answer_at: 0,
+            created_at: 0,
+            bookmarked: false,
         }
     }
 

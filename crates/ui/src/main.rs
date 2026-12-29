@@ -9,6 +9,7 @@ mod attempts;
 mod bars;
 mod brand;
 mod bridge;
+mod chat_times;
 mod colors;
 mod composer;
 mod disk_changes;

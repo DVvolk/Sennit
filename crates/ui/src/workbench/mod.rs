@@ -22,6 +22,8 @@ mod chat_extras;
 mod chat_find;
 pub(crate) use chat_find::{EndOfChat, FindInChat, NextOwnMessage, PreviousOwnMessage};
 mod chat_log;
+mod chat_marks;
+pub(crate) use chat_marks::ShowBookmarks;
 mod chat_rename;
 mod chat_rows;
 mod chat_tabs;
@@ -617,6 +619,8 @@ pub struct Workbench {
     /// A list of places (references, problems) shown in the palette: title and
     /// (file, 0-based line, label).
     pub(crate) palette_locations: Option<(String, Vec<Place>)>,
+    /// Any other list in the palette.
+    pub(crate) palette_picks: Option<palette::Picks>,
     /// The palette lists names (outline or project search) instead of commands.
     pub(crate) palette_symbols: Option<symbols::SymbolList>,
     /// The Go to line box, while open.
@@ -842,6 +846,12 @@ pub struct Workbench {
     pub(crate) chat_home: Option<PathBuf>,
     /// The chat list shows the chats of every project.
     pub(crate) all_chats: bool,
+    /// The chat list shows the archived chats instead of the others.
+    pub(crate) archive_shown: bool,
+    /// What the chat list is searched for.
+    pub(crate) chat_query: chat_marks::Query,
+    /// Every tag a chat has.
+    pub(crate) chat_tags: Vec<String>,
     /// The chat's "Agent changed N files" panel shows only its header (setting `changes_folded`).
     pub(crate) changes_folded: bool,
     /// The Agent view: whether it is shown and what it remembers, and the JSON last written.
@@ -1074,6 +1084,7 @@ impl Workbench {
             })
             .collect();
         let chats = db.list_chats().unwrap_or_default();
+        let chat_tags = chat_marks::all_tags(&chats);
         let sub_parents = subagents::parents(&chats).collect();
         let allow_edits = db.get_setting("allow_edits").ok().flatten().as_deref() != Some("off");
         let workspace = db
@@ -1214,6 +1225,7 @@ impl Workbench {
             tick_count: 0,
             palette_files: None,
             palette_locations: None,
+            palette_picks: None,
             palette_symbols: None,
             go_to_line: None,
             side_pane: None,
@@ -1364,6 +1376,9 @@ impl Workbench {
             session_saved: Default::default(),
             chat_home: None,
             all_chats: false,
+            archive_shown: false,
+            chat_query: Default::default(),
+            chat_tags,
             restoring: false,
             changes_folded: false,
             agent_view: Default::default(),
@@ -1724,6 +1739,7 @@ impl Render for Workbench {
         let root = rail::register(root, cx);
         let root = composer_menu::register(root, cx);
         let root = chat_find::register(root, cx);
+        let root = chat_marks::register(root, cx);
         symbols::register(
             appearance::register(signature::register(lsp_glue::register(root, cx), cx), cx),
             cx,

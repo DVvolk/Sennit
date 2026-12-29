@@ -1,4 +1,6 @@
 use super::bars_view::Which;
+use super::chat_marks::Scope;
+use super::chat_rename::Part;
 use super::chat_tabs::ChatState;
 use super::files::file_name;
 use super::fs_ops::{DragGhost, DraggedPath};
@@ -121,23 +123,31 @@ impl Workbench {
             .px_2()
             .pb_2();
         let project = self.project();
-        let groups = super::subagents::grouped(&self.chats);
-        let total = groups.len();
-        let here: Vec<_> = groups
-            .into_iter()
-            .filter(|(c, _)| super::project::listed(c.folder.as_deref(), project.as_deref()))
-            .collect();
-        let elsewhere = total - here.len();
-        let groups = if self.all_chats {
-            super::subagents::grouped(&self.chats)
-        } else {
-            here
+        let here = Scope {
+            project: project.as_deref(),
+            archive: self.archive_shown,
+            query: &self.chat_query,
         };
+        let everywhere = Scope {
+            project: None,
+            ..here
+        };
+        let mut groups = super::subagents::grouped(&self.chats);
+        groups.retain(|(c, _)| everywhere.shows(c));
+        let elsewhere = groups.iter().filter(|(c, _)| !here.shows(c)).count();
+        if !self.all_chats {
+            groups.retain(|(c, _)| here.shows(c));
+        }
+        // Pinned ones first; both parts keep their order.
+        groups.sort_by_key(|(c, _)| !c.pinned);
+        let archived = self.chats.iter().filter(|c| c.archived).count();
         // While searching everything found is unfolded.
-        let searching = !self.search_input.read(cx).value().trim().is_empty();
+        let searching = !self.chat_query.text.is_empty();
+        let looking = searching || !self.chat_query.tags.is_empty();
         if groups.is_empty() {
-            let text = match (searching, project.is_some()) {
+            let text = match (looking, project.is_some()) {
                 (true, _) => "Nothing found.",
+                _ if self.archive_shown => "Nothing archived here.",
                 (false, true) => "No chats in this project yet.",
                 (false, false) => "No conversations yet.",
             };
@@ -159,6 +169,23 @@ impl Workbench {
                 }
             }
         }
+        let archive = (!looking && (archived > 0 || self.archive_shown)).then(|| {
+            let (icon, text) = if self.archive_shown {
+                (IconName::ArrowLeft, "Back to the chats".to_string())
+            } else {
+                (IconName::Archive, format!("Archived ({archived})"))
+            };
+            Button::new("chat-archive")
+                .ghost()
+                .small()
+                .w_full()
+                .icon(Icon::new(icon))
+                .label(text)
+                .on_click(cx.listener(|this, _, _w, cx| {
+                    this.archive_shown = !this.archive_shown;
+                    cx.notify();
+                }))
+        });
         let scope = (elsewhere > 0).then(|| {
             let text = if self.all_chats {
                 "Only show this project".to_string()
@@ -168,22 +195,24 @@ impl Workbench {
                     n => format!("Show {n} chats from elsewhere"),
                 }
             };
+            Button::new("chat-scope")
+                .ghost()
+                .small()
+                .w_full()
+                .label(text)
+                .on_click(cx.listener(|this, _, _w, cx| {
+                    this.all_chats = !this.all_chats;
+                    cx.notify();
+                }))
+        });
+        let foot = (scope.is_some() || archive.is_some()).then(|| {
             div()
                 .flex_none()
                 .p_2()
                 .border_t_1()
                 .border_color(theme.border)
-                .child(
-                    Button::new("chat-scope")
-                        .ghost()
-                        .small()
-                        .w_full()
-                        .label(text)
-                        .on_click(cx.listener(|this, _, _w, cx| {
-                            this.all_chats = !this.all_chats;
-                            cx.notify();
-                        })),
-                )
+                .children(scope)
+                .children(archive)
         });
         div()
             .size_full()
@@ -191,11 +220,25 @@ impl Workbench {
             .flex_col()
             .child(
                 self.sidebar_header(
-                    "Chats",
-                    div().flex().items_center().child(
-                        icon_button("new-chat", IconName::Plus, "New chat")
-                            .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx))),
-                    ),
+                    if self.archive_shown {
+                        "Archived chats"
+                    } else {
+                        "Chats"
+                    },
+                    div()
+                        .flex()
+                        .items_center()
+                        .child(
+                            icon_button("bookmarks", IconName::Bookmark, "Bookmarked messages")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.show_bookmarks(window, cx)
+                                })),
+                        )
+                        .child(
+                            icon_button("new-chat", IconName::Plus, "New chat").on_click(
+                                cx.listener(|this, _, window, cx| this.new_chat(window, cx)),
+                            ),
+                        ),
                     &theme,
                 ),
             )
@@ -205,8 +248,9 @@ impl Workbench {
                     .pb_2()
                     .child(Input::new(&self.search_input).prefix(glyph(IconName::Search, &theme))),
             )
+            .children(self.tag_row(cx))
             .child(list)
-            .children(scope)
+            .children(foot)
     }
 
     /// One chat in the list. `fold`: how many subagent chats it holds, and whether they show.
@@ -222,6 +266,13 @@ impl Workbench {
             return row;
         }
         let me = cx.entity().downgrade();
+        let for_menu = chat.clone();
+        let when = crate::chat_times::short(chat.updated_at, crate::usage::now());
+        let kept = match (chat.pinned, chat.archived) {
+            (true, _) => Some(IconName::Pin),
+            (_, true) if !self.archive_shown => Some(IconName::Archive),
+            _ => None,
+        };
         let selected = self.current == Some(id) && self.screen == Screen::Workbench;
         let working = self.working_subagents(Some(id));
         let is_sub = chat.parent.is_some();
@@ -274,6 +325,12 @@ impl Workbench {
                 self.chat_mark(Some(id), &theme)
                     .or_else(|| is_sub.then(|| div().flex_none().w(px(12.)).into_any_element())),
             )
+            .children(kept.map(|icon| {
+                Icon::new(icon)
+                    .with_size(gpui_kit::component::Size::XSmall)
+                    .flex_none()
+                    .text_color(theme.muted_foreground)
+            }))
             .child(
                 div()
                     .flex_1()
@@ -281,6 +338,15 @@ impl Workbench {
                     .truncate()
                     .child(chat.title.clone()),
             )
+            .children((!chat.tags.is_empty()).then(|| {
+                div()
+                    .flex_none()
+                    .max_w(px(80.))
+                    .truncate()
+                    .text_xs()
+                    .text_color(theme.primary)
+                    .child(super::chat_marks::shown_tags(&chat.tags))
+            }))
             // With the room of the Agent view the mark is also said in words.
             .children(
                 self.agent_view
@@ -318,29 +384,55 @@ impl Workbench {
                     .text_color(theme.muted_foreground)
                     .child(count)
             }))
+            // The time makes room for the buttons while the mouse is here.
             .child(
                 div()
-                    .invisible()
-                    .group_hover("chat-row", |s| s.visible())
-                    .flex()
+                    .relative()
+                    .flex_none()
                     .child(
-                        icon_button(("rename", id as usize), IconName::Pencil, "Rename chat")
-                            .xsmall()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.begin_chat_rename(id, window, cx)
-                            })),
+                        div()
+                            .invisible()
+                            .group_hover("chat-row", |s| s.visible())
+                            .flex()
+                            .child(
+                                icon_button(
+                                    ("rename", id as usize),
+                                    IconName::Pencil,
+                                    "Rename chat",
+                                )
+                                .xsmall()
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.begin_chat_edit(id, Part::Name, window, cx)
+                                    },
+                                )),
+                            )
+                            .child(
+                                icon_button(("del", id as usize), IconName::Trash, "Delete chat")
+                                    .xsmall()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.delete_chat(id, window, cx)
+                                    })),
+                            ),
                     )
                     .child(
-                        icon_button(("del", id as usize), IconName::Trash, "Delete chat")
-                            .xsmall()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.delete_chat(id, window, cx)
-                            })),
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .pr_1()
+                            .text_xs()
+                            .whitespace_nowrap()
+                            .text_color(theme.muted_foreground)
+                            .group_hover("chat-row", |s| s.invisible())
+                            .child(when),
                     ),
             )
-            .context_menu(move |menu, _w, _cx| super::chat_rename::chat_menu(menu, id, &me))
+            .context_menu(move |menu, _w, _cx| super::chat_rename::chat_menu(menu, &for_menu, &me))
             .into_any_element()
     }
 

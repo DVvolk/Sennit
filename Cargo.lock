@@ -8044,6 +8044,7 @@ dependencies = [
  "gpui-kit",
  "ignore",
  "image",
+ "jiff 1.1.1",
  "lsp",
  "lsp-types",
  "regex",

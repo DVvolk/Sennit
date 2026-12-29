@@ -317,6 +317,10 @@ mod tests {
             title: format!("c{id}"),
             parent,
             folder: None,
+            pinned: false,
+            archived: false,
+            tags: Vec::new(),
+            updated_at: 0,
         }
     }
 

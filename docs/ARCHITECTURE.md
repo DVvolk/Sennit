@@ -329,6 +329,11 @@ Text arrives in bursts, so the log shows it at an even pace, about a quarter of 
 
 Setting highlights draws the log again, so `Find::mark` only touches messages whose marks changed. A running reply is found once it is stored.
 
+### Order in many chats
+Pins and the archive are columns of `chats`, tags and bookmarks tables of their own (`chat_tags`, `bookmarks`). None of them counts as activity, so a chat keeps its place in the list. `add_message` takes a chat out of the archive when the user writes in it. `workbench/chat_marks.rs` decides what the list shows (`Scope`): the archive only when asked for, but a search always goes through it. `#tag` in the search box counts as a tag only if a chat has it (`Query`); pressing a tag just changes that text.
+
+A bookmark belongs to a message in any version of a chat; `open_message` switches to that version first. Times are formatted in `chat_times.rs` in the local time zone. The line with a new day is part of the row below it, so the heights in `Rows` stay right.
+
 ### Colors of accounts
 `account_colors.rs` keeps a color name per account id in the setting `account_colors`; the theme says what the name looks like. Messages only hold the account's name, so the log looks colors up by name, and a removed account's replies get the accent color. Removing an account also removes its color, because SQLite may give the next account the same id.
 

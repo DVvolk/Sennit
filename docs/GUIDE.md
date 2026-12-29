@@ -102,6 +102,12 @@ Search in the open chat with Ctrl+F (or the magnifying glass above it): Enter go
 to newer ones. A chat opened while you search the chat list opens right at what you searched for.
 Alt+PageUp and Alt+PageDown go to your previous and next message. When you have scrolled up, small buttons do the
 same, and one takes you to the end; it says "New messages" when something came in.
+Right-click a chat in the list to pin it to the top, give it tags or archive it. Press a tag below the search
+box, or type `#tag`, to see only those chats. Archived chats are behind a button below the list, turn up when you
+search, and come back when you write in them. The bookmark button on a message marks it; Ctrl+Shift+B (or the
+bookmark above the chat list) lists the bookmarks of all chats and takes you there.
+Replies show when they were written, your own messages when you point at them, and a line marks each new day.
+Settings > Chat and agent can turn that off.
 The chat follows a reply as it grows. Scroll up and it stays where you are; scroll to the end to follow again.
 If the app crashes during a reply, what was written so far is back in the chat at the next start.
 When Claude has a question, you click an answer, or type your own, and the same reply goes on.

@@ -1,4 +1,6 @@
-//! Renaming a chat in the chat list: its row becomes a text box. Also the row's right-click menu.
+//! Changing the name or the tags of a chat in the chat list: its row becomes a text box. Also
+//! the row's right-click menu.
+use super::chat_marks::{read_tags, shown_tags};
 use super::Workbench;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
@@ -10,9 +12,17 @@ use gpui_kit::*;
 /// Longest name kept, in characters.
 const MAX_NAME: usize = 200;
 
-/// The chat whose name is being edited.
+/// What of a chat is edited in its row.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Part {
+    Name,
+    Tags,
+}
+
+/// The chat whose name or tags are being edited.
 pub(crate) struct Renaming {
     pub chat: i64,
+    part: Part,
     input: Entity<InputState>,
     _events: Subscription,
 }
@@ -25,40 +35,75 @@ fn clean_name(text: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
-pub(crate) fn chat_menu(menu: PopupMenu, id: i64, me: &WeakEntity<Workbench>) -> PopupMenu {
-    let (rename, delete) = (me.clone(), me.clone());
-    menu.item(
-        PopupMenuItem::new("Rename…")
-            .icon(Icon::new(IconName::Pencil))
+/// The right-click menu of `chat` in the list.
+pub(crate) fn chat_menu(
+    mut menu: PopupMenu,
+    chat: &store::Chat,
+    me: &WeakEntity<Workbench>,
+) -> PopupMenu {
+    type Act = fn(&mut Workbench, i64, &mut Window, &mut Context<Workbench>);
+    let id = chat.id;
+    let entry = |label: &'static str, icon: IconName, act: Act| {
+        let me = me.clone();
+        PopupMenuItem::new(label)
+            .icon(Icon::new(icon))
             .on_click(move |_, window, cx| {
-                rename
-                    .update(cx, |this, cx| this.begin_chat_rename(id, window, cx))
-                    .ok();
-            }),
-    )
-    .separator()
-    .item(
-        PopupMenuItem::new("Delete chat")
-            .icon(Icon::new(IconName::Trash))
-            .on_click(move |_, window, cx| {
-                delete
-                    .update(cx, |this, cx| this.delete_chat(id, window, cx))
-                    .ok();
-            }),
-    )
+                me.update(cx, |this, cx| act(this, id, window, cx)).ok();
+            })
+    };
+    // Those of a subagent go with the chat it belongs to.
+    let main = chat.parent.is_none();
+    if main {
+        let (label, icon) = match chat.pinned {
+            true => ("Unpin", IconName::PinOff),
+            false => ("Pin to the top", IconName::Pin),
+        };
+        menu = menu.item(entry(label, icon, |this, id, _, cx| {
+            this.toggle_pin(id, cx)
+        }));
+    }
+    menu = menu.item(entry("Rename…", IconName::Pencil, |this, id, w, cx| {
+        this.begin_chat_edit(id, Part::Name, w, cx)
+    }));
+    if main {
+        let (label, icon) = match chat.archived {
+            true => ("Take out of the archive", IconName::ArchiveRestore),
+            false => ("Archive", IconName::Archive),
+        };
+        menu = menu
+            .item(entry("Tags…", IconName::Tag, |this, id, w, cx| {
+                this.begin_chat_edit(id, Part::Tags, w, cx)
+            }))
+            .item(entry(label, icon, |this, id, w, cx| {
+                this.toggle_archived(id, w, cx)
+            }));
+    }
+    menu.separator().item(entry(
+        "Delete chat",
+        IconName::Trash,
+        Workbench::delete_chat,
+    ))
 }
 
 impl Workbench {
-    pub(crate) fn begin_chat_rename(
+    pub(crate) fn begin_chat_edit(
         &mut self,
         id: i64,
+        part: Part,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // One still open is saved, as when clicking away from it.
         self.finish_chat_rename(cx);
-        let title = self.chat_title(id);
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(title));
+        let (now, hint) = match part {
+            Part::Name => (self.chat_title(id), ""),
+            Part::Tags => (shown_tags(&self.tags_of(id)), "Tags, such as: bug work"),
+        };
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(hint)
+                .default_value(now)
+        });
         let events = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _w, cx| {
             if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                 this.finish_chat_rename(cx);
@@ -66,6 +111,7 @@ impl Workbench {
         });
         self.renaming = Some(Renaming {
             chat: id,
+            part,
             input: input.clone(),
             _events: events,
         });
@@ -73,19 +119,29 @@ impl Workbench {
         window.defer(cx, move |window, cx| {
             input.update(cx, |s, cx| {
                 s.focus(window, cx);
-                let all = 0..s.value().len();
-                s.set_selections(vec![(all, false)], cx);
+                let end = s.value().len();
+                // Tags are mostly added to.
+                let from = if part == Part::Name { 0 } else { end };
+                s.set_selections(vec![(from..end, false)], cx);
             });
         });
         cx.notify();
     }
 
-    /// Saves the name being typed. An empty one leaves the chat as it was.
+    /// Saves what is being typed. An empty name leaves the chat as it was.
     fn finish_chat_rename(&mut self, cx: &mut Context<Self>) {
         let Some(r) = self.renaming.take() else {
             return;
         };
         cx.notify();
+        if r.part == Part::Tags {
+            let tags = read_tags(&r.input.read(cx).value());
+            if let Err(e) = self.db.set_chat_tags(r.chat, &tags) {
+                self.notice = format!("Could not save the tags: {e}");
+            }
+            self.refresh_chats(cx);
+            return;
+        }
         let Some(name) = clean_name(&r.input.read(cx).value()) else {
             return;
         };

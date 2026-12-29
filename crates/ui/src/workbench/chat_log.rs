@@ -7,6 +7,7 @@
 //! near the visible part are drawn (`chat_rows.rs`).
 use super::chat::CHAT_WINDOW;
 use super::chat_find::Finder;
+use super::chat_marks::bookmark_button;
 use super::chat_rows::{heights_between, Look, Part, Rows};
 use super::choices::is_answer;
 use super::reply_acts::reply_text;
@@ -14,6 +15,7 @@ use super::reveal::{Follow, Reveal, TICK};
 use super::tool_view::{Call, Opened};
 use super::Workbench;
 use crate::account_colors::avatar;
+use crate::chat_times;
 use crate::reply_links::linkify;
 use crate::reply_parts::{answer_apart, quoted, split_at_tools};
 use crate::shape::Corners as _;
@@ -25,6 +27,7 @@ use gpui_kit::component::text::{TextView, TextViewMotion};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use jiff::civil::Date;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
@@ -56,8 +59,10 @@ struct Shared {
     style: Style,
     /// The colors of accounts, by name.
     colors: HashMap<String, Hsla>,
-    /// The own message that was gone to.
+    /// The message that was gone to.
     gone_to: Option<i64>,
+    /// Messages say when they were written.
+    times: bool,
     scroll: ScrollHandle,
 }
 
@@ -258,6 +263,7 @@ impl Render for ChatLog {
                 .is_some_and(|m| m.role == Role::Assistant);
             let first = wb.messages.len().saturating_sub(wb.chat_visible);
             let show_tools = wb.settings.bool("show_tool_calls");
+            let times = wb.settings.bool("chat_times");
             let previews = show_tools && wb.settings.bool("code_previews");
             let style = Style::of(&wb.settings.text("chat_style"));
             let width = wb
@@ -273,6 +279,7 @@ impl Render for ChatLog {
                 style,
                 colors: colors.collect(),
                 gone_to: self.finder.own,
+                times,
                 scroll: self.scroll.clone(),
             };
             let chat_font = px(wb.settings.int("chat_font_size") as f32);
@@ -332,6 +339,7 @@ impl Render for ChatLog {
                     chat: wb.current,
                     show_tools,
                     previews,
+                    times,
                     style,
                     font: chat_font,
                     theme_font: theme.font_size,
@@ -343,16 +351,26 @@ impl Render for ChatLog {
             self.rows.place(&ids, gap + head, gap);
             let screen = self.scroll.bounds().size.height.as_f32();
             // Only what is drawn is copied.
-            let messages: Vec<Shown> = self
+            let today = chat_times::day(crate::usage::now());
+            let messages: Vec<(Shown, Option<String>)> = self
                 .rows
                 .parts(&ids, top..top + screen, gap, window, cx)
                 .into_iter()
                 .map(|part| match part {
-                    Part::Row(i) => match &items[i] {
-                        Item::Message(at) => Shown::Message(shown[*at].clone()),
-                        Item::Calls(range) => Shown::Calls(shown[range.clone()].to_vec()),
-                    },
-                    Part::Space(height) => Shown::Space(px(height)),
+                    Part::Row(i) => {
+                        let at = items[i].first();
+                        let before = match i {
+                            0 => first.checked_sub(1).map(|n| &wb.messages[n]),
+                            _ => Some(&shown[items[i - 1].first()]),
+                        };
+                        let day = times.then(|| new_day(before, &shown[at], today)).flatten();
+                        let row = match &items[i] {
+                            Item::Message(at) => Shown::Message(shown[*at].clone()),
+                            Item::Calls(range) => Shown::Calls(shown[range.clone()].to_vec()),
+                        };
+                        (row, day)
+                    }
+                    Part::Space(height) => (Shown::Space(px(height)), None),
                 })
                 .collect();
             (
@@ -403,7 +421,8 @@ impl Render for ChatLog {
         }
         let mut all = true;
         let texts = self.rows.text_count();
-        for shown in &messages {
+        for (shown, day) in &messages {
+            let day = |row| with_day(row, day.as_deref(), &theme);
             let m = match shown {
                 Shown::Message(m) => m,
                 Shown::Calls(calls) => {
@@ -411,7 +430,8 @@ impl Render for ChatLog {
                     let db = &wb.read(cx).db;
                     let of = |m| Call::stored(m, previews, &mut self.opened, db);
                     let calls = calls.iter().map(of).collect();
-                    log = log.child(self.calls_view(calls, &folder, &theme, window, cx));
+                    let calls = self.calls_view(calls, &folder, &theme, window, cx);
+                    log = log.child(day(calls));
                     continue;
                 }
                 Shown::Space(height) => {
@@ -428,7 +448,8 @@ impl Render for ChatLog {
             };
             children.push(Some(m.id));
             let row = message_row(m, acts, &look, &mut self.rows, &self.wb, cx);
-            log = log.child(super::versions::with_versions(row, m, idle, &self.wb, cx));
+            let row = super::versions::with_versions(row, m, idle, &self.wb, cx);
+            log = log.child(day(row));
         }
         if let Some(line) = super::versions::left_behind(idle, &self.wb, cx) {
             children.push(None);
@@ -508,10 +529,7 @@ impl Render for ChatLog {
                 usize::MAX,
                 run.account,
                 body,
-                HoverButtons {
-                    copy: None,
-                    extra: Vec::new(),
-                },
+                HoverButtons::default(),
                 true,
                 &look,
                 cx,
@@ -663,6 +681,13 @@ fn message_row(
             };
             let id = m.id;
             let mut extra = super::versions::buttons(m, acts.idle, wb, cx);
+            let bookmark = bookmark_button(m, cx);
+            let mut marked = None;
+            if m.bookmarked {
+                marked = Some(bookmark);
+            } else {
+                extra.insert(0, bookmark);
+            }
             if acts.edit {
                 extra.push(
                     icon_button(
@@ -700,6 +725,8 @@ fn message_row(
                 HoverButtons {
                     copy: Some(content),
                     extra,
+                    marked,
+                    time: Some(m.created_at).filter(|t| look.times && *t > 0),
                 },
                 assistant,
                 look,
@@ -818,6 +845,12 @@ impl Workbench {
             (last.id, last.content.len()).hash(&mut h);
         }
         self.versions.hash(&mut h);
+        for m in self.messages.iter().filter(|m| m.bookmarked) {
+            m.id.hash(&mut h);
+        }
+        self.settings.bool("chat_times").hash(&mut h);
+        // "Today" becomes "Yesterday" at midnight.
+        chat_times::day(crate::usage::now()).hash(&mut h);
         for p in self.waiting_messages() {
             (p.text, p.queued).hash(&mut h);
         }
@@ -877,9 +910,52 @@ impl Workbench {
 }
 
 /// The buttons a message shows while hovered: copy (with the text to copy) and any others.
+#[derive(Default)]
 struct HoverButtons {
     copy: Option<String>,
     extra: Vec<AnyElement>,
+    /// The button of a bookmarked message, which always shows.
+    marked: Option<AnyElement>,
+    /// When it was written.
+    time: Option<i64>,
+}
+
+/// The day `m` was written on, when `before` was written on another one. A chat that starts
+/// today does not say so.
+fn new_day(before: Option<&Message>, m: &Message, today: Option<Date>) -> Option<String> {
+    let known = |m: &Message| {
+        let secs = Some(m.created_at).filter(|t| *t > 0)?;
+        chat_times::day(secs)
+    };
+    let (day, today) = (known(m)?, today?);
+    let last = match before {
+        Some(before) => known(before)?,
+        None => today,
+    };
+    (day != last).then(|| chat_times::day_name(day, today))
+}
+
+/// `row` below a line with the name of a day.
+fn with_day(row: AnyElement, day: Option<&str>, theme: &Theme) -> AnyElement {
+    let Some(day) = day else {
+        return row;
+    };
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap_5()
+        .child(
+            div()
+                .flex()
+                .justify_center()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.muted_foreground)
+                .child(day.to_string()),
+        )
+        .child(row)
+        .into_any_element()
 }
 
 /// One chat message: a reply with the account's avatar and name on top, or one of yours,
@@ -894,7 +970,23 @@ fn bubble(
     cx: &mut Context<ChatLog>,
 ) -> AnyElement {
     let theme = &look.theme;
-    let HoverButtons { copy, extra } = buttons;
+    let HoverButtons {
+        copy,
+        extra,
+        marked,
+        time,
+    } = buttons;
+    let time = time.map(|secs| {
+        div()
+            .id(("time", id))
+            .flex_none()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(chat_times::clock(secs))
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(chat_times::full(secs)).build(window, cx)
+            })
+    });
     let group = SharedString::from(format!("msg-{id}"));
     let copy_button = |text: String, tip: &'static str| {
         div()
@@ -921,11 +1013,15 @@ fn bubble(
                 div()
                     .flex()
                     .flex_none()
+                    .items_center()
+                    .gap_1()
                     .invisible()
                     .group_hover(group.clone(), |s| s.visible())
-                    .children(extra),
+                    .children(time)
+                    .child(div().flex().children(extra)),
             )
             .children(copy.map(|text| copy_button(text, "Copy message")))
+            .children(marked)
             .child(
                 div()
                     .max_w(relative(0.88))
@@ -971,9 +1067,19 @@ fn bubble(
     let mut header = div().flex().items_center().h(px(24.)).child(
         div()
             .flex_1()
-            .text_sm()
-            .font_weight(FontWeight::MEDIUM)
-            .child(who),
+            .min_w_0()
+            .flex()
+            .items_baseline()
+            .gap_2()
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(who),
+            )
+            .children(time),
     );
     header = header.child(
         div()
@@ -993,6 +1099,7 @@ fn bubble(
             },
         ));
     }
+    header = header.children(marked);
     div()
         .group(group)
         .w_full()
@@ -1068,6 +1175,8 @@ mod tests {
             account_name: None,
             detail: false,
             answer_at: 0,
+            created_at: 0,
+            bookmarked: false,
         })
         .collect();
         let one = Item::Message;
@@ -1076,6 +1185,32 @@ mod tests {
             [one(0), Item::Calls(1..3), one(3), Item::Calls(4..5), one(5)]
         );
         assert_eq!(items(&messages, false), [one(0), one(3), one(5)]);
+    }
+
+    #[core::prelude::v1::test]
+    fn a_day_is_named_where_it_begins() {
+        const DAY: i64 = 86_400;
+        let now = 1_772_452_800;
+        let at = |created_at| Message {
+            id: 1,
+            chat_id: 1,
+            role: Role::User,
+            content: String::new(),
+            account_id: None,
+            account_name: None,
+            detail: false,
+            answer_at: 0,
+            created_at,
+            bookmarked: false,
+        };
+        let today = crate::chat_times::day(now);
+        let name =
+            |before: Option<i64>, m: i64| super::new_day(before.map(at).as_ref(), &at(m), today);
+        assert_eq!(name(None, now), None);
+        assert_eq!(name(None, now - DAY).as_deref(), Some("Yesterday"));
+        assert_eq!(name(Some(now - DAY), now).as_deref(), Some("Today"));
+        assert_eq!(name(Some(now), now), None);
+        assert_eq!(name(Some(now), 0), None, "not known");
     }
 
     #[core::prelude::v1::test]

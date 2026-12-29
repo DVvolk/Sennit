@@ -67,6 +67,8 @@ mod tests {
             account_name: account.map(str::to_owned),
             detail: false,
             answer_at: 0,
+            created_at: 0,
+            bookmarked: false,
         }
     }
 

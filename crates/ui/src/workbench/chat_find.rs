@@ -63,7 +63,7 @@ pub(super) struct Finder {
     /// The messages or their texts are not those that were searched.
     pub stale: bool,
     target: Option<Target>,
-    /// The own message that was gone to last, until the user scrolls.
+    /// The message that was gone to last, until the user scrolls.
     pub own: Option<i64>,
     /// The end of the chat when it was last in view.
     seen: (Option<i64>, usize),
@@ -310,6 +310,11 @@ impl ChatLog {
         cx.notify();
     }
 
+    pub(super) fn go_to_message(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.go_to(Target::Message(id), id, cx);
+        self.finder.own = Some(id);
+    }
+
     /// The user's message above or below the last one gone to, or else the visible part.
     pub(super) fn step_own(&mut self, up: bool, cx: &mut Context<Self>) {
         let Some(wb) = self.wb.upgrade() else {
@@ -325,10 +330,7 @@ impl ChatLog {
         let top = -self.scroll.offset().y.as_f32();
         let view = top..top + self.scroll.bounds().size.height.as_f32();
         match step_own(&own, self.finder.own, view, up) {
-            Some(id) => {
-                self.go_to(Target::Message(id), id, cx);
-                self.finder.own = Some(id);
-            }
+            Some(id) => self.go_to_message(id, cx),
             None if !up => self.go_to_end(cx),
             None => {}
         }
@@ -512,7 +514,7 @@ impl Workbench {
     /// searched for, if it says so.
     pub(crate) fn open_found_chat(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         self.select_chat(id, window, cx);
-        let query = self.search_input.read(cx).value().trim().to_string();
+        let query = self.chat_query.text.clone();
         let said = |m: &Message| {
             searched(m) && !match_ranges(&unmarked(&m.content, &query), &query).is_empty()
         };
@@ -526,6 +528,35 @@ impl Workbench {
                 log.open_find(Some(id), Some(query), window, cx)
             })
             .ok();
+        });
+    }
+
+    /// Opens a chat at a message, also when that is in a version that is not on screen.
+    pub(crate) fn open_message(
+        &mut self,
+        chat: i64,
+        message: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_chat(chat, window, cx);
+        let here = |this: &Self| this.messages.iter().any(|m| m.id == message);
+        if !here(self) {
+            self.show_version(message, cx);
+        }
+        if !here(self) {
+            if self.notice.is_empty() {
+                self.notice = "That message is in another version of this chat. \
+                               Wait until the reply is done to go to it."
+                    .into();
+            }
+            return;
+        }
+        // After the log went to the end, as it does for each chat that is opened.
+        let log = self.chat_log.downgrade();
+        window.on_next_frame(move |_, cx| {
+            log.update(cx, |log, cx| log.go_to_message(message, cx))
+                .ok();
         });
     }
 

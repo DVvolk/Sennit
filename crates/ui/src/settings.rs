@@ -328,6 +328,7 @@ pub const DEFS: &[Def] = &[
     },
     b("terminal_copy_on_select", "Terminal", "Copy on select", "Selecting text in the terminal copies it to the clipboard.", false),
     // ---- Chat and agent ----
+    b("chat_times", "Chat and agent", "Show times in the chat", "When each message was written, and a line where a new day begins. Point at a time for the date.", true),
     n("chat_font_size", "Chat and agent", "Chat font size", "Text size of the conversation.", 14, 11, 22, 1, "px"),
     Def {
         key: "chat_style",

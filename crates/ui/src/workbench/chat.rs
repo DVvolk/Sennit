@@ -13,13 +13,14 @@ use store::{Account, Message as ChatMessage, Provider, Role, UsageRecord};
 
 impl Workbench {
     pub(crate) fn refresh_chats(&mut self, cx: &mut Context<Self>) {
-        let q = self.search_input.read(cx).value().trim().to_string();
-        self.chats = if q.is_empty() {
-            self.db.list_chats()
-        } else {
-            self.db.search_chats(&q)
-        }
-        .unwrap_or_default();
+        let all = self.db.list_chats().unwrap_or_default();
+        self.chat_tags = super::chat_marks::all_tags(&all);
+        let typed = self.search_input.read(cx).value();
+        self.chat_query = super::chat_marks::Query::read(&typed, &self.chat_tags);
+        self.chats = match self.chat_query.text.as_str() {
+            "" => all,
+            text => self.db.search_chats(text).unwrap_or_default(),
+        };
         self.sub_parents
             .extend(super::subagents::parents(&self.chats));
         cx.notify();
@@ -2148,6 +2149,8 @@ mod tests {
             account_name: None,
             detail: false,
             answer_at: 0,
+            created_at: 0,
+            bookmarked: false,
         }
     }
 

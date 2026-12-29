@@ -570,6 +570,14 @@ pub static COMMANDS: &[Command] = &[
         wb::EndOfChat
     ),
     cmd!(
+        "bookmarks",
+        "Bookmarks",
+        "Chat",
+        "secondary-shift-b",
+        false,
+        wb::ShowBookmarks
+    ),
+    cmd!(
         "fix_with_ai",
         "Fix the problem at the cursor with AI",
         "Chat",

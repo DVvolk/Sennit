@@ -78,7 +78,7 @@ impl Workbench {
     }
 
     /// Shows the version of the chat that starts with message `id`.
-    fn show_version(&mut self, id: i64, cx: &mut Context<Self>) {
+    pub(super) fn show_version(&mut self, id: i64, cx: &mut Context<Self>) {
         let (Some(chat), None) = (self.current, self.run_here()) else {
             return;
         };
@@ -322,6 +322,8 @@ mod tests {
             account_name: None,
             detail: false,
             answer_at: 0,
+            created_at: 0,
+            bookmarked: false,
         };
         rows.iter().map(message).collect()
     }
