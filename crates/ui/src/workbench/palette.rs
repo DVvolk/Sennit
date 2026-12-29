@@ -213,6 +213,11 @@ impl Workbench {
                 ],
                 ToggleZen,
             ),
+            item(
+                "Show or hide the left bar",
+                &["activity bar", "icons", "buttons", "rail", "toggle"],
+                ToggleRail,
+            ),
             item("Toggle agent edits", &["permission", "ai"], ToggleEdits),
             item("Accounts", &["login", "sign in", "claude"], ShowAccounts),
             item(

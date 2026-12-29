@@ -6,7 +6,7 @@ use super::{FsKind, Screen, SidebarMode, Status, Workbench};
 use crate::git::FileState;
 use crate::shape;
 use crate::shape::Corners as _;
-use crate::widgets::{self, dot, file_icon, glyph, icon_button, rail_button, section_label};
+use crate::widgets::{self, dot, file_icon, glyph, icon_button, section_label};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
 use gpui_kit::component::input::Input;
@@ -18,7 +18,6 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::path::Path;
 
-const RAIL_WIDTH: f32 = 52.;
 const ROW_HEIGHT: f32 = 26.;
 
 /// One visible row of the file tree.
@@ -31,203 +30,8 @@ pub(crate) struct TreeRow {
 }
 
 impl Workbench {
-    /// The narrow icon strip on the far left: sidebar modes on top, pages below.
-    pub(crate) fn view_rail(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let buttons = |this: &Self, part: u8, cx: &mut Context<Self>| -> Vec<AnyElement> {
-            let ids = this.bars.rail.shown(part);
-            ids.into_iter()
-                .filter_map(|id| this.rail_item(id, cx))
-                .collect()
-        };
-        let top = buttons(self, 0, cx);
-        let bottom = buttons(self, 1, cx);
-        div()
-            .w(px(RAIL_WIDTH))
-            .h_full()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap_1()
-            .py_3()
-            .bg(theme.title_bar)
-            .border_r_1()
-            .border_color(theme.sidebar_border)
-            .children(top)
-            .child(div().flex_1())
-            .children(bottom)
-            .context_menu(self.bar_menu(Which::Rail, cx))
-    }
-
-    fn rail_item(&self, id: &'static str, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let theme = cx.theme().clone();
-        let on_bench = self.screen == Screen::Workbench;
-        let mode = |this: &Self, m: SidebarMode| on_bench && this.rail_shows(m);
-        let files = mode(self, SidebarMode::Files);
-        let search = mode(self, SidebarMode::Search);
-        let chats = mode(self, SidebarMode::Chats);
-        let git = mode(self, SidebarMode::Git);
-        let skills = self.screen == Screen::Skills;
-        let accounts = self.screen == Screen::Accounts;
-        let hosts = self.screen == Screen::Hosts;
-        let settings = self.screen == Screen::Settings;
-        let exts = self.screen == Screen::Extensions;
-        let attempts = self.screen == Screen::Attempts;
-        Some(match id {
-            "files" => rail_button(
-                "rail-files",
-                IconName::Files,
-                "Explorer",
-                files,
-                &theme,
-                cx.listener(|this, _, _w, cx| this.rail_sidebar(SidebarMode::Files, cx)),
-            )
-            .into_any_element(),
-            "search" => rail_button(
-                "rail-search",
-                IconName::Search,
-                "Search",
-                search,
-                &theme,
-                cx.listener(|this, _, _w, cx| this.rail_sidebar(SidebarMode::Search, cx)),
-            )
-            .into_any_element(),
-            "git" => rail_button(
-                "rail-git",
-                IconName::GitBranch,
-                "Source Control",
-                git,
-                &theme,
-                cx.listener(|this, _, window, cx| {
-                    if this.rail_hides(SidebarMode::Git) {
-                        this.close_sidebar(cx);
-                    } else {
-                        this.show_source_control(window, cx);
-                    }
-                }),
-            )
-            .into_any_element(),
-            "chats" => rail_button(
-                "rail-chats",
-                IconName::MessageSquare,
-                "Chats",
-                chats,
-                &theme,
-                cx.listener(|this, _, _w, cx| this.rail_sidebar(SidebarMode::Chats, cx)),
-            )
-            .into_any_element(),
-            "attempts" => rail_button(
-                "rail-attempts",
-                IconName::Columns2,
-                "Attempts: one task, several accounts",
-                attempts,
-                &theme,
-                cx.listener(|this, _, window, cx| {
-                    if this.screen == Screen::Attempts {
-                        this.screen = Screen::Workbench;
-                        cx.notify();
-                    } else {
-                        this.open_attempts(window, cx);
-                    }
-                }),
-            )
-            .into_any_element(),
-            "assistant" => rail_button(
-                "rail-assistant",
-                IconName::Bot,
-                "Assistant on your screen: talk to it, it does the work",
-                self.assistant.shown(),
-                &theme,
-                cx.listener(|this, _, window, cx| this.toggle_assistant(window, cx)),
-            )
-            .into_any_element(),
-            "hosts" => rail_button(
-                "rail-hosts",
-                IconName::Globe,
-                "Remote hosts",
-                hosts,
-                &theme,
-                cx.listener(|this, _, _w, cx| {
-                    this.screen = if this.screen == Screen::Hosts {
-                        Screen::Workbench
-                    } else {
-                        Screen::Hosts
-                    };
-                    cx.notify();
-                }),
-            )
-            .into_any_element(),
-            "skills" => rail_button(
-                "rail-skills",
-                IconName::Wand,
-                "Skills",
-                skills,
-                &theme,
-                cx.listener(|this, _, window, cx| {
-                    if this.screen == Screen::Skills {
-                        this.screen = Screen::Workbench;
-                        cx.notify();
-                    } else {
-                        this.open_skills(window, cx);
-                    }
-                }),
-            )
-            .into_any_element(),
-            "extensions" => rail_button(
-                "rail-extensions",
-                IconName::Puzzle,
-                "Extensions",
-                exts,
-                &theme,
-                cx.listener(|this, _, _w, cx| {
-                    if this.screen == Screen::Extensions {
-                        this.screen = Screen::Workbench;
-                        cx.notify();
-                    } else {
-                        this.show_extensions(cx);
-                    }
-                }),
-            )
-            .into_any_element(),
-            "settings" => rail_button(
-                "rail-settings",
-                IconName::Settings,
-                "Settings",
-                settings,
-                &theme,
-                cx.listener(|this, _, _w, cx| {
-                    this.screen = if this.screen == Screen::Settings {
-                        Screen::Workbench
-                    } else {
-                        Screen::Settings
-                    };
-                    cx.notify();
-                }),
-            )
-            .into_any_element(),
-            "accounts" => rail_button(
-                "rail-accounts",
-                IconName::CircleUser,
-                "Accounts",
-                accounts,
-                &theme,
-                cx.listener(|this, _, _w, cx| {
-                    this.screen = if this.screen == Screen::Accounts {
-                        Screen::Workbench
-                    } else {
-                        Screen::Accounts
-                    };
-                    cx.notify();
-                }),
-            )
-            .into_any_element(),
-            _ => return None,
-        })
-    }
-
     /// Clicking the rail icon of the side bar view already showing hides the side bar.
-    fn rail_hides(&self, mode: SidebarMode) -> bool {
+    pub(super) fn rail_hides(&self, mode: SidebarMode) -> bool {
         self.screen == Screen::Workbench && self.rail_shows(mode)
     }
 
@@ -241,7 +45,7 @@ impl Workbench {
         shown && self.sidebar == mode
     }
 
-    fn close_sidebar(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_sidebar(&mut self, cx: &mut Context<Self>) {
         if self.agent_view.active {
             self.show_agent_list(false, cx);
         } else {
@@ -250,7 +54,7 @@ impl Workbench {
         }
     }
 
-    fn rail_sidebar(&mut self, mode: SidebarMode, cx: &mut Context<Self>) {
+    pub(super) fn rail_sidebar(&mut self, mode: SidebarMode, cx: &mut Context<Self>) {
         if self.rail_hides(mode) {
             self.close_sidebar(cx);
         } else {

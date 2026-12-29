@@ -489,6 +489,14 @@ pub static COMMANDS: &[Command] = &[
         wb::ToggleZen
     ),
     cmd!(
+        "toggle_rail",
+        "Show or hide the left bar",
+        "View",
+        "",
+        false,
+        wb::ToggleRail
+    ),
+    cmd!(
         "toggle_agent_view",
         "Switch between editor and agent view",
         "View",

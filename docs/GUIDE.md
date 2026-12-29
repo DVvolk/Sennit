@@ -220,7 +220,11 @@ color has a reset arrow, and "Reset all colors and the background" in the comman
 
 - **Zen mode** (F11, or "Toggle Zen mode" in the command palette) leaves only the code, or only the chat in the Agent view, on the
   whole screen. The same key brings everything back as it was; opening a panel does too.
-- **Left bar and status bar:** right-click them to show or hide items. Settings > General also changes the order of the left bar.
+- **Left bar:** drag its buttons into your own order, also between the top and the bottom. Right-click it to hide buttons, show names below or beside
+  the icons, make it smaller or larger, put it on the right, or hide it completely ("Show or hide the left bar" in the command palette brings it back;
+  you can give that a shortcut). Counts show how many files changed and how many chats have a new reply or wait for your OK; they can be switched off.
+  "Back to the original bar" undoes everything. All of it is also in Settings > General.
+- **Status bar:** right-click it to show or hide items.
 
 ### Extensions
 

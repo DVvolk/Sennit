@@ -24,43 +24,6 @@ pub fn glyph(icon: IconName, theme: &Theme) -> Icon {
         .text_color(theme.muted_foreground)
 }
 
-/// A rail button: one icon, an accent bar on the left edge while `active`.
-pub fn rail_button(
-    id: &'static str,
-    icon: IconName,
-    tip: &'static str,
-    active: bool,
-    theme: &Theme,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    div()
-        .relative()
-        .w_full()
-        .flex()
-        .justify_center()
-        .child(
-            Button::new(id)
-                .ghost()
-                .large()
-                .icon(Icon::new(icon))
-                .selected(active)
-                .tooltip(tip)
-                .on_click(on_click),
-        )
-        .when(active, |d| {
-            d.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(px(10.))
-                    .w(px(2.))
-                    .h(px(20.))
-                    .rounded_r_md()
-                    .bg(theme.primary),
-            )
-        })
-}
-
 /// The small uppercase heading at the top of a sidebar section.
 pub fn section_label(text: impl Into<SharedString>, theme: &Theme) -> Div {
     div()

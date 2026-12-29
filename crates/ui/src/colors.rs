@@ -332,6 +332,11 @@ fn brightness(c: Hsla) -> f32 {
     0.299 * c.r + 0.587 * c.g + 0.114 * c.b
 }
 
+/// Dark or light text, whichever can be read on `c`.
+pub fn text_on(c: Hsla) -> Hsla {
+    derive(c, Text)
+}
+
 fn derive(c: Hsla, how: How) -> Hsla {
     match how {
         Same => c,
@@ -632,8 +637,10 @@ mod tests {
 
     #[core::prelude::v1::test]
     fn text_on_an_accent_can_be_read() {
-        assert!(derive(parse("#ffee00").unwrap(), Text).l < 0.2);
-        assert!(derive(parse("#200060").unwrap(), Text).l > 0.8);
+        assert!(text_on(parse("#ffee00").unwrap()).l < 0.2);
+        assert!(text_on(parse("#200060").unwrap()).l > 0.8);
+        // Dark to the eye, though its HSL lightness is above the middle.
+        assert!(text_on(parse("#4f55e0").unwrap()).l > 0.8);
     }
 
     #[core::prelude::v1::test]

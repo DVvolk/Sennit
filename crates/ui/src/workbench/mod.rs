@@ -48,9 +48,11 @@ mod market;
 mod side_pane;
 pub(crate) use lsp_glue::{FindReferences, QuickFix, RenameSymbol, ShowProblems};
 mod appearance;
+mod rail;
 mod signature;
 pub(crate) use appearance::ResetAppearance;
 pub(crate) use blame::ToggleBlame;
+pub(crate) use rail::ToggleRail;
 pub(crate) use save_as::{NewUntitledFile, SaveAs};
 pub(crate) use side_pane::SidePane;
 pub(crate) use signature::ParameterHints;
@@ -1702,7 +1704,12 @@ impl Render for Workbench {
         };
 
         let zen = self.zen_shown();
-        let rail = (!zen).then(|| self.view_rail(cx).into_any_element());
+        let rail = (!zen && self.settings.bool("show_rail"))
+            .then(|| self.view_rail(cx).into_any_element());
+        let (rail_left, rail_right) = match self.rail_on_right() {
+            true => (None, rail),
+            false => (rail, None),
+        };
         // Without its title bar a window can only be left this way when it fills the screen.
         let titlebar = (!zen || !window.is_fullscreen())
             .then(|| self.view_titlebar(window, cx).into_any_element());
@@ -1714,6 +1721,7 @@ impl Render for Workbench {
         let root = save_as::register(root, cx);
         let root = blame::register(root, cx);
         let root = zen::register(root, cx);
+        let root = rail::register(root, cx);
         let root = composer_menu::register(root, cx);
         let root = chat_find::register(root, cx);
         symbols::register(
@@ -1865,8 +1873,9 @@ impl Render for Workbench {
                 .flex_1()
                 .min_h_0()
                 .flex()
-                .children(rail)
-                .child(main_pane),
+                .children(rail_left)
+                .child(main_pane)
+                .children(rail_right),
         )
         .children(status_bar.then(|| self.view_statusbar(window, cx)))
         .children(self.view_toasts(cx))

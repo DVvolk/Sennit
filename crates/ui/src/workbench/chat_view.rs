@@ -30,7 +30,7 @@ impl Workbench {
 
         let center: AnyElement = if self.messages.is_empty() && streaming.is_none() {
             let hint = if self.accounts.is_empty() {
-                "Add an account from the rail on the left to begin."
+                "Add an account on the Accounts page to begin."
             } else {
                 "Ask about your code, or type / to use a skill. Pick the account below."
             };

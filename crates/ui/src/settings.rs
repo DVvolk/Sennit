@@ -151,6 +151,38 @@ pub const DEFS: &[Def] = &[
             options: &[("left", "Left"), ("right", "Right"), ("bottom", "Bottom")],
         },
     },
+    b("show_rail", "General", "Show the left bar", "The strip of buttons for Explorer, Search, Chats and the pages. The command palette opens all of them without it.", true),
+    Def {
+        key: "rail_side",
+        category: "General",
+        title: "Left bar position",
+        desc: "Which edge of the window it is on.",
+        kind: Kind::Choice {
+            default: "left",
+            options: &[("left", "Left"), ("right", "Right")],
+        },
+    },
+    Def {
+        key: "rail_names",
+        category: "General",
+        title: "Names in the left bar",
+        desc: "Shows what each button is, below its icon or beside it.",
+        kind: Kind::Choice {
+            default: "hidden",
+            options: &[("hidden", "Icons only"), ("below", "Below"), ("beside", "Beside")],
+        },
+    },
+    Def {
+        key: "rail_size",
+        category: "General",
+        title: "Size of the left bar",
+        desc: "Of its buttons and icons.",
+        kind: Kind::Choice {
+            default: "normal",
+            options: &[("small", "Small"), ("normal", "Normal"), ("large", "Large")],
+        },
+    },
+    b("rail_badges", "General", "Counts in the left bar", "How many files git sees as changed, and how many chats have a new reply or need your OK.", true),
     b("show_status_bar", "General", "Show the status bar", "The thin bar at the bottom with account health and file info.", true),
     b("confirm_delete", "General", "Ask before moving files to the trash", "Local files only. Deleting on a server always asks.", true),
     // ---- Appearance ----

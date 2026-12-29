@@ -435,7 +435,8 @@ Corners and row heights (`shape.rs`) are process-wide, because nearly every view
 
 ### Zen mode and the bars
 Zen mode (`workbench/zen.rs`) only leaves the panels out while drawing (`zen_shown`), so there is no state to restore. What opens a panel calls `end_zen`. The title bar goes only when the window really fills the screen, otherwise it could not be moved or closed.
-The items of the left bar and the status bar are in `bars.rs`; a new one goes in its list there and in `rail_item` or `view_statusbar`.
+The items of the left bar and the status bar are in `bars.rs`; a new one goes in its list there and in `rail_look` and `rail_click` (`workbench/rail.rs`) or `view_statusbar`.
+The left bar is saved as `files,-search,|,settings` (`rail_items`): `-` is hidden, `|` starts the bottom part. Without a `|`, as up to 0.1.30, every item is in its usual part. Its measures come from `RailShape`; the bar can be on the right too, so do not assume it is on the left.
 
 The background picture (`background_picture`, `background_strength`) is read on a worker thread and drawn once, behind everything; with a picture the panels are painted see-through (`PANELS`),
 but not menus, cards and the line numbers, because long lines scroll underneath those. The file is not copied: when it is gone, there is no picture.

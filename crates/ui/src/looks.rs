@@ -14,6 +14,8 @@ pub const SETTINGS: &[&str] = &[
     "corners",
     "density",
     "file_icon_colors",
+    "rail_names",
+    "rail_size",
     "line_height",
     "ligatures",
     "terminal_line_height",
