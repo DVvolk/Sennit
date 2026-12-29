@@ -23,6 +23,8 @@ Working notes on where the project is going. Not a promise.
 - Extension API v2, next steps: language servers, state between calls, a gallery with signatures.
   Snippets: a menu for choices, and lines indented like the line they are inserted at.
 - Remote: agent shell commands on the server.
+- Panes: use them by hand on Linux (X11, Wayland, AppImage) and macOS. Next steps: a pane in a window of its own, several panes per program,
+  tools for Cursor and OpenAI, charts drawn by Sennit, a helper for Rust.
 
 ## Known limits
 
@@ -30,4 +32,7 @@ Working notes on where the project is going. Not a promise.
   folder, and ignored files are left out. What you or another program change outside Sennit during a reply looks the same.
 - Cursor allows one login per machine (it keeps it in the system keyring), so one Cursor account.
 - By default Claude runs commands without asking; deleting is always asked (optionally also each account's first command on a PC). Cursor and Codex cannot ask for permission during a reply. Claude can, except in the assistant on screen, in a chat started with its own `--settings`, and with an older Claude Code: there the app asks after the reply and then resumes the session.
+- Pane programs run with all the user's rights. Sennit asks again when the command changes, but does not notice changes in the program's files. On Linux and macOS a
+  program that leaves its process group on purpose is not ended with the app.
+- A pane program hears about files that Sennit or the agent's file tools wrote, not about those of shell commands and other programs.
 - Release binaries are large (~58 MB) mostly because of tree-sitter grammars and the GPU stack.
