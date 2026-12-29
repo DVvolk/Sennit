@@ -246,13 +246,19 @@ The helper adds a tool `look`, which gives Claude what the user sees. In another
   with the token from `hello`. Check `Host` and `Origin` too, against web pages.
 - Never log the token or pass it on.
 
-Claude knows the server as `pane-<name>`, and asks before it uses the tools unless the user allowed
-them. That permission is for this program only and ends when the command changes or the program is removed.
+Claude knows the server as `pane-<name>`. When the user agrees to the command, Claude may use the tools
+without asking, as the question says. That permission is for this program only and ends when the command
+changes or the program is removed. It can be taken back under Settings, in the list of allowed tools.
+
+**Claude can open the program itself.** It is told the title of every program in the list, so choose one that
+says what the program is for ("Backtest lab" rather than "Lab"). Asked about a backtest, Claude opens it
+in the same reply. The user is asked in the chat the first time, when the command changed, and when another
+program has to end for it.
 
 **Who gets them:** chats with Claude that belong to the open project and work in its folder. Not: Cursor
 and OpenAI, attempts, the assistant on screen, chats of other projects, folders on a server. The
-program has to be ready when Claude starts on a reply. A Claude that is already at work keeps what
-it began with.
+program has to be ready when Claude starts on a reply, unless Claude opened it. When the user opens it
+during a reply, Claude gets the tools with the next one.
 
 ## All messages
 

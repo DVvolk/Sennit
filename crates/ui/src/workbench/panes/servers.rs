@@ -61,7 +61,8 @@ struct Case<'a> {
 }
 
 impl Case<'_> {
-    fn gets_tools(self) -> bool {
+    /// Whether the chat is one for which programs work.
+    fn fits(self) -> bool {
         let Some(open) = self.open.filter(|_| !self.remote) else {
             return false;
         };
@@ -70,8 +71,10 @@ impl Case<'_> {
             && !self.assistant
             && self.chat == Some(project::key(open, None).as_str())
             && self.cwd == open
-            && self.program == Some(open)
-            && self.ready
+    }
+
+    fn gets_tools(self) -> bool {
+        self.fits() && self.program == self.open && self.ready
     }
 }
 
@@ -214,7 +217,7 @@ fn names_in(config: &str) -> Vec<String> {
 
 /// The names of the servers that Claude gets from the project (`.mcp.json`, also of the folders
 /// above) and from the options the chat was started with.
-fn other_servers(cwd: &Path, args: &[String]) -> Vec<String> {
+pub(super) fn other_servers(cwd: &Path, args: &[String]) -> Vec<String> {
     let read = |path: PathBuf| fs::read_to_string(path).unwrap_or_default();
     let project = cwd.ancestors().map(|d| read(d.join(".mcp.json")));
     let options = args.iter().filter_map(|a| a.strip_prefix("--mcp-config="));
@@ -230,6 +233,11 @@ pub(crate) fn is_pane_rule(rule: &str) -> bool {
     const TOOLS: &str = "mcp__";
     let start = rule.get(..TOOLS.len());
     start.is_some_and(|s| s.eq_ignore_ascii_case(TOOLS)) && is_reserved(&rule[TOOLS.len()..])
+}
+
+/// The rule that allows every tool of a program.
+pub(super) fn server_rule(name: &str) -> String {
+    format!("mcp__{}", server_name(name))
 }
 
 /// Whether a rule allows tools of this program.
@@ -290,10 +298,32 @@ impl Panes {
 }
 
 impl Workbench {
-    fn pane_server_for(&self, chat_id: i64, provider: Provider, cwd: &Path) -> Option<McpServer> {
-        let r = self.panes.running.as_ref()?;
+    /// The server of the program in the pane, if it is for this chat.
+    pub(super) fn pane_server_for(
+        &self,
+        chat_id: i64,
+        provider: Provider,
+        cwd: &Path,
+    ) -> Option<McpServer> {
+        let gets = self.pane_case(chat_id, provider, cwd, |case| case.gets_tools());
+        gets.then(|| self.panes.server()).flatten()
+    }
+
+    /// Whether a run in this chat may open programs.
+    pub(super) fn panes_fit(&self, chat_id: i64, provider: Provider, cwd: &Path) -> bool {
+        self.pane_case(chat_id, provider, cwd, |case| case.fits())
+    }
+
+    fn pane_case(
+        &self,
+        chat_id: i64,
+        provider: Provider,
+        cwd: &Path,
+        check: impl FnOnce(Case) -> bool,
+    ) -> bool {
+        let r = self.panes.running.as_ref();
         let chat = self.db.chat_folder(chat_id).ok().flatten();
-        let case = Case {
+        check(Case {
             provider,
             open: self.workspace.as_deref(),
             remote: self.remote.is_some(),
@@ -301,10 +331,9 @@ impl Workbench {
             cwd,
             attempt: self.attempt_dir_for(chat_id).is_some(),
             assistant: self.assistant.chat == Some(chat_id),
-            program: r.folder.as_deref(),
-            ready: r.ready && r.program.is_some(),
-        };
-        case.gets_tools().then(|| self.panes.server()).flatten()
+            program: r.and_then(|r| r.folder.as_deref()),
+            ready: r.is_some_and(|r| r.ready && r.program.is_some()),
+        })
     }
 
     /// Call right before a run starts, whatever its chat: gives it the tools of the pane, if they
@@ -385,6 +414,23 @@ impl Workbench {
                 list.extend(new);
             }
         });
+    }
+
+    /// Claude may use every tool of a program: the user agreed to its command and was told so.
+    pub(super) fn allow_pane_tools(&mut self, name: &str) {
+        let rule = server_rule(name);
+        self.settings.change_tools(&self.db, |list| {
+            if !list.contains(&rule) {
+                list.push(rule.clone());
+            }
+        });
+    }
+
+    /// The rules for the tools of this program that count now.
+    pub(super) fn saved_pane_rules(&self, spec: &Spec) -> Vec<String> {
+        let mut rules = stored_rules(&self.db, spec);
+        rules.retain(|r| is_rule_for(r, &spec.name));
+        rules
     }
 
     /// Takes back what the user allowed for the tools of a program, in every window. For when it is
@@ -490,6 +536,7 @@ mod tests {
             instructions: String::new(),
             mcp_config: None,
             mcp_own: vec![],
+            panes: Vec::new(),
             extra_args: vec![],
             images: vec![],
         }

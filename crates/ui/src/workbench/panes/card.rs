@@ -95,7 +95,7 @@ fn refusal(remote: bool, spec: &Spec, entry: Option<&Saved>) -> Option<String> {
     (!agreed).then(|| changed_elsewhere(&spec.title))
 }
 
-fn changed_elsewhere(title: &str) -> String {
+pub(super) fn changed_elsewhere(title: &str) -> String {
     format!("“{title}” was not started. It was changed or removed in the meantime.")
 }
 
@@ -194,7 +194,20 @@ impl Programs {
         self.list.iter().find(|s| s.name == name)
     }
 
-    fn read(&mut self, db: &Db) -> Result<(), String> {
+    /// Why a program could not be started.
+    pub(super) fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
+    }
+
+    /// Another program starts: what was going on for the one before does not count any more.
+    pub(super) fn forget_start(&mut self) {
+        self.log = false;
+        self.problem = None;
+        self.ask.take_if(|a| a.start);
+        self.reading = None;
+    }
+
+    pub(super) fn read(&mut self, db: &Db) -> Result<(), String> {
         let text = db
             .get_setting(LIST_KEY)
             .map_err(|e| format!("Could not read the list of programs: {e}"))?;
@@ -341,10 +354,7 @@ impl Workbench {
         self.screen = Screen::Workbench;
         self.panes.shown = true;
         self.panes.area.over = true;
-        self.panes.programs.log = false;
-        self.panes.programs.problem = None;
-        self.panes.programs.ask.take_if(|a| a.start);
-        self.panes.programs.reading = None;
+        self.panes.programs.forget_start();
         if !self.program_runs(&name) {
             self.read_and_start(name, true, window, cx);
         }
@@ -436,7 +446,7 @@ impl Workbench {
         }));
     }
 
-    fn start_program(
+    pub(super) fn start_program(
         &mut self,
         program: &Saved,
         command: Vec<String>,
@@ -479,9 +489,16 @@ impl Workbench {
     }
 
     /// Saves a program that is new or was `was`. With another command it is another program to
-    /// Claude: nothing is allowed for good any more, and runs that began before cannot reach it.
-    fn keep_program(&mut self, program: Saved, was: Option<&Saved>) -> Result<(), String> {
+    /// Claude: runs that began before cannot reach it. The yes to a command is also one to Claude using
+    /// its tools.
+    pub(super) fn keep_program(
+        &mut self,
+        program: Saved,
+        was: Option<&Saved>,
+    ) -> Result<(), String> {
         let name = program.name.clone();
+        let agreed =
+            program.approved.is_some() && was.map(|w| &w.approved) != Some(&program.approved);
         // A question in the pane was about what it was before.
         self.panes.programs.ask.take_if(|a| a.program.name == name);
         let another = self.change_programs(|list| match was {
@@ -494,6 +511,9 @@ impl Workbench {
         if another {
             self.panes.access.remove(&name);
             self.forget_pane_permission(&name);
+        }
+        if agreed {
+            self.allow_pane_tools(&name);
         }
         Ok(())
     }
@@ -699,6 +719,60 @@ impl Workbench {
         Ok(())
     }
 
+    /// A command that waits for the user's yes, and what the yes means.
+    pub(super) fn command_details(
+        &self,
+        command: &[String],
+        before: Option<&Vec<String>>,
+        theme: &Theme,
+    ) -> Div {
+        let code = |command: &[String]| {
+            div()
+                .px_3()
+                .py_2()
+                .corners_md()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .font_family(theme.mono_font_family.clone())
+                .text_sm()
+                .text_color(theme.foreground)
+                .child(div().min_w_0().child(shown_command(command)))
+        };
+        let small = |text: &'static str| {
+            div()
+                .min_w_0()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(text)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .children(before.map(|old| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(small("Before:"))
+                    .child(code(old))
+                    .child(small("Now:"))
+            }))
+            .child(code(command))
+            .child(banner(
+                "It runs with all your rights, outside the sandbox: it can read, change and \
+                 delete your files and use the internet. Go on only if you trust it.",
+                theme.warning,
+            ))
+            .children(from_project(command).map(|t| banner(t, theme.warning)))
+            .child(small(
+                "It works in the folder of the open project. From then on Claude can open it and use \
+                 its tools there without asking. If this command changes, you are asked again. \
+                 Changes inside the program's own files are not noticed.",
+            ))
+    }
+
     /// The question with the full command, for the settings or the pane.
     pub(super) fn view_ask(
         &self,
@@ -714,25 +788,6 @@ impl Workbench {
             (true, _) => format!("The command of “{title}” changed"),
             (false, true) => format!("Start “{title}”?"),
             (false, false) => format!("Add “{title}”?"),
-        };
-        let code = |command: &[String]| {
-            div()
-                .px_3()
-                .py_2()
-                .corners_md()
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.background)
-                .font_family(theme.mono_font_family.clone())
-                .text_sm()
-                .child(div().min_w_0().child(shown_command(command)))
-        };
-        let small = |text: String| {
-            div()
-                .min_w_0()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(text)
         };
         let yes = match (start, ask.was.is_some()) {
             (true, _) => "Allow and start",
@@ -750,27 +805,7 @@ impl Workbench {
                         .font_weight(FontWeight::MEDIUM)
                         .child(heading),
                 )
-                .children(before.map(|old| {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(small("Before:".into()))
-                        .child(code(old))
-                        .child(small("Now:".into()))
-                }))
-                .child(code(&ask.command))
-                .child(banner(
-                    "It runs with all your rights, outside the sandbox: it can read, change and \
-                     delete your files and use the internet. Go on only if you trust it.",
-                    theme.warning,
-                ))
-                .children(from_project(&ask.command).map(|t| banner(t, theme.warning)))
-                .child(small(
-                    "It works in the folder of the open project. If this command changes, you are \
-                     asked again. Changes inside the program's own files are not noticed."
-                        .into(),
-                ))
+                .child(self.command_details(&ask.command, before, theme))
                 .child(
                     div()
                         .flex()

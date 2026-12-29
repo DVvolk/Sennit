@@ -324,16 +324,25 @@ impl AgentBackend for ClaudeBackend {
             cmd.args(["--resume", id]);
         }
         cmd.args(model_args(&req));
+        let asks = asks(&req, &extra);
+        let opens = asks && !req.panes.is_empty();
+        let mut instructions = req.instructions.clone();
+        if opens {
+            instructions = format!(
+                "{}\n\n{instructions}",
+                crate::open_pane::guidance(&req.panes)
+            );
+        }
         // `=` form: text that starts with a dash is still taken as the value.
         cmd.arg(format!(
             "--append-system-prompt={}",
-            system_prompt(asks(&req, &extra), &req.instructions, &appended)
+            system_prompt(asks, &instructions, &appended)
         ));
         // Each is `--flag` or `--flag=value`, so none can swallow what follows.
         cmd.args(&extra);
         // Removals are always asked about, even when every other command is allowed.
         let mut denied = crate::permissions::removal_rules_except(&req.approved_removals);
-        if asks(&req, &extra) {
+        if asks {
             let rules = serde_json::json!({ "permissions": { "ask": denied } });
             cmd.arg("--permission-prompt-tool=stdio");
             cmd.arg(format!("--settings={rules}"));
@@ -350,6 +359,9 @@ impl AgentBackend for ClaudeBackend {
             let mut arg = std::ffi::OsString::from("--mcp-config=");
             arg.push(path);
             cmd.arg(arg);
+        }
+        if opens {
+            cmd.arg(format!("--mcp-config={}", crate::open_pane::config()));
         }
         if !req.mcp_own.is_empty() {
             let own = crate::mcp::claude_config(&req.mcp_own);
@@ -557,8 +569,10 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
         }
         Some("control_request") => crate::permissions::parse_question(&v)
             .map(AgentEvent::Asks)
+            .or_else(|| crate::open_pane::parse_request(&v))
             .into_iter()
             .collect(),
+        Some("control_response") => crate::open_pane::parse_response(&v).into_iter().collect(),
         Some("control_cancel_request") => str_of(&v["request_id"])
             .map(AgentEvent::AskEnded)
             .into_iter()
@@ -612,6 +626,9 @@ fn tool_summary(name: &str, input: &Value) -> String {
         crate::permissions::ASK_TOOL => {
             let question = input["questions"][0]["question"].as_str();
             return question.map_or_else(|| "Question".into(), |q| format!("Question: {q}"));
+        }
+        crate::open_pane::TOOL => {
+            return format!("Open {}", input["name"].as_str().unwrap_or("a pane"));
         }
         _ => None,
     };
@@ -741,6 +758,7 @@ mod tests {
             instructions: String::new(),
             mcp_config: None,
             mcp_own: Vec::new(),
+            panes: Vec::new(),
             extra_args: Vec::new(),
             images: Vec::new(),
         };
