@@ -34,6 +34,10 @@ pub fn candidates(lang: &str) -> &'static [(&'static str, &'static [&'static str
         "markdown" => &[("marksman", &["server"])],
         "java" => &[("jdtls", &[])],
         "csharp" => &[("csharp-ls", &[])],
+        "php" => &[
+            ("intelephense", &["--stdio"]),
+            ("phpactor", &["language-server"]),
+        ],
         _ => &[],
     }
 }
@@ -76,6 +80,8 @@ mod tests {
         assert_eq!(language_id("tsx"), "typescriptreact");
         assert_eq!(server_key("cpp"), server_key("c"));
         assert_eq!(server_key("javascript"), server_key("tsx"));
+        assert_eq!(candidates("php")[0].0, "intelephense");
+        assert_eq!(language_id("php"), "php");
         assert!(candidates("text").is_empty());
         assert_eq!(candidates("rust")[0].0, "rust-analyzer");
     }

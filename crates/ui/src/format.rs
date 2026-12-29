@@ -10,6 +10,8 @@ pub struct Formatter {
     pub name: &'static str,
     pub program: PathBuf,
     pub args: Vec<String>,
+    /// Where to run it, if not in the file's own folder.
+    pub cwd: Option<PathBuf>,
 }
 
 /// How long a formatter may run.
@@ -35,6 +37,10 @@ fn candidates(lang: &str, path: &Path) -> Vec<(&'static str, Vec<String>)> {
         }
         "bash" => vec![("shfmt", v(&["-filename", "{path}"]))],
         "toml" => vec![("taplo", v(&["format", "-"]))],
+        "php" => vec![
+            ("pint", v(&["--stdin-filename={path}", "-"])),
+            ("mago", v(&["format", "--stdin-input"])),
+        ],
         _ => vec![],
     }
 }
@@ -47,22 +53,48 @@ pub fn known_names(lang: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// The first installed formatter for `path`. A project's own `node_modules/.bin/prettier`
-/// is preferred over a global one (it has the project's version and plugins).
+/// The formatter for `path`: one the project brings itself (it has the project's version and
+/// plugins), else the first one installed on this computer.
 pub fn find(path: &Path, project: Option<&Path>) -> Option<Formatter> {
     let lang = crate::workspace::language_name(path);
-    candidates(lang, path).into_iter().find_map(|(name, args)| {
-        let local = (name == "prettier")
-            .then(|| project.map(|p| p.join("node_modules").join(".bin").join(name)))
-            .flatten()
-            .filter(|p| p.is_file());
-        let program = local.or_else(|| agents::find_program(name))?;
-        Some(Formatter {
-            name,
-            program,
-            args,
-        })
+    let cwd = (lang == "php").then(|| php_root(path, project?)).flatten();
+    let local = |name: &str| match name {
+        "prettier" => Some(project?.join("node_modules").join(".bin").join(name)),
+        "pint" | "mago" => {
+            // Composer writes a `.bat` next to each script on Windows.
+            let file = format!("{name}{}", if cfg!(windows) { ".bat" } else { "" });
+            Some(cwd.as_ref()?.join("vendor").join("bin").join(file))
+        }
+        _ => None,
+    };
+    let all = candidates(lang, path);
+    let (name, args, program) = all
+        .iter()
+        .find_map(|(n, a)| Some((n, a, local(n).filter(|p| p.is_file())?)))
+        .or_else(|| {
+            all.iter()
+                .find_map(|(n, a)| Some((n, a, agents::find_program(n)?)))
+        })?;
+    Some(Formatter {
+        name,
+        program,
+        args: args.clone(),
+        cwd,
     })
+}
+
+/// The nearest folder above `path`, inside the project, that is the root of a PHP package.
+/// The PHP formatters look for their settings only in the folder they run in.
+fn php_root(path: &Path, project: &Path) -> Option<PathBuf> {
+    path.ancestors()
+        .skip(1)
+        .take_while(|d| d.starts_with(project))
+        .find(|d| {
+            ["composer.json", "pint.json", "mago.toml"]
+                .iter()
+                .any(|f| d.join(f).is_file())
+        })
+        .map(Path::to_path_buf)
 }
 
 /// The `edition` from the nearest `Cargo.toml` above `path` (rustfmt reading stdin does not
@@ -84,7 +116,8 @@ fn edition_in(cargo_toml: &str) -> Option<String> {
     })
 }
 
-/// Runs `f` on `text` with `cwd` as working directory (so it finds the project's config).
+/// Runs `f` on `text` with `cwd` as working directory (so it finds the project's config),
+/// unless the formatter has its own.
 /// Returns the formatted text, or the formatter's error output. Must run inside tokio.
 pub async fn run(f: Formatter, text: String, cwd: Option<PathBuf>) -> Result<String, String> {
     use tokio::io::AsyncWriteExt;
@@ -94,7 +127,7 @@ pub async fn run(f: Formatter, text: String, cwd: Option<PathBuf>) -> Result<Str
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    if let Some(dir) = cwd.filter(|d| d.is_dir()) {
+    if let Some(dir) = f.cwd.clone().or(cwd).filter(|d| d.is_dir()) {
         cmd.current_dir(dir);
     }
     agents::quiet(&mut cmd);
@@ -149,6 +182,29 @@ mod tests {
         assert_eq!(c[0].1, ["--assume-filename=/a/b.cc"]);
     }
 
+    #[core::prelude::v1::test]
+    fn php_uses_the_projects_formatter_and_settings() {
+        let dir = std::env::temp_dir().join(format!("sennit-php-format-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (bin, src) = (
+            dir.join("vendor").join("bin"),
+            dir.join("app").join("Models"),
+        );
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(dir.join("composer.json"), "{}").unwrap();
+        let mago = bin.join(if cfg!(windows) { "mago.bat" } else { "mago" });
+        std::fs::write(&mago, "").unwrap();
+
+        // The project's own comes before anything installed, and runs in the project's root.
+        let f = find(&src.join("User.php"), Some(&dir)).unwrap();
+        assert_eq!((f.name, &f.program), ("mago", &mago));
+        assert_eq!(f.cwd.as_ref(), Some(&dir));
+        // Nothing above the open folder is looked at.
+        assert_eq!(php_root(&src.join("User.php"), &src), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[cfg(unix)]
     #[core::prelude::v1::test]
     fn runs_a_formatter_over_stdin() {
@@ -160,6 +216,7 @@ mod tests {
             name: "tr",
             program: "tr".into(),
             args: args.iter().map(|s| s.to_string()).collect(),
+            cwd: None,
         };
         let out = rt.block_on(run(tr(&["a-z", "A-Z"]), "hi\n".into(), None));
         assert_eq!(out.unwrap(), "HI\n");

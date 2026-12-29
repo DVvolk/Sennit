@@ -13,13 +13,13 @@ Everything Sennit does, in detail. New here? Start with the [README](../README.m
 
 ### Editor
 
-Tree-sitter highlighting for ~17 languages, tabs, find, file tree with a
+Tree-sitter highlighting for ~18 languages, tabs, find, file tree with a
 right-click menu, project search, command palette, integrated terminal (tabs, up to six
 side by side with the split button or by dragging a tab onto the terminal, search, mouse support), an extensive settings page, and keyboard shortcuts you can change there.
 Language servers you have installed (rust-analyzer, clangd, pyright, typescript-language-server,
-gopls and others) give problems, completion, hover, go to definition, find references, rename,
+gopls, intelephense or phpactor for PHP, and others) give problems, completion, hover, go to definition, find references, rename,
 quick fixes (Ctrl+.), parameter hints while you type a call, an outline of the file (Ctrl+Shift+O)
-and a search for any function or type in the project (Ctrl+T). Also: split editor (Ctrl+\: the file shows in both halves, each with its own cursor and scroll position; click another tab for another file on the left), Markdown preview, format document (rustfmt, prettier, ruff...),
+and a search for any function or type in the project (Ctrl+T). Also: split editor (Ctrl+\: the file shows in both halves, each with its own cursor and scroll position; click another tab for another file on the left), Markdown preview, format document (rustfmt, prettier, ruff, Pint or Mago for PHP...),
 multiple cursors with Ctrl+D, go to line, toggle comment, and move, duplicate or delete lines.
 Ctrl+N (or a double-click on the empty part of the tab bar) starts an untitled file, which asks
 where to go when you save it; Ctrl+Shift+S saves any file under another name, also in a folder on

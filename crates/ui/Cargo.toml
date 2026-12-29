@@ -21,7 +21,7 @@ gpui-kit = { version = "1.0.0", features = [
     "tree-sitter-tsx", "tree-sitter-go", "tree-sitter-c", "tree-sitter-cpp", "tree-sitter-java",
     "tree-sitter-csharp", "tree-sitter-bash", "tree-sitter-html", "tree-sitter-css",
     "tree-sitter-toml", "tree-sitter-yaml", "tree-sitter-markdown", "tree-sitter-markdown-inline",
-    "tree-sitter-sql",
+    "tree-sitter-sql", "tree-sitter-php",
 ] }
 trash = "5.4.2"
 skills = { version = "0.1.0", path = "../skills" }

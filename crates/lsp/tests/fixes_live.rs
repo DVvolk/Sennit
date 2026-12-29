@@ -163,3 +163,20 @@ async fn typescript_fixes_and_shows_parameters() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[tokio::test]
+async fn php_reports_problems_and_shows_parameters() {
+    let dir = scratch("php");
+    let file = dir.join("main.php");
+    let text = "<?php\nfunction greet(string $name, bool $loud): string { return $name; }\n\
+                greet('a', true);\nmissing_function();\n";
+    if let Some((server, _events, found)) = open("php", &dir, &file, text).await {
+        assert!(found.iter().any(|d| d.message.contains("missing_function")));
+        let help = server.signature_help(&file, Position::new(2, 11)).await;
+        let help = help.unwrap().expect("inside the call");
+        assert!(help.signatures[0].label.contains("$name"));
+        assert_eq!(help.active_parameter, Some(1));
+        server.shutdown().await;
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
