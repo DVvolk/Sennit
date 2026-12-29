@@ -403,7 +403,7 @@ fn asks(req: &RunRequest, extra: &[impl AsRef<str>]) -> bool {
     req.ask && !own_settings && CAN_ASK.load(Ordering::Relaxed)
 }
 
-/// Finds out what the installed CLI can do (`claude --help`). Call it once at startup.
+/// Finds out what the installed CLI can do (`claude --help`). Call it at startup and after a login.
 pub async fn probe() {
     let mut cmd = Command::new(crate::exe::program("claude"));
     cmd.arg("--help")
