@@ -18,7 +18,7 @@ mod usage;
 
 pub use backend::{AgentBackend, Run, RunInput};
 pub use event::{
-    tool_text, AgentEvent, FileChange, Hunk, RunRequest, Todo, TodoChange, TodoState, Usage,
+    tool_text, AgentEvent, FileChange, Hunk, RunRequest, Todo, TodoChange, TodoState, Tokens, Usage,
 };
 pub use exe::{find_in, find_program, program, quiet, quiet_std};
 pub use mode::Mode;

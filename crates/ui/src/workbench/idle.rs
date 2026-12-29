@@ -43,6 +43,7 @@ impl Workbench {
             let state = SessionUse {
                 used_at: usage::now(),
                 context_tokens: i64::try_from(tokens).unwrap_or(i64::MAX),
+                window: run.window.and_then(|w| i64::try_from(w).ok()),
             };
             let _ = self.db.set_session_use(chat_id, run.account.id, state);
         }
@@ -154,6 +155,7 @@ mod tests {
         let state = |context_tokens| SessionUse {
             used_at: 1_000,
             context_tokens,
+            window: None,
         };
         assert!(worth_asking(&state(120_000), 1_000 + CACHE_SECS));
         assert!(!worth_asking(&state(120_000), 1_000 + CACHE_SECS - 1));

@@ -319,6 +319,11 @@ impl Workbench {
                 &["allow", "deny", "approve", "question", "permission"],
                 AnswerAgent,
             ),
+            item(
+                "Summarize this chat and continue in a fresh session",
+                &["context", "compact", "tokens", "full"],
+                SummarizeChat,
+            ),
             item("Stop the reply", &["cancel", "abort", "agent"], StopReply),
             item(
                 "Choose the account for this chat…",

@@ -516,6 +516,16 @@ Claude's own plan mode is not used: it wants `ExitPlanMode`, which Cursor and Co
 
 A run keeps the mode it started with (`RunSetup::mode`). A message sent into a reply that runs in another mode stops that reply (`run_outdated`), or it would be carried out with the wrong rights.
 
+### Context and what a reply took
+`workbench/context.rs`. The figures come from the CLIs' own output:
+
+- `AgentEvent::Spent` is what one step of a reply used. For Claude that is the usage in `message_delta`, because the totals in `result` add up over the whole session; subagents are left out. Cursor reports it once, at the end. Codex's figure may cover the whole thread, so its replies show only the time.
+- `AgentEvent::ContextSize` is how much the session holds and `ContextWindows` how much each model can hold (`modelUsage` in Claude's `result`, so it is known after the first reply). `window_of` picks the chat's own model, as the CLI also does small jobs on others. Without a window the meter shows tokens instead of a percentage; Cursor and Codex have no meter.
+
+A reply's figures are stored with the message (`messages.ms`, `tokens_*`), the window with the session (`chat_sessions.context_window`).
+
+"Summarize and continue" sends an ordinary message in Ask mode, with instructions the chat does not show. While it runs the chat is in `Workbench::summarizing`, and messages wait in the queue even with "send now", or they would end up in the summary. When the summary is there, the stored session is forgotten and a note (`DONE`) is added. The next message therefore starts a new session, and `to_carry_over` gives it only what comes from that summary on, for any account. If the summary fails or is stopped, the old session stays.
+
 ### Queue and "send now"
 
 Messages the agent has not got yet, queued or sent into the turn, are drawn at the end of the log (`ChatLog::pending_row`). Both are saved with the chat's draft.

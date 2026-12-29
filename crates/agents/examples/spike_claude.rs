@@ -48,6 +48,8 @@ async fn turn(dir: &str, prompt: &str, resume: Option<String>) -> Option<String>
             | AgentEvent::ToolResult { .. }
             | AgentEvent::Model(_)
             | AgentEvent::ContextSize(_)
+            | AgentEvent::ContextWindows(_)
+            | AgentEvent::Spent(_)
             | AgentEvent::BackgroundCommands(_) => {}
         }
     }

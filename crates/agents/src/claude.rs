@@ -4,7 +4,7 @@ mod details;
 mod subagents;
 
 use crate::backend::{AgentBackend, Run};
-use crate::event::{AgentEvent, FileChange, Hunk, RunRequest, Usage};
+use crate::event::{AgentEvent, FileChange, Hunk, RunRequest, Tokens, Usage};
 use crate::mode::Mode;
 use crate::process::spawn_cli_steerable;
 use crate::usage::{ModelWeek, UsageReport};
@@ -502,6 +502,9 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
         Some("stream_event") if v["parent_tool_use_id"].is_string() => vec![],
         Some("stream_event") => {
             let e = &v["event"];
+            if e["type"] == "message_delta" {
+                return spent(&e["usage"]).into_iter().collect();
+            }
             if e["type"] != "content_block_delta" {
                 return vec![];
             }
@@ -594,6 +597,7 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
             if !denied.is_empty() {
                 out.push(AgentEvent::Denied(denied));
             }
+            out.extend(context_windows(&v["modelUsage"]));
             out.push(AgentEvent::Done {
                 text: str_of(&v["result"]).unwrap_or_default(),
                 is_error: v["is_error"].as_bool().unwrap_or(false),
@@ -604,6 +608,26 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
         }
         _ => vec![],
     }
+}
+
+/// What a step used, from the event that closes it. The totals in a `result` are no help: they go
+/// on over all the turns of a session.
+fn spent(usage: &Value) -> Option<AgentEvent> {
+    let of = |k: &str| usage[k].as_u64().unwrap_or(0);
+    let tokens = Tokens {
+        fresh: of("input_tokens") + of("cache_creation_input_tokens"),
+        cached: of("cache_read_input_tokens"),
+        written: of("output_tokens"),
+    };
+    (tokens != Tokens::default()).then_some(AgentEvent::Spent(tokens))
+}
+
+fn context_windows(models: &Value) -> Option<AgentEvent> {
+    let models = models.as_object()?.iter();
+    let windows: Vec<(String, u64)> = models
+        .filter_map(|(id, m)| Some((id.clone(), m["contextWindow"].as_u64()?)))
+        .collect();
+    (!windows.is_empty()).then_some(AgentEvent::ContextWindows(windows))
 }
 
 /// The size of the main conversation after one of its steps. Subagents have a conversation of
@@ -735,7 +759,7 @@ mod tests {
         model_args, own_args, parse_line, parse_logged_in, parse_usage_text, system_prompt,
         UsageReport,
     };
-    use crate::event::{AgentEvent, RunRequest};
+    use crate::event::{AgentEvent, RunRequest, Tokens};
     use crate::mode::Mode;
 
     #[test]
@@ -825,6 +849,25 @@ mod tests {
         };
         assert_eq!(parse_line(&step("null")), [AgentEvent::ContextSize(3797)]);
         assert!(parse_line(&step("\"toolu_1\"")).is_empty());
+    }
+
+    #[test]
+    fn reads_what_a_step_used_and_what_the_models_hold() {
+        let step = |parent: &str| {
+            format!(
+                r#"{{"type":"stream_event","parent_tool_use_id":{parent},"event":{{"type":"message_delta","delta":{{}},"usage":{{"input_tokens":2,"cache_creation_input_tokens":925,"cache_read_input_tokens":30488,"output_tokens":3}}}}}}"#
+            )
+        };
+        let tokens = Tokens {
+            fresh: 927,
+            cached: 30_488,
+            written: 3,
+        };
+        assert_eq!(parse_line(&step("null")), [AgentEvent::Spent(tokens)]);
+        assert!(parse_line(&step("\"toolu_1\"")).is_empty());
+        let result = r#"{"type":"result","result":"x","is_error":false,"modelUsage":{"claude-opus-5-6":{"inputTokens":2,"contextWindow":200000},"odd":{}}}"#;
+        let windows = vec![("claude-opus-5-6".to_string(), 200_000)];
+        assert_eq!(parse_line(result)[0], AgentEvent::ContextWindows(windows));
     }
 
     #[test]

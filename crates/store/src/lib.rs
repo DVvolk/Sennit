@@ -171,6 +171,16 @@ pub struct Message {
     /// When it was written, in seconds since 1970.
     pub created_at: i64,
     pub bookmarked: bool,
+    /// For a reply: what it took, if that is known.
+    pub cost: Option<ReplyCost>,
+}
+
+/// What a reply took.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReplyCost {
+    pub ms: i64,
+    /// Tokens read for the first time, read from the cache, and written.
+    pub tokens: Option<(i64, i64, i64)>,
 }
 
 /// What a tool call was given and what came of it.
@@ -245,6 +255,8 @@ pub struct SessionUse {
     pub used_at: i64,
     /// Size of the conversation then, in tokens.
     pub context_tokens: i64,
+    /// How many its model can hold, if that is known.
+    pub window: Option<i64>,
 }
 
 pub struct Db {
@@ -433,6 +445,32 @@ impl Db {
             self.conn
                 .execute("ALTER TABLE chats ADD COLUMN folder TEXT", [])?;
             self.guess_chat_folders(data_dir)?;
+        }
+        let has_cost = self
+            .conn
+            .prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'ms'")?
+            .exists([])?;
+        if !has_cost {
+            self.conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN ms INTEGER;
+                 ALTER TABLE messages ADD COLUMN tokens_fresh INTEGER;
+                 ALTER TABLE messages ADD COLUMN tokens_cached INTEGER;
+                 ALTER TABLE messages ADD COLUMN tokens_written INTEGER;
+                 COMMIT;",
+            )?;
+        }
+        let has_window = self
+            .conn
+            .prepare(
+                "SELECT 1 FROM pragma_table_info('chat_sessions') WHERE name = 'context_window'",
+            )?
+            .exists([])?;
+        if !has_window {
+            self.conn.execute(
+                "ALTER TABLE chat_sessions ADD COLUMN context_window INTEGER",
+                [],
+            )?;
         }
         let has_mode = self
             .conn
@@ -1071,25 +1109,38 @@ impl Db {
             answer_at: 0,
             created_at,
             bookmarked: false,
+            cost: None,
         })
     }
 
-    /// Adds a reply whose answer starts at `answer_at`, see `Message::answer_at`.
+    /// Adds a reply whose answer starts at `answer_at`, see `Message::answer_at`, and that took
+    /// `cost`.
     pub fn add_reply(
         &self,
         chat_id: i64,
         content: &str,
         answer_at: usize,
+        cost: Option<ReplyCost>,
         account: Option<&Account>,
     ) -> Result<Message> {
         let tx = self.conn.unchecked_transaction()?;
         let mut m = self.add_message(chat_id, Role::Assistant, content, account)?;
+        let tokens = cost.and_then(|c| c.tokens);
         tx.execute(
-            "UPDATE messages SET answer_at = ?2 WHERE id = ?1",
-            params![m.id, answer_at as i64],
+            "UPDATE messages SET answer_at = ?2, ms = ?3, tokens_fresh = ?4, tokens_cached = ?5,
+                tokens_written = ?6 WHERE id = ?1",
+            params![
+                m.id,
+                answer_at as i64,
+                cost.map(|c| c.ms),
+                tokens.map(|t| t.0),
+                tokens.map(|t| t.1),
+                tokens.map(|t| t.2),
+            ],
         )?;
         tx.commit()?;
         m.answer_at = answer_at;
+        m.cost = cost;
         Ok(m)
     }
 
@@ -1188,7 +1239,8 @@ impl Db {
                 SELECT m.id, m.parent_id FROM shown s JOIN messages m ON m.id = s.parent_id)
              SELECT m.id, m.chat_id, m.role, m.content, m.account_id, m.account_name,
                     d.message_id IS NOT NULL, m.answer_at, m.created_at,
-                    b.message_id IS NOT NULL
+                    b.message_id IS NOT NULL, m.ms, m.tokens_fresh, m.tokens_cached,
+                    m.tokens_written
              FROM shown s JOIN messages m ON m.id = s.id
              LEFT JOIN tool_details d ON d.message_id = m.id
              LEFT JOIN bookmarks b ON b.message_id = m.id
@@ -1206,6 +1258,18 @@ impl Db {
                 answer_at: usize::try_from(r.get::<_, i64>(7)?).unwrap_or(0),
                 created_at: r.get(8)?,
                 bookmarked: r.get(9)?,
+                cost: match r.get(10)? {
+                    Some(ms) => {
+                        let fresh: Option<i64> = r.get(11)?;
+                        let tokens = fresh.zip(r.get(12)?).zip(r.get(13)?);
+                        Some(ReplyCost {
+                            ms,
+                            tokens: tokens
+                                .map(|((fresh, cached), written)| (fresh, cached, written)),
+                        })
+                    }
+                    None => None,
+                },
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -1311,8 +1375,9 @@ impl Db {
             tx.execute(
                 "INSERT INTO messages
                     (chat_id, role, content, account_id, account_name, created_at, answer_at,
-                     parent_id)
-                 SELECT ?1, role, content, account_id, account_name, created_at, answer_at, ?3
+                     ms, tokens_fresh, tokens_cached, tokens_written, parent_id)
+                 SELECT ?1, role, content, account_id, account_name, created_at, answer_at,
+                        ms, tokens_fresh, tokens_cached, tokens_written, ?3
                  FROM messages WHERE id = ?2",
                 params![chat.id, m.id, head],
             )?;
@@ -1428,9 +1493,16 @@ impl Db {
     /// chat has no session on this account.
     pub fn set_session_use(&self, chat_id: i64, account_id: i64, state: SessionUse) -> Result<()> {
         self.conn.execute(
-            "UPDATE chat_sessions SET used_at = ?3, context_tokens = ?4
+            "UPDATE chat_sessions SET used_at = ?3, context_tokens = ?4,
+                context_window = coalesce(?5, context_window)
              WHERE chat_id = ?1 AND account_id = ?2",
-            params![chat_id, account_id, state.used_at, state.context_tokens],
+            params![
+                chat_id,
+                account_id,
+                state.used_at,
+                state.context_tokens,
+                state.window
+            ],
         )?;
         Ok(())
     }
@@ -1444,7 +1516,7 @@ impl Db {
         cwd: &str,
     ) -> Result<Option<SessionUse>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT used_at, context_tokens FROM chat_sessions
+            "SELECT used_at, context_tokens, context_window FROM chat_sessions
              WHERE chat_id = ?1 AND account_id = ?2 AND cwd = ?3
                AND used_at IS NOT NULL AND context_tokens IS NOT NULL",
         )?;
@@ -1453,6 +1525,7 @@ impl Db {
             Some(r) => Some(SessionUse {
                 used_at: r.get(0)?,
                 context_tokens: r.get(1)?,
+                window: r.get(2)?,
             }),
             None => None,
         })
@@ -1856,12 +1929,18 @@ mod tests {
         let used = SessionUse {
             used_at: 100,
             context_tokens: 120_000,
+            window: Some(200_000),
         };
         db.set_session_use(chat.id, a.id, used).unwrap();
         assert_eq!(db.session_use(chat.id, a.id, "/w").unwrap(), None);
         db.set_session(chat.id, a.id, "s1", "/w").unwrap();
         assert_eq!(db.session_use(chat.id, a.id, "/w").unwrap(), None);
         db.set_session_use(chat.id, a.id, used).unwrap();
+        assert_eq!(db.session_use(chat.id, a.id, "/w").unwrap(), Some(used));
+        // A run that was stopped does not know the window, which stays.
+        let window = None;
+        db.set_session_use(chat.id, a.id, SessionUse { window, ..used })
+            .unwrap();
         assert_eq!(db.session_use(chat.id, a.id, "/w").unwrap(), Some(used));
         assert_eq!(db.session_use(chat.id, a.id, "/other").unwrap(), None);
         db.forget_session(chat.id, a.id).unwrap();
@@ -2027,11 +2106,24 @@ mod tests {
             assert!(db.left_behind(chat).unwrap().is_empty());
         }
         assert!(db.messages(1).unwrap().iter().all(|m| m.answer_at == 0));
-        db.add_reply(1, "a4", 1, None).unwrap();
+        let cost = ReplyCost {
+            ms: 1_200,
+            tokens: Some((1, 2, 3)),
+        };
+        db.add_reply(1, "a4", 1, Some(cost), None).unwrap();
         assert_eq!(texts(&db, 1), ["a1", "a2", "a3", "a4"]);
         assert_eq!(db.messages(1).unwrap()[3].answer_at, 1);
+        let costs = |chat| {
+            db.messages(chat)
+                .unwrap()
+                .iter()
+                .map(|m| m.cost)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(costs(1), [None, None, None, Some(cost)]);
         let branch = db.branch_chat(1, Some(7), "c").unwrap();
         assert_eq!(db.messages(branch.id).unwrap()[3].answer_at, 1);
+        assert_eq!(costs(branch.id), costs(1));
         db.delete_chat(branch.id).unwrap();
 
         // The older app is used again: it knows no versions, adds one message to a chat, and

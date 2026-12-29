@@ -32,6 +32,8 @@ pub(crate) use chat_marks::ShowBookmarks;
 mod chat_mode;
 pub(crate) use chat_mode::PickMode;
 mod chat_rename;
+mod context;
+pub(crate) use context::SummarizeChat;
 mod chat_rows;
 mod chat_tabs;
 mod chat_view;
@@ -416,6 +418,11 @@ pub struct ActiveRun {
     pub input: Option<agents::RunInput>,
     /// Size of the conversation after the agent's latest step, when the CLI reports it.
     pub context_tokens: Option<u64>,
+    /// How many tokens its model can hold, when the CLI says.
+    pub window: Option<u64>,
+    pub model: Option<String>,
+    /// What the reply being written took so far.
+    pub spent: context::Spent,
     /// Messages sent into the turn that the agent has not read yet.
     pub steered: Vec<Queued>,
     /// The reply is over and only background subagents or commands keep the run going.
@@ -523,6 +530,8 @@ pub struct Workbench {
     pub(crate) chat_modes: chat_mode::PerChat,
     /// The message box holds a plan: sending it has it carried out.
     pub(crate) planning: bool,
+    /// Chats whose reply is to be the summary they go on from.
+    pub(crate) summarizing: HashSet<i64>,
     /// Which chat may use the mouse and keyboard.
     pub(crate) computer: computer::Computer,
     /// The assistant that floats on the screen.
@@ -1198,6 +1207,7 @@ impl Workbench {
             chat_options,
             chat_modes,
             planning: false,
+            summarizing: HashSet::new(),
             computer: Default::default(),
             voice: Default::default(),
             assistant: Default::default(),
@@ -1781,6 +1791,7 @@ impl Render for Workbench {
         let root = chat_marks::register(root, cx);
         let root = chat_keys::register(root, cx);
         let root = chat_mode::register(root, cx);
+        let root = context::register(root, cx);
         symbols::register(
             appearance::register(signature::register(lsp_glue::register(root, cx), cx), cx),
             cx,

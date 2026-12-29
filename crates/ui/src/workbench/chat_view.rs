@@ -435,6 +435,7 @@ impl Workbench {
                     .gap_1()
                     .child(self.composer_tools(cx))
                     .child(used)
+                    .children(self.context_meter(cx))
                     .child(
                         div()
                             .flex()

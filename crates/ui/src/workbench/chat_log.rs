@@ -64,6 +64,8 @@ struct Shared {
     gone_to: Option<i64>,
     /// Messages say when they were written.
     times: bool,
+    /// Replies say what they took.
+    costs: bool,
     scroll: ScrollHandle,
 }
 
@@ -277,6 +279,7 @@ impl Render for ChatLog {
                 colors: colors.collect(),
                 gone_to: self.finder.own,
                 times,
+                costs: wb.settings.bool("reply_costs"),
                 scroll: self.scroll.clone(),
             };
             let chat_font = px(wb.settings.int("chat_font_size") as f32);
@@ -758,6 +761,7 @@ fn message_row(
                     extra,
                     marked,
                     time: Some(m.created_at).filter(|t| look.times && *t > 0),
+                    cost: m.cost.filter(|_| look.costs),
                 },
                 assistant,
                 look,
@@ -880,6 +884,7 @@ impl Workbench {
             m.id.hash(&mut h);
         }
         self.settings.bool("chat_times").hash(&mut h);
+        self.settings.bool("reply_costs").hash(&mut h);
         // "Today" becomes "Yesterday" at midnight.
         chat_times::day(crate::usage::now()).hash(&mut h);
         for p in self.waiting_messages() {
@@ -949,6 +954,8 @@ struct HoverButtons {
     marked: Option<AnyElement>,
     /// When it was written.
     time: Option<i64>,
+    /// What the reply took.
+    cost: Option<store::ReplyCost>,
 }
 
 /// The day `m` was written on, when `before` was written on another one. A chat that starts
@@ -1006,7 +1013,21 @@ fn bubble(
         extra,
         marked,
         time,
+        cost,
     } = buttons;
+    let cost = cost.map(|cost| {
+        div()
+            .id(("cost", id))
+            .min_w_0()
+            .truncate()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(super::context::cost_label(&cost))
+            .tooltip(move |window, cx| {
+                let text = super::context::cost_details(&cost);
+                gpui_kit::component::tooltip::Tooltip::new(text).build(window, cx)
+            })
+    });
     let time = time.map(|secs| {
         div()
             .id(("time", id))
@@ -1110,7 +1131,8 @@ fn bubble(
                     .font_weight(FontWeight::MEDIUM)
                     .child(who),
             )
-            .children(time),
+            .children(time)
+            .children(cost),
     );
     header = header.child(
         div()
@@ -1208,6 +1230,7 @@ mod tests {
             answer_at: 0,
             created_at: 0,
             bookmarked: false,
+            cost: None,
         })
         .collect();
         let one = Item::Message;
@@ -1233,6 +1256,7 @@ mod tests {
             answer_at: 0,
             created_at,
             bookmarked: false,
+            cost: None,
         };
         let today = crate::chat_times::day(now);
         let name =

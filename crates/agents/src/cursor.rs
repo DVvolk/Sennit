@@ -4,7 +4,7 @@
 //! in the config dir. `CURSOR_CONFIG_DIR` only isolates settings, so every
 //! Cursor account on this machine shares one login. We never read credentials.
 use crate::backend::{AgentBackend, Run};
-use crate::event::{tool_text, AgentEvent, FileChange, RunRequest};
+use crate::event::{tool_text, AgentEvent, FileChange, RunRequest, Tokens};
 use crate::permissions::Denial;
 use crate::process::spawn_cli;
 use serde_json::Value;
@@ -197,14 +197,29 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
             .into_iter()
             .collect(),
         Some("tool_call") => parse_tool_call(&v),
-        Some("result") => vec![AgentEvent::Done {
-            text: str_of(&v["result"]).unwrap_or_default(),
-            is_error: v["is_error"].as_bool().unwrap_or(false),
-            session_id: str_of(&v["session_id"]),
-            cost_usd: None,
-        }],
+        Some("result") => spent(&v["usage"])
+            .into_iter()
+            .chain([AgentEvent::Done {
+                text: str_of(&v["result"]).unwrap_or_default(),
+                is_error: v["is_error"].as_bool().unwrap_or(false),
+                session_id: str_of(&v["session_id"]),
+                cost_usd: None,
+            }])
+            .collect(),
         _ => vec![],
     }
+}
+
+/// What the whole reply used. It says nothing about the size of the conversation: the steps are
+/// added up.
+fn spent(usage: &Value) -> Option<AgentEvent> {
+    let of = |k: &str| usage[k].as_u64().unwrap_or(0);
+    let tokens = Tokens {
+        fresh: of("inputTokens") + of("cacheWriteTokens"),
+        cached: of("cacheReadTokens"),
+        written: of("outputTokens"),
+    };
+    (tokens != Tokens::default()).then_some(AgentEvent::Spent(tokens))
 }
 
 fn parse_tool_call(v: &Value) -> Vec<AgentEvent> {

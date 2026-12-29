@@ -257,6 +257,10 @@ pub enum AgentEvent {
     Model(String),
     /// Tokens the conversation takes up now (what the model read for its latest step).
     ContextSize(u64),
+    /// What one step of the agent used. A reply is the sum of its steps.
+    Spent(Tokens),
+    /// How much each model the CLI used can hold, by the model's id.
+    ContextWindows(Vec<(String, u64)>),
     TextDelta(String),
     /// More of what the model writes while it thinks, as far as the CLI shows it.
     Thinking(String),
@@ -330,6 +334,16 @@ pub enum AgentEvent {
     },
     /// Terminal event: the run failed before finishing.
     Error(String),
+}
+
+/// Tokens a model read and wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Tokens {
+    /// Read for the first time.
+    pub fresh: u64,
+    /// Read again from the vendor's cache, which costs far less.
+    pub cached: u64,
+    pub written: u64,
 }
 
 /// One turn to run on one account.

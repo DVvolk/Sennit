@@ -610,6 +610,14 @@ pub static COMMANDS: &[Command] = &[
         wb::AnswerAgent
     ),
     cmd!(
+        "summarize_chat",
+        "Summarize this chat and continue",
+        "Chat",
+        "",
+        false,
+        wb::SummarizeChat
+    ),
+    cmd!(
         "stop_reply",
         "Stop the reply",
         "Chat",

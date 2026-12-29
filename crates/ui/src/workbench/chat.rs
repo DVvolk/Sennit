@@ -1,5 +1,6 @@
 //! Chat logic: sending, resuming vs. replaying, agent events, retry.
 use super::choices::ChoiceForm;
+use super::context::Spent;
 use super::notify::News;
 use super::tool_card::answer_at;
 use super::{ActiveRun, ChangeRow, Queued, Status, ToolCard, Workbench};
@@ -50,6 +51,7 @@ impl Workbench {
         self.idle_choices.remove(&id);
         self.chat_options.remove(&Some(id));
         self.chat_modes.remove(&Some(id));
+        self.summarizing.remove(&id);
         self.computer.forget(id);
         self.changes.remove(&id);
         self.change_notes.remove(&id);
@@ -315,6 +317,11 @@ impl Workbench {
     /// otherwise by stopping the reply and sending it as the next prompt.
     pub(crate) fn steer(&mut self, q: Queued, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_edit(q.chat_id);
+        if self.summarizing.contains(&q.chat_id) {
+            // It is for the session after the summary, and would end up in the summary.
+            self.queued.insert(0, q);
+            return;
+        }
         let outdated = self.run_outdated(q.chat_id);
         let Some(run) = self.runs.get(&q.chat_id) else {
             // Nothing running any more: just send it.
@@ -695,7 +702,8 @@ impl Workbench {
             without_attached_images(&text)
         };
         let text = super::file_versions::tell_agent(text, &prior);
-        let turns = turns_of(&prior);
+        let text = self.how_to_summarize(chat_id, text);
+        let turns = turns_of(super::context::to_carry_over(&prior));
         let quick = (assistant
             && !approved
             && images.is_empty()
@@ -724,7 +732,12 @@ impl Workbench {
         let grants = self.grants.remove(&chat_id).unwrap_or_default();
         // Approving a removal must not take the other commands' freedom away for that turn,
         // or every command after it would be asked about again.
-        let mode = self.mode_of(Some(chat_id));
+        // A summary is no plan, and changes nothing.
+        let mode = if self.summarizing.contains(&chat_id) {
+            agents::Mode::Ask
+        } else {
+            self.mode_of(Some(chat_id))
+        };
         let mut allowed_tools = self.standing_rules(account.id, mode);
         allowed_tools.extend(grants.rules);
         let computer = self
@@ -859,6 +872,9 @@ impl Workbench {
                 said_no: Vec::new(),
                 input: None,
                 context_tokens: None,
+                window: None,
+                model: None,
+                spent: Spent::new(),
                 steered: Vec::new(),
                 waiting: false,
                 commands: Vec::new(),
@@ -1042,6 +1058,7 @@ impl Workbench {
     /// Ends a chat's run, keeping what it did so far and the session it did it in.
     fn cut_off(&mut self, chat_id: i64, mark: &str, cx: &mut Context<Self>) {
         self.proofs.turn_stopped(chat_id);
+        self.summarizing.remove(&chat_id);
         let Some(run) = self.runs.remove(&chat_id) else {
             return;
         };
@@ -1066,7 +1083,7 @@ impl Workbench {
         if !run.waiting && (session.is_some() || !run.buf.trim().is_empty()) {
             let content = format!("{}{mark}", run.buf);
             let at = answer_at(&run.buf, &run.tools);
-            self.save_assistant(chat_id, &run.account, &content, at, cx);
+            self.save_assistant(chat_id, &run.account, &content, at, run.spent.cost(), cx);
         }
     }
 
@@ -1128,7 +1145,7 @@ impl Workbench {
         if !run.buf.trim().is_empty() {
             let content = format!("{}{CUT_SHORT}", run.buf);
             let at = answer_at(&run.buf, &run.tools);
-            self.save_assistant(chat_id, &run.account, &content, at, cx);
+            self.save_assistant(chat_id, &run.account, &content, at, run.spent.cost(), cx);
         }
     }
 
@@ -1138,11 +1155,12 @@ impl Workbench {
         account: &Account,
         content: &str,
         answer_at: usize,
+        cost: store::ReplyCost,
         cx: &mut Context<Self>,
     ) {
         match self
             .db
-            .add_reply(chat_id, content, answer_at, Some(account))
+            .add_reply(chat_id, content, answer_at, Some(cost), Some(account))
         {
             Ok(m) => {
                 self.show_message(m);
@@ -1182,6 +1200,7 @@ impl Workbench {
                 run.session_id = Some(session_id);
                 if run.waiting {
                     run.started = std::time::Instant::now();
+                    run.spent = Spent::new();
                 }
                 run.waiting = false;
             }
@@ -1205,6 +1224,7 @@ impl Workbench {
             AgentEvent::TurnDone { text, session_id } => {
                 news = Some(News::Replied);
                 run.waiting = true;
+                let cost = std::mem::replace(&mut run.spent, Spent::new()).cost();
                 let refused = run.denied[run.asked..].to_vec();
                 let unasked = run.not_asked_yet();
                 run.asked = run.denied.len();
@@ -1221,7 +1241,7 @@ impl Workbench {
                 self.save_tools(chat_id, &tools, &refused, cx);
                 self.reply_finished(chat_id, &content, window, cx);
                 if !content.trim().is_empty() {
-                    self.save_assistant(chat_id, &account, &content, at, cx);
+                    self.save_assistant(chat_id, &account, &content, at, cost, cx);
                 }
                 self.ask_about_refused(chat_id, &account, &unasked, &granted, &tools);
                 if let Some(sid) = session_id {
@@ -1236,10 +1256,16 @@ impl Workbench {
                 self.find_changes(chat_id, false, Duration::ZERO, cx);
             }
             AgentEvent::Model(id) => {
+                run.model = Some(id.clone());
                 let account = run.account.clone();
                 self.note_model(chat_id, &account, &id);
             }
             AgentEvent::ContextSize(n) => run.context_tokens = Some(n),
+            AgentEvent::Spent(step) => run.spent.add(step),
+            AgentEvent::ContextWindows(all) => {
+                let window = super::context::window_of(run.model.as_deref(), &all);
+                run.window = window.or(run.window);
+            }
             AgentEvent::TextDelta(t) => {
                 let after_tool = run.tools.last().is_some_and(|c| c.at == run.buf.len());
                 push_reply_text(&mut run.buf, after_tool, &t);
@@ -1317,10 +1343,11 @@ impl Workbench {
                     let buf = std::mem::take(&mut run.buf);
                     let tools = std::mem::take(&mut run.tools);
                     let account = run.account.clone();
+                    let cost = std::mem::replace(&mut run.spent, Spent::new()).cost();
                     self.save_tools(chat_id, &tools, &[], cx);
                     if !buf.trim().is_empty() {
                         let at = answer_at(&buf, &tools);
-                        self.save_assistant(chat_id, &account, &buf, at, cx);
+                        self.save_assistant(chat_id, &account, &buf, at, cost, cx);
                     }
                     match self.db.add_message(chat_id, Role::User, &q.content(), None) {
                         Ok(m) => self.show_message(m),
@@ -1367,6 +1394,7 @@ impl Workbench {
                 self.refresh_usage(Some(run.account.id), window, cx);
                 self.save_tools(chat_id, &run.tools, &run.denied, cx);
                 if is_error {
+                    self.summarizing.remove(&chat_id);
                     self.record_session_use(chat_id, &run);
                     self.save_partial(chat_id, &run, cx);
                     let msg = if text.is_empty() {
@@ -1393,8 +1421,16 @@ impl Workbench {
                     };
                     // Fine when the run only waited for background work already reported.
                     let answered = run.replied || run.used_tools() || !run.subagents.is_empty();
-                    if !content.trim().is_empty() {
-                        self.save_assistant(chat_id, &run.account, &content, at, cx);
+                    let content_empty = content.trim().is_empty();
+                    if !content_empty {
+                        self.save_assistant(
+                            chat_id,
+                            &run.account,
+                            &content,
+                            at,
+                            run.spent.cost(),
+                            cx,
+                        );
                     } else if !answered && !self.last_prompt_is_command(chat_id) {
                         // Says so, and leaves the message unanswered so it can be retried.
                         self.add_note(chat_id, NO_REPLY);
@@ -1404,6 +1440,9 @@ impl Workbench {
                         let cwd = run.cwd.to_string_lossy();
                         let _ = self.db.set_session(chat_id, run.account.id, &sid, &cwd);
                         self.record_session_use(chat_id, &run);
+                        if !content_empty || run.replied {
+                            self.summary_written(chat_id, &run);
+                        }
                         let refused = &run.not_asked_yet();
                         self.ask_about_refused(
                             chat_id,
@@ -1427,6 +1466,7 @@ impl Workbench {
             }
             AgentEvent::Error(e) => {
                 news = Some(News::Failed);
+                self.summarizing.remove(&chat_id);
                 if let Some(run) = self.runs.remove(&chat_id) {
                     self.end_subagents(chat_id, cx);
                     self.record_session_use(chat_id, &run);
@@ -2175,6 +2215,7 @@ mod tests {
             answer_at: 0,
             created_at: 0,
             bookmarked: false,
+            cost: None,
         }
     }
 

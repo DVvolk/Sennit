@@ -634,6 +634,7 @@ mod tests {
             answer_at: 0,
             created_at: 0,
             bookmarked: false,
+            cost: None,
         }
     }
 

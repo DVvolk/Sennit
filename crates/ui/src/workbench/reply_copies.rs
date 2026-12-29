@@ -95,7 +95,7 @@ impl ReplyCopy {
         // As for a reply the app was closed on (`Workbench::cut_off`).
         if self.session.is_some() || !self.text.trim().is_empty() {
             let content = format!("{}{CLOSED}", self.text);
-            db.add_reply(self.chat, &content, self.answer_at, account)?;
+            db.add_reply(self.chat, &content, self.answer_at, None, account)?;
         }
         Ok(true)
     }

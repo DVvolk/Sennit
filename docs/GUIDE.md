@@ -118,6 +118,16 @@ In Ask and Plan, files cannot be edited, and Claude asks you before any command 
 switch while a reply runs, that reply goes on as it started; the next message uses the new mode. Settings has
 "New chats start in".
 
+**What a reply takes.** Next to the name above a reply you see how long it took and, for Claude and Cursor, how many
+tokens it wrote. Point at it for what it read. Work by subagents is not counted. "Show what a reply took" in Settings
+switches it off.
+
+**How full the agent's memory is.** "Context 23%" under the message box says how much of the chat a Claude agent has in
+mind; every message makes it read all of that again. From 80% it stands out. Click it for "Summarize and continue in
+a fresh session" (also in All commands, for every account): the agent writes a summary, and your next message starts a new session that knows
+only that summary. The chat itself stays whole. What you write in the meantime waits for the new session, and if you
+stop the summary, everything stays as it was.
+
 The chat also works without a mouse. Every shortcut can be changed in Settings:
 
 - **Ctrl+J** reads the chat: Up and Down go from message to message, Enter lists everything you can do with the
