@@ -74,6 +74,10 @@ impl Workbench {
                 },
             )
             .children((!self.messages.is_empty()).then(|| {
+                icon_button("header-find", IconName::Search, "Search in this chat")
+                    .on_click(cx.listener(|this, _, window, cx| this.find_in_chat(window, cx)))
+            }))
+            .children((!self.messages.is_empty()).then(|| {
                 icon_button(
                     "header-export",
                     IconName::Download,
@@ -532,7 +536,9 @@ impl Workbench {
         let composer = self.with_composer_menu(composer, window, cx);
         foot = foot.child(composer);
 
-        self.panel_edge(div().size_full().flex().flex_col(), Panel::Chat)
+        let panel = div().size_full().flex().flex_col();
+        let panel = super::chat_find::takes_search_key(panel, cx);
+        self.panel_edge(panel, Panel::Chat)
             .border_color(theme.border)
             .child(header)
             .child(center)

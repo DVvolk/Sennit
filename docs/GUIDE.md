@@ -91,6 +91,10 @@ there are buttons to run the tests, review the changes and commit; after a stopp
 What you were still writing stays with its chat, also after closing its tab or the app.
 Messages written while a reply is running are queued, or sent right away with Ctrl+Enter. Until the agent
 has them they are at the end of the chat with a dashed border; a queued one can be sent now, edited or removed there.
+Search in the open chat with Ctrl+F (or the magnifying glass above it): Enter goes to older places, Shift+Enter
+to newer ones. A chat opened while you search the chat list opens right at what you searched for.
+Alt+PageUp and Alt+PageDown go to your previous and next message. When you have scrolled up, small buttons do the
+same, and one takes you to the end; it says "New messages" when something came in.
 The chat follows a reply as it grows. Scroll up and it stays where you are; scroll to the end to follow again.
 If the app crashes during a reply, what was written so far is back in the chat at the next start.
 When Claude has a question, you click an answer, or type your own, and the same reply goes on.

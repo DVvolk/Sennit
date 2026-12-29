@@ -78,6 +78,11 @@ impl Default for Follow {
 }
 
 impl Follow {
+    /// Whether the user scrolled since the last layout.
+    pub(super) fn is_moved(&self, top: f32) -> bool {
+        (top - self.top).abs() > 0.5
+    }
+
     /// Before a layout: the chat is at `top` of at most `max`. What moved it since the last one
     /// was the user: up lets go of the end, and reaching the end takes hold of it again.
     pub(super) fn moved(&mut self, top: f32, max: f32) -> bool {

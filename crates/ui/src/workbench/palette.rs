@@ -157,6 +157,26 @@ impl Workbench {
                 AddToChat,
             ),
             item(
+                "Search in the chat",
+                &["find", "message", "conversation"],
+                FindInChat,
+            ),
+            item(
+                "Go to your previous message",
+                &["chat", "jump", "question"],
+                PreviousOwnMessage,
+            ),
+            item(
+                "Go to your next message",
+                &["chat", "jump", "question"],
+                NextOwnMessage,
+            ),
+            item(
+                "Go to the end of the chat",
+                &["newest", "latest", "bottom", "scroll"],
+                EndOfChat,
+            ),
+            item(
                 "Fix the problem at the cursor with AI",
                 &["error", "warning", "diagnostic"],
                 FixWithAi,

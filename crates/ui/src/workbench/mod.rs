@@ -19,6 +19,8 @@ mod bars_view;
 mod change_preview;
 mod chat;
 mod chat_extras;
+mod chat_find;
+pub(crate) use chat_find::{EndOfChat, FindInChat, NextOwnMessage, PreviousOwnMessage};
 mod chat_log;
 mod chat_rename;
 mod chat_rows;
@@ -1700,6 +1702,7 @@ impl Render for Workbench {
         let root = blame::register(root, cx);
         let root = zen::register(root, cx);
         let root = composer_menu::register(root, cx);
+        let root = chat_find::register(root, cx);
         symbols::register(
             appearance::register(signature::register(lsp_glue::register(root, cx), cx), cx),
             cx,

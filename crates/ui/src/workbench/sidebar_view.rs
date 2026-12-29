@@ -448,7 +448,7 @@ impl Workbench {
                 d.text_color(theme.muted_foreground)
                     .hover(|d| d.bg(theme.list_hover).text_color(theme.foreground))
             })
-            .on_click(cx.listener(move |this, _, window, cx| this.select_chat(id, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_found_chat(id, window, cx)))
             .children(fold.map(|(_, open)| {
                 let (icon, tip) = if open {
                     (IconName::ChevronDown, "Hide subagents")

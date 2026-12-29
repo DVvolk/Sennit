@@ -530,6 +530,38 @@ pub static COMMANDS: &[Command] = &[
         wb::AddToChat
     ),
     cmd!(
+        "find_in_chat",
+        "Search in the chat",
+        "Chat",
+        "secondary-f",
+        true,
+        wb::FindInChat
+    ),
+    cmd!(
+        "previous_own_message",
+        "Go to your previous message",
+        "Chat",
+        "alt-pageup",
+        false,
+        wb::PreviousOwnMessage
+    ),
+    cmd!(
+        "next_own_message",
+        "Go to your next message",
+        "Chat",
+        "alt-pagedown",
+        false,
+        wb::NextOwnMessage
+    ),
+    cmd!(
+        "end_of_chat",
+        "Go to the end of the chat",
+        "Chat",
+        "",
+        false,
+        wb::EndOfChat
+    ),
+    cmd!(
         "fix_with_ai",
         "Fix the problem at the cursor with AI",
         "Chat",

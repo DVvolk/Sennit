@@ -6,6 +6,7 @@
 //! something changed (`Workbench::sync_chat_log`). When it does render, only the messages
 //! near the visible part are drawn (`chat_rows.rs`).
 use super::chat::CHAT_WINDOW;
+use super::chat_find::Finder;
 use super::chat_rows::{heights_between, Look, Part, Rows};
 use super::choices::is_answer;
 use super::reply_acts::reply_text;
@@ -54,18 +55,40 @@ struct Shared {
     style: Style,
     /// The colors of accounts, by name.
     colors: HashMap<String, Hsla>,
+    /// The own message that was gone to.
+    gone_to: Option<i64>,
+    scroll: ScrollHandle,
+}
+
+impl Shared {
+    /// `text`, scrolling the log when a place in it is to be shown.
+    fn revealing(&self, text: TextView) -> TextView {
+        let scroll = self.scroll.clone();
+        text.on_reveal(move |line, window, _| {
+            let view = scroll.bounds();
+            // A third down, so there is something to read before it as well.
+            let to = view.top() + view.size.height * 0.33;
+            let max = scroll.max_offset().y;
+            let y = (scroll.offset().y + to - line.top()).clamp(-max, px(0.));
+            scroll.set_offset(point(px(0.), y));
+            window.refresh();
+        })
+    }
 }
 
 /// The message list. It reads what to show from the workbench when it renders.
 pub struct ChatLog {
     pub(super) wb: WeakEntity<Workbench>,
-    scroll: ScrollHandle,
+    pub(super) scroll: ScrollHandle,
     pub(super) rows: Rows,
     pub(super) opened: Opened,
     /// The chat `opened` is about.
     chat: Option<i64>,
     reveal: Reveal,
     pub(super) follow: Follow,
+    pub(super) finder: Finder,
+    /// Height of the button above the messages, with the space below it.
+    head: f32,
     /// Shows more of the reply in a moment.
     tick: Option<Task<()>>,
 }
@@ -80,6 +103,8 @@ impl ChatLog {
             chat: None,
             reveal: Reveal::default(),
             follow: Follow::default(),
+            finder: Finder::default(),
+            head: 0.,
             tick: None,
         }
     }
@@ -87,6 +112,7 @@ impl ChatLog {
     /// Goes to the end of the chat, and stays there while it grows.
     pub(super) fn go_to_end(&mut self, cx: &mut Context<Self>) {
         self.follow.on = true;
+        self.finder.own = None;
         cx.notify();
     }
 
@@ -205,10 +231,17 @@ impl Render for ChatLog {
         let Some(wb) = self.wb.upgrade() else {
             return div().into_any_element();
         };
+        self.refresh_find(cx);
+        let max = self.scroll.max_offset().y.as_f32();
         let top = -self.scroll.offset().y.as_f32();
-        if self.follow.moved(top, self.scroll.max_offset().y.as_f32()) {
+        if self.follow.is_moved(top) {
+            self.finder.own = None;
+        }
+        if self.follow.moved(top, max) {
             self.scroll.scroll_to_bottom();
         }
+        self.reach_target(cx);
+        let top = -self.scroll.offset().y.as_f32();
         // Copy what is needed so the workbench is not borrowed while building elements.
         let (
             messages,
@@ -226,6 +259,7 @@ impl Render for ChatLog {
             if self.chat != wb.current {
                 self.chat = wb.current;
                 self.opened.clear();
+                self.finder.own = None;
             }
             // A subagent's chat is only read, so its messages cannot be edited either.
             let busy = wb.run_here().is_some() || wb.shown_parent().is_some();
@@ -251,6 +285,8 @@ impl Render for ChatLog {
                 theme: theme.clone(),
                 style,
                 colors: colors.collect(),
+                gone_to: self.finder.own,
+                scroll: self.scroll.clone(),
             };
             let chat_font = px(wb.settings.int("chat_font_size") as f32);
             let shown_to = wb.current.zip(wb.run_here()).map_or(0, |(chat, r)| {
@@ -315,6 +351,8 @@ impl Render for ChatLog {
                 },
                 &ids,
             );
+            let head = if first > 0 { self.head } else { 0. };
+            self.rows.place(&ids, gap + head, gap);
             let screen = self.scroll.bounds().size.height.as_f32();
             // Only what is drawn is copied.
             let messages: Vec<Shown> = self
@@ -366,6 +404,7 @@ impl Render for ChatLog {
             );
         }
         let mut all = true;
+        let texts = self.rows.text_count();
         for shown in &messages {
             let m = match shown {
                 Shown::Message(m) => m,
@@ -389,7 +428,17 @@ impl Render for ChatLog {
             children.push(Some(m.id));
             log = log.child(message_row(m, acts, &look, &mut self.rows, &self.wb, cx));
         }
+        if self.finder.find.is_some() && self.rows.text_count() != texts {
+            self.finder.stale = true;
+        }
         let running = streaming.is_some();
+        let end = {
+            let wb = wb.read(cx);
+            let written = wb.run_here().map_or(0, |r| r.buf.len() + r.tools.len());
+            (wb.messages.last().map(|m| m.id), written)
+        };
+        let news = self.news_below(end);
+        let away = !self.follow.on && max - top > 60.;
         if let Some(run) = streaming {
             if run.more {
                 self.show_more_soon(cx);
@@ -467,6 +516,7 @@ impl Render for ChatLog {
             };
             let tops: Vec<f32> = bounds.iter().map(|b| b.top().as_f32()).collect();
             let last = bounds.last().map_or(0., |b| b.size.height.as_f32());
+            let head = (first > 0).then(|| bounds[0].size.height.as_f32());
             let drawn: Vec<(i64, f32)> = children
                 .iter()
                 .zip(heights_between(&tops, gap, last))
@@ -475,7 +525,10 @@ impl Render for ChatLog {
             let again = me
                 .update(cx, |this, _| {
                     this.follow.laid_out(-this.scroll.offset().y.as_f32());
-                    this.rows.measured(width, &drawn, all)
+                    if let Some(head) = head {
+                        this.head = head + gap;
+                    }
+                    this.rows.measured(width, &drawn, all) || this.is_going() || this.finder.stale
                 })
                 .unwrap_or(false);
             if again {
@@ -488,9 +541,11 @@ impl Render for ChatLog {
         // The whole width scrolls, also beside a column of limited width.
         let selected = self.rows.selection(cx);
         let bar = selected.map(|text| self.selection_bar(text, !idle, cx));
-        div()
+        let way = away.then(|| self.way_bar(news, cx));
+        let log = div()
             .relative()
-            .size_full()
+            .flex_1()
+            .min_h_0()
             .child(
                 div()
                     .text_size(chat_font)
@@ -509,7 +564,14 @@ impl Render for ChatLog {
                         .viewport_from_layout(),
                 ),
             )
-            .children(bar)
+            .children(way)
+            .children(bar);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(self.find_bar(cx))
+            .child(log)
             .into_any_element()
     }
 }
@@ -574,13 +636,16 @@ fn message_row(
             let content = m.content.clone();
             let body: AnyElement = if assistant {
                 let text = rows.text(m.id, &linkify(&content), cx);
-                reply_text(TextView::new(&text), Some(content.clone().into()), wb)
+                let text = look.revealing(TextView::new(&text));
+                reply_text(text, Some(content.clone().into()), wb)
                     .selectable(true)
                     .into_any_element()
             } else {
                 // Selectable like replies, but shown exactly as typed (no markdown).
                 let text = rows.text(m.id, &literal_markdown(&content), cx);
-                TextView::new(&text).selectable(true).into_any_element()
+                look.revealing(TextView::new(&text))
+                    .selectable(true)
+                    .into_any_element()
             };
             let id = m.id;
             let mut extra: Vec<AnyElement> = Vec::new();
@@ -852,7 +917,11 @@ fn bubble(
                     .corners_xl()
                     .bg(theme.primary.opacity(0.14))
                     .border_1()
-                    .border_color(theme.primary.opacity(0.28))
+                    .border_color(if look.gone_to == Some(id as i64) {
+                        theme.primary
+                    } else {
+                        theme.primary.opacity(0.28)
+                    })
                     .child(body),
             )
             .into_any_element();

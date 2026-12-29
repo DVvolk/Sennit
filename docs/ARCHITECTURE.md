@@ -310,6 +310,11 @@ Text arrives in bursts, so the log shows it at an even pace, about a quarter of 
 
 `Follow` keeps the end in view: the log scrolls down in the same frame it grows in. It lets go as soon as the user moves up by any amount and takes hold again at the end. `scroll_chat_to_end` switches it on; opening a saved tool call switches it off, so that call stays in view.
 
+### Finding your way in a chat
+`workbench/chat_find.rs` holds the search bar and the jumps, as part of the log (`Finder`). It searches `wb.messages`: messages that were drawn as they look (`rendered_text`), the others by their source without bold and code marks, so a count can change slightly once older messages are loaded. The current hit is a message and a number in it, never an index alone. Going somewhere sets a target; `go_to` loads older messages if needed, and `reach_target` scrolls once all rows above are measured (`Rows::top_of`). The exact line comes from the text view (`reveal_range`, `on_reveal`).
+
+Setting highlights draws the log again, so `Find::mark` only touches messages whose marks changed. A running reply is found once it is stored.
+
 ### Colors of accounts
 `account_colors.rs` keeps a color name per account id in the setting `account_colors`; the theme says what the name looks like. Messages only hold the account's name, so the log looks colors up by name, and a removed account's replies get the accent color. Removing an account also removes its color, because SQLite may give the next account the same id.
 
