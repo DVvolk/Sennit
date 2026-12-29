@@ -5394,6 +5394,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "panes"
+version = "0.1.28"
+dependencies = [
+ "agents",
+ "getrandom 0.3.4",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml 0.8.23",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
