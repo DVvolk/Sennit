@@ -1,11 +1,13 @@
 //! Chat logic: sending, resuming vs. replaying, agent events, retry.
 use super::choices::ChoiceForm;
+use super::context::Spent;
 use super::notify::News;
 use super::panes::servers::is_pane_rule;
+use super::tool_card::answer_at;
 use super::{ActiveRun, ChangeRow, Queued, Status, ToolCard, Workbench};
 use crate::bridge;
 use agents::transcript::{self, Speaker, Turn};
-use agents::{AgentEvent, RunRequest};
+use agents::{AgentEvent, RunRequest, TodoState};
 use gpui_kit::*;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -13,13 +15,14 @@ use store::{Account, Message as ChatMessage, Provider, Role, UsageRecord};
 
 impl Workbench {
     pub(crate) fn refresh_chats(&mut self, cx: &mut Context<Self>) {
-        let q = self.search_input.read(cx).value().trim().to_string();
-        self.chats = if q.is_empty() {
-            self.db.list_chats()
-        } else {
-            self.db.search_chats(&q)
-        }
-        .unwrap_or_default();
+        let all = self.db.list_chats().unwrap_or_default();
+        self.chat_tags = super::chat_marks::all_tags(&all);
+        let typed = self.search_input.read(cx).value();
+        self.chat_query = super::chat_marks::Query::read(&typed, &self.chat_tags);
+        self.chats = match self.chat_query.text.as_str() {
+            "" => all,
+            text => self.db.search_chats(text).unwrap_or_default(),
+        };
         self.sub_parents
             .extend(super::subagents::parents(&self.chats));
         cx.notify();
@@ -30,6 +33,8 @@ impl Workbench {
             Some(id) => self.db.messages(id).unwrap_or_default(),
             None => Vec::new(),
         };
+        self.read_versions();
+        self.read_file_log();
     }
 
     pub(crate) fn delete_chat(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
@@ -46,9 +51,12 @@ impl Workbench {
         self.grants.remove(&id);
         self.idle_choices.remove(&id);
         self.chat_options.remove(&Some(id));
+        self.chat_modes.remove(&Some(id));
+        self.summarizing.remove(&id);
         self.computer.forget(id);
         self.changes.remove(&id);
         self.change_notes.remove(&id);
+        self.todos.remove(&id);
         self.watches.remove(&id);
         self.proofs.forget(id);
         self.unread.remove(&id);
@@ -196,10 +204,10 @@ impl Workbench {
     }
 
     pub(crate) fn scroll_chat_to_end(&self, window: &mut Window) {
-        let handle = self.chat_scroll.clone();
-        window.on_next_frame(move |window, _| {
-            handle.scroll_to_bottom();
-            window.on_next_frame(move |_, _| handle.scroll_to_bottom());
+        // Later, as the log itself may be what asks for it.
+        let log = self.chat_log.downgrade();
+        window.on_next_frame(move |_, cx| {
+            log.update(cx, |log, cx| log.go_to_end(cx)).ok();
         });
     }
 
@@ -224,6 +232,7 @@ impl Workbench {
         if is_clear_command(&text) {
             // Like `/clear` in the Claude CLI: start over. The old chat stays in the Chats list.
             self.stop(cx);
+            self.planning = false;
             self.attachments.clear();
             self.chat_input
                 .update(cx, |s, cx| s.set_value("", window, cx));
@@ -245,6 +254,7 @@ impl Workbench {
         if text.is_empty() || self.mounting {
             return;
         }
+        let (text, planned) = self.take_plan(text, cx);
         if self.run_here().is_some() {
             self.hold_message(text, now, window, cx);
             return;
@@ -254,6 +264,8 @@ impl Workbench {
             self.attachments.clear();
             self.chat_input
                 .update(cx, |s, cx| s.set_value("", window, cx));
+        } else if planned {
+            self.plan_not_sent(cx);
         }
     }
 
@@ -282,13 +294,35 @@ impl Workbench {
         } else {
             self.queued.push(q);
         }
+        self.scroll_chat_to_end(window);
         cx.notify();
+    }
+
+    /// Sends a queued message without waiting for its turn.
+    pub(crate) fn steer_queued(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if i < self.queued.len() {
+            let q = self.queued.remove(i);
+            self.steer(q, window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn drop_queued(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i < self.queued.len() {
+            self.queued.remove(i);
+            cx.notify();
+        }
     }
 
     /// Gets `q` to the agent now: into the running turn when the CLI takes messages (Claude),
     /// otherwise by stopping the reply and sending it as the next prompt.
     pub(crate) fn steer(&mut self, q: Queued, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_edit(q.chat_id);
+        if self.summarizing.contains(&q.chat_id) {
+            // It is for the session after the summary, and would end up in the summary.
+            self.queued.insert(0, q);
+            return;
+        }
         let outdated = self.run_outdated(q.chat_id);
         let Some(run) = self.runs.get(&q.chat_id) else {
             // Nothing running any more: just send it.
@@ -331,14 +365,22 @@ impl Workbench {
             account: account.id,
             choice: self.choice_for(Some(chat_id), account.provider),
             allow_edits: self.allow_edits,
-            rules: self.standing_rules(account.id),
+            mode: self.mode_of(Some(chat_id)),
+            rules: self.standing_rules(account.id, self.mode_of(Some(chat_id))),
             computer: self.computer_on(chat_id, account.provider),
         }
     }
 
-    /// What this account's agent may do without asking, in every turn.
-    fn standing_rules(&self, account_id: i64) -> Vec<String> {
+    /// What this account's agent may do without asking, in every turn in `mode`.
+    fn standing_rules(&self, account_id: i64, mode: agents::Mode) -> Vec<String> {
         let mut rules = self.settings.allowed_tools.clone();
+        if mode.only_reads() {
+            rules.retain(|r| agents::is_reading_rule(r));
+            if self.settings.commands_free(account_id) {
+                rules.extend(agents::reading_tools());
+            }
+            return rules;
+        }
         if self.settings.commands_free(account_id) {
             rules.extend(agents::free_tools(self.allow_edits));
         }
@@ -346,12 +388,15 @@ impl Workbench {
         rules
     }
 
-    /// The chat's run only waits for background work, and the user has picked another account,
-    /// model or permission since it started: the next message needs a new run.
+    /// The user has picked another mode since the chat's run started or, while it only waits for
+    /// background work, another account, model or permission: the next message needs a new run.
     pub(crate) fn run_outdated(&self, chat_id: i64) -> bool {
-        let Some(run) = self.runs.get(&chat_id).filter(|r| r.waiting) else {
+        let Some(run) = self.runs.get(&chat_id) else {
             return false;
         };
+        if !run.waiting {
+            return run.setup.mode != self.mode_of(Some(chat_id));
+        }
         let picked = self.chat_account(chat_id);
         let row = self.accounts.iter().find(|r| Some(r.account.id) == picked);
         row.is_some_and(|r| self.run_setup(chat_id, &r.account) != run.setup)
@@ -435,8 +480,11 @@ impl Workbench {
             return;
         }
         let q = self.queued.remove(i);
-        self.chat_input
-            .update(cx, |s, cx| s.set_value(q.text.clone(), window, cx));
+        self.chat_input.update(cx, |s, cx| {
+            let end = q.text.len();
+            s.set_value(q.text.clone(), window, cx);
+            s.set_selected_range(end..end, cx);
+        });
         self.attachments = q.files;
         cx.notify();
     }
@@ -501,6 +549,7 @@ impl Workbench {
             ) {
                 Ok(chat) => {
                     self.keep_new_chat_options(chat.id);
+                    self.keep_new_chat_mode(chat.id, cx);
                     self.computer.keep_new_chat(chat.id);
                     self.current = Some(chat.id);
                     if let Some(t) = self.open_chats.iter_mut().find(|t| t.id.is_none()) {
@@ -602,6 +651,7 @@ impl Workbench {
     pub(crate) fn show_message(&mut self, m: ChatMessage) {
         if self.current == Some(m.chat_id) {
             self.messages.push(m);
+            self.read_versions();
         }
     }
 
@@ -652,7 +702,10 @@ impl Workbench {
         } else {
             without_attached_images(&text)
         };
-        let turns = turns_of(&prior);
+        let text = super::file_versions::tell_agent(text, &prior);
+        let text = self.how_to_summarize(chat_id, text);
+        let text = super::second_opinion::how_to_judge(text);
+        let turns = turns_of(super::context::to_carry_over(&prior));
         let quick = (assistant
             && !approved
             && images.is_empty()
@@ -681,13 +734,21 @@ impl Workbench {
         let grants = self.grants.remove(&chat_id).unwrap_or_default();
         // Approving a removal must not take the other commands' freedom away for that turn,
         // or every command after it would be asked about again.
-        let mut allowed_tools = self.standing_rules(account.id);
+        // A summary is no plan, and changes nothing.
+        let mode = if self.summarizing.contains(&chat_id) {
+            agents::Mode::Ask
+        } else {
+            self.mode_of(Some(chat_id))
+        };
+        let mut allowed_tools = self.standing_rules(account.id, mode);
         allowed_tools.extend(grants.rules);
         let computer = self
             .computer_on(chat_id, provider)
             .then(super::computer::server)
             .flatten();
-        allowed_tools.extend(computer.iter().map(|s| s.allow_rule()));
+        if !mode.only_reads() {
+            allowed_tools.extend(computer.iter().map(|s| s.allow_rule()));
+        }
         let choice = self.choice_for(Some(chat_id), provider);
         let mut instructions = self.settings.text("agent_instructions");
         let quick = quick
@@ -709,9 +770,11 @@ impl Workbench {
             resume,
             cwd: Some(cwd.clone()),
             allow_edits: self.allow_edits,
+            mode,
             allowed_tools,
             // The assistant on screen shows only short texts and asks after the reply.
             ask: !assistant,
+            todos: !assistant && self.settings.bool("agent_todos"),
             approved_removals: grants.removals,
             allow_shell: self.settings.bool("cursor_shell"),
             instructions,
@@ -725,11 +788,18 @@ impl Workbench {
             extra_args: self.chat_args(chat_id, provider),
             images,
         };
+        // Before its list of changes goes: a queued message starts the next reply at once.
+        self.record_files(chat_id, Duration::ZERO, cx);
         if !self.proofs.turn_starts(chat_id) {
             self.drop_changes(chat_id);
         }
         let look = self.begin_watch(chat_id, &cwd);
         let session_id = req.resume.clone();
+        // A finished list has been seen, and a new session does not know the old one.
+        let finished = |l: &Vec<agents::Todo>| l.iter().all(|t| t.state == TodoState::Done);
+        if session_id.is_none() || self.todos.get(&chat_id).is_some_and(finished) {
+            self.todos.remove(&chat_id);
+        }
         let setup = self.run_setup(chat_id, &account);
 
         let task = cx.spawn_in(window, async move |this, cx| {
@@ -746,8 +816,9 @@ impl Workbench {
             if req.ask {
                 Self::offer_panes(&this, chat_id, provider, &mut req, cx).await;
             }
-            let started = {
-                let _guard = bridge::enter();
+            // Not on this thread: starting a program can take a while on some systems, and the
+            // message just sent would not be drawn until it is done.
+            let started = bridge::run(async move {
                 match quick {
                     Some((pilot, message, prior, server, about, model, memory)) => {
                         Ok(pilot.start(agents::pilot::Request {
@@ -762,7 +833,9 @@ impl Workbench {
                     }
                     None => crate::provider::start(provider, req),
                 }
-            };
+            })
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)));
             match started {
                 Ok(mut run) => {
                     let input = run.input();
@@ -797,6 +870,7 @@ impl Workbench {
             chat_id,
             ActiveRun {
                 account,
+                started: std::time::Instant::now(),
                 buf: String::new(),
                 session_id,
                 cwd,
@@ -812,6 +886,9 @@ impl Workbench {
                 panes: Default::default(),
                 input: None,
                 context_tokens: None,
+                window: None,
+                model: None,
+                spent: Spent::new(),
                 steered: Vec::new(),
                 waiting: false,
                 commands: Vec::new(),
@@ -1001,18 +1078,17 @@ impl Workbench {
     /// Ends a chat's run, keeping what it did so far and the session it did it in.
     fn cut_off(&mut self, chat_id: i64, mark: &str, cx: &mut Context<Self>) {
         self.proofs.turn_stopped(chat_id);
+        self.summarizing.remove(&chat_id);
         let Some(run) = self.runs.remove(&chat_id) else {
             return;
         };
         self.end_subagents(chat_id, cx);
         self.requeue_unread(run.steered.clone());
-        self.save_tools(chat_id, &run.tools, &run.never_ran());
+        self.save_tools(chat_id, &run.tools, &run.never_ran(), cx);
         let id = run.account.id;
         let cwd = run.cwd.to_string_lossy();
         let stored = self.db.get_session(chat_id, id, &cwd).ok().flatten();
-        // The CLI cannot resume a new session that was stopped before its first step.
-        let began =
-            run.context_tokens.is_some() || !run.buf.trim().is_empty() || !run.tools.is_empty();
+        let began = run.began();
         let session = run.session_id.as_ref();
         let session = session.filter(|s| began || stored.as_ref() == Some(*s));
         if let Some(sid) = session {
@@ -1021,11 +1097,13 @@ impl Workbench {
         self.record_session_use(chat_id, &run);
         // A CLI with commands in the background gets time to end them.
         let ending = if run.commands.is_empty() { 1 } else { 6 };
+        self.record_files(chat_id, Duration::from_secs(ending), cx);
         self.find_changes(chat_id, true, Duration::from_secs(ending), cx);
         // Stored even without text: a chat only goes on in its session after a reply.
         if !run.waiting && (session.is_some() || !run.buf.trim().is_empty()) {
             let content = format!("{}{mark}", run.buf);
-            self.save_assistant(chat_id, &run.account, &content, cx);
+            let at = answer_at(&run.buf, &run.tools);
+            self.save_assistant(chat_id, &run.account, &content, at, run.spent.cost(), cx);
         }
     }
 
@@ -1039,6 +1117,7 @@ impl Workbench {
     /// Keeps what the running replies wrote so far, for when the app closes.
     pub(crate) fn save_running(&mut self, cx: &mut Context<Self>) {
         for id in self.runs.keys().copied().collect::<Vec<_>>() {
+            self.record_files_now(id);
             self.cut_off(id, CLOSED, cx);
         }
     }
@@ -1050,29 +1129,43 @@ impl Workbench {
         chat_id: i64,
         tools: &[ToolCard],
         denied: &[agents::Denial],
+        cx: &mut Context<Self>,
     ) {
-        for t in tools {
-            let mark = if super::choices::is_skipped(&t.summary) {
-                ""
-            } else if denied.iter().any(|d| d.tool_use_id == t.id) {
-                REFUSED
-            } else if t.ok == Some(false) {
-                FAILED
-            } else {
-                ""
-            };
-            let line = format!("{}{mark}", t.summary);
-            if let Ok(m) = self.db.add_message(chat_id, Role::Tool, &line, None) {
-                self.show_message(m);
+        let keep = self.settings.bool("keep_tool_output");
+        let (tools, calls): (Vec<&ToolCard>, Vec<_>) = tool_lines(tools, denied, keep)
+            .into_iter()
+            .map(|(t, line)| {
+                let detail = (keep && t.openable()).then(|| t.detail.clone());
+                (t, (line, detail))
+            })
+            .unzip();
+        let added = match self.db.add_tool_messages(chat_id, &calls) {
+            Ok(added) => added,
+            Err(e) => {
+                self.chat_notice(chat_id, format!("Could not save the tool calls: {e}"));
+                return;
             }
+        };
+        if self.current == Some(chat_id) {
+            let stored: Vec<(&ToolCard, i64)> = tools
+                .iter()
+                .copied()
+                .zip(added.iter().map(|m| m.id))
+                .collect();
+            self.chat_log
+                .update(cx, |log, _| log.opened.stored(&stored));
+        }
+        for m in added {
+            self.show_message(m);
         }
     }
 
     /// Keeps the text a turn streamed before it failed, marked as cut short.
-    fn save_partial(&mut self, chat_id: i64, account: &Account, buf: &str, cx: &mut Context<Self>) {
-        if !buf.trim().is_empty() {
-            let content = format!("{buf}{CUT_SHORT}");
-            self.save_assistant(chat_id, account, &content, cx);
+    fn save_partial(&mut self, chat_id: i64, run: &ActiveRun, cx: &mut Context<Self>) {
+        if !run.buf.trim().is_empty() {
+            let content = format!("{}{CUT_SHORT}", run.buf);
+            let at = answer_at(&run.buf, &run.tools);
+            self.save_assistant(chat_id, &run.account, &content, at, run.spent.cost(), cx);
         }
     }
 
@@ -1081,11 +1174,13 @@ impl Workbench {
         chat_id: i64,
         account: &Account,
         content: &str,
+        answer_at: usize,
+        cost: store::ReplyCost,
         cx: &mut Context<Self>,
     ) {
         match self
             .db
-            .add_message(chat_id, Role::Assistant, content, Some(account))
+            .add_reply(chat_id, content, answer_at, Some(cost), Some(account))
         {
             Ok(m) => {
                 self.show_message(m);
@@ -1135,7 +1230,6 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let shown = self.current == Some(chat_id);
-        let follow = (shown || self.shows_subagent_of(chat_id)) && self.near_bottom();
         // Text streaming into a chat that is not on screen changes nothing there.
         let redraw = shown
             || self.assistant.chat == Some(chat_id)
@@ -1149,10 +1243,17 @@ impl Workbench {
         let Some(run) = self.runs.get_mut(&chat_id) else {
             return;
         };
+        if ends_thought(&ev) {
+            super::tool_card::stop_thinking(&mut run.tools);
+        }
         let mut news = None;
         match ev {
             AgentEvent::Started { session_id } => {
                 run.session_id = Some(session_id);
+                if run.waiting {
+                    run.started = std::time::Instant::now();
+                    run.spent = Spent::new();
+                }
                 run.waiting = false;
             }
             AgentEvent::SubagentStarted {
@@ -1175,10 +1276,12 @@ impl Workbench {
             AgentEvent::TurnDone { text, session_id } => {
                 news = Some(News::Replied);
                 run.waiting = true;
+                let cost = std::mem::replace(&mut run.spent, Spent::new()).cost();
                 let refused = run.denied[run.asked..].to_vec();
                 let unasked = run.not_asked_yet();
                 run.asked = run.denied.len();
                 let buf = std::mem::take(&mut run.buf);
+                let at = answer_at(&buf, &run.tools);
                 let content = if buf.trim().is_empty() { text } else { buf };
                 run.replied |= !content.trim().is_empty();
                 let tools = std::mem::take(&mut run.tools);
@@ -1187,10 +1290,10 @@ impl Workbench {
                 if !shown {
                     self.unread.insert(chat_id);
                 }
-                self.save_tools(chat_id, &tools, &refused);
+                self.save_tools(chat_id, &tools, &refused, cx);
                 self.reply_finished(chat_id, &content, window, cx);
                 if !content.trim().is_empty() {
-                    self.save_assistant(chat_id, &account, &content, cx);
+                    self.save_assistant(chat_id, &account, &content, at, cost, cx);
                 }
                 self.ask_about_refused(chat_id, &account, &unasked, &granted, &tools);
                 if let Some(sid) = session_id {
@@ -1205,24 +1308,35 @@ impl Workbench {
                 self.find_changes(chat_id, false, Duration::ZERO, cx);
             }
             AgentEvent::Model(id) => {
+                run.model = Some(id.clone());
                 let account = run.account.clone();
                 self.note_model(chat_id, &account, &id);
             }
             AgentEvent::ContextSize(n) => run.context_tokens = Some(n),
+            AgentEvent::Spent(step) => run.spent.add(step),
+            AgentEvent::ContextWindows(all) => {
+                let window = super::context::window_of(run.model.as_deref(), &all);
+                run.window = window.or(run.window);
+            }
             AgentEvent::TextDelta(t) => {
                 let after_tool = run.tools.last().is_some_and(|c| c.at == run.buf.len());
                 push_reply_text(&mut run.buf, after_tool, &t);
             }
-            AgentEvent::ToolUse { id, name, summary } => {
+            AgentEvent::Thinking(text) => {
+                super::tool_card::think(&mut run.tools, run.buf.len(), &text);
+            }
+            AgentEvent::Todo(change) => change.apply(self.todos.entry(chat_id).or_default()),
+            AgentEvent::ToolUse {
+                id,
+                name,
+                summary,
+                input,
+            } => {
                 let summary = mount_text(&mount_pair, &summary);
+                let input = mount_text(&mount_pair, &input);
                 if run.tools.iter().all(|t| t.id != id) {
-                    let at = run.buf.len();
-                    run.tools.push(ToolCard {
-                        id,
-                        summary,
-                        ok: None,
-                        at,
-                    });
+                    let card = ToolCard::new(id, &name, summary, input, run.buf.len());
+                    run.tools.push(card);
                 }
                 self.tool_used(chat_id, &name);
             }
@@ -1230,9 +1344,11 @@ impl Workbench {
                 id,
                 is_error,
                 change,
+                output,
             } => {
                 if let Some(t) = run.tools.iter_mut().find(|t| t.id == id) {
-                    t.ok = Some(!is_error);
+                    let diff = change.as_ref().map_or(&[][..], |c| &c.diff);
+                    t.finish(!is_error, mount_text(&mount_pair, &output), diff);
                 }
                 if let Some(change) = change {
                     self.apply_change(chat_id, change, window, cx);
@@ -1268,9 +1384,11 @@ impl Workbench {
                     let buf = std::mem::take(&mut run.buf);
                     let tools = std::mem::take(&mut run.tools);
                     let account = run.account.clone();
-                    self.save_tools(chat_id, &tools, &[]);
+                    let cost = std::mem::replace(&mut run.spent, Spent::new()).cost();
+                    self.save_tools(chat_id, &tools, &[], cx);
                     if !buf.trim().is_empty() {
-                        self.save_assistant(chat_id, &account, &buf, cx);
+                        let at = answer_at(&buf, &tools);
+                        self.save_assistant(chat_id, &account, &buf, at, cost, cx);
                     }
                     match self.db.add_message(chat_id, Role::User, &q.content(), None) {
                         Ok(m) => self.show_message(m),
@@ -1315,10 +1433,11 @@ impl Workbench {
                 self.requeue_unread(std::mem::take(&mut run.steered));
                 // A reply changes the account's usage: read the real number again.
                 self.refresh_usage(Some(run.account.id), window, cx);
-                self.save_tools(chat_id, &run.tools, &run.denied);
+                self.save_tools(chat_id, &run.tools, &run.denied, cx);
                 if is_error {
+                    self.summarizing.remove(&chat_id);
                     self.record_session_use(chat_id, &run);
-                    self.save_partial(chat_id, &run.account, &run.buf, cx);
+                    self.save_partial(chat_id, &run, cx);
                     let msg = if text.is_empty() {
                         "The assistant reported an error.".into()
                     } else {
@@ -1335,16 +1454,24 @@ impl Workbench {
                     );
                     // Everything it wrote, not only the final block (Claude's result holds just
                     // the text after the last tool call).
+                    let at = answer_at(&run.buf, &run.tools);
                     let content = if run.buf.trim().is_empty() {
                         text
                     } else {
                         std::mem::take(&mut run.buf)
                     };
                     // Fine when the run only waited for background work already reported.
-                    let answered =
-                        run.replied || !run.tools.is_empty() || !run.subagents.is_empty();
-                    if !content.trim().is_empty() {
-                        self.save_assistant(chat_id, &run.account, &content, cx);
+                    let answered = run.replied || run.used_tools() || !run.subagents.is_empty();
+                    let content_empty = content.trim().is_empty();
+                    if !content_empty {
+                        self.save_assistant(
+                            chat_id,
+                            &run.account,
+                            &content,
+                            at,
+                            run.spent.cost(),
+                            cx,
+                        );
                     } else if !answered && !self.last_prompt_is_command(chat_id) {
                         // Says so, and leaves the message unanswered so it can be retried.
                         self.add_note(chat_id, NO_REPLY);
@@ -1354,6 +1481,9 @@ impl Workbench {
                         let cwd = run.cwd.to_string_lossy();
                         let _ = self.db.set_session(chat_id, run.account.id, &sid, &cwd);
                         self.record_session_use(chat_id, &run);
+                        if !content_empty || run.replied {
+                            self.summary_written(chat_id, &run);
+                        }
                         let refused = &run.not_asked_yet();
                         self.ask_about_refused(
                             chat_id,
@@ -1366,9 +1496,11 @@ impl Workbench {
                     if !self.approvals.contains_key(&chat_id) {
                         self.send_next_queued(chat_id, window, cx);
                     }
+                    self.suggest_next(chat_id, cx);
                 }
                 // A queued message may have started the next run already.
                 if !self.runs.contains_key(&chat_id) {
+                    self.record_files(chat_id, Duration::ZERO, cx);
                     self.find_changes(chat_id, true, Duration::ZERO, cx);
                 }
                 self.attempt_turn_ended(chat_id, window, cx);
@@ -1376,12 +1508,13 @@ impl Workbench {
             }
             AgentEvent::Error(e) => {
                 news = Some(News::Failed);
+                self.summarizing.remove(&chat_id);
                 if let Some(run) = self.runs.remove(&chat_id) {
                     self.end_subagents(chat_id, cx);
                     self.record_session_use(chat_id, &run);
                     self.requeue_unread(run.steered.clone());
-                    self.save_tools(chat_id, &run.tools, &run.never_ran());
-                    self.save_partial(chat_id, &run.account, &run.buf, cx);
+                    self.save_tools(chat_id, &run.tools, &run.never_ran(), cx);
+                    self.save_partial(chat_id, &run, cx);
                 }
                 if !shown {
                     self.unread.insert(chat_id);
@@ -1390,6 +1523,7 @@ impl Workbench {
                 self.chat_notice(chat_id, e);
                 // A queued message may have started the next run already.
                 if !self.runs.contains_key(&chat_id) {
+                    self.record_files(chat_id, Duration::ZERO, cx);
                     self.find_changes(chat_id, true, Duration::ZERO, cx);
                 }
                 self.attempt_turn_ended(chat_id, window, cx);
@@ -1399,9 +1533,6 @@ impl Workbench {
         // Last, when it is known whether a queued message went out.
         if let Some(news) = news {
             self.notify_away(chat_id, news, window, cx);
-        }
-        if follow {
-            self.scroll_chat_to_end(window);
         }
         if redraw {
             cx.notify();
@@ -1675,6 +1806,31 @@ pub(super) fn changed_elsewhere(
         .any(|(_, rows)| rows.iter().any(|c| c.path == path && !c.reverted))
 }
 
+/// The calls that go into the history, each with its line there. `keep`: the thoughts too.
+pub(super) fn tool_lines<'a>(
+    tools: &'a [ToolCard],
+    denied: &[agents::Denial],
+    keep: bool,
+) -> Vec<(&'a ToolCard, String)> {
+    tools
+        .iter()
+        // What was still thought about when the reply was stopped has no line.
+        .filter(|t| !t.summary.is_empty() && !t.is_todo() && (keep || !t.is_thought()))
+        .map(|t| {
+            let mark = if super::choices::is_skipped(&t.summary) {
+                ""
+            } else if denied.iter().any(|d| d.tool_use_id == t.id) {
+                REFUSED
+            } else if t.ok == Some(false) {
+                FAILED
+            } else {
+                ""
+            };
+            (t, format!("{}{mark}", t.summary))
+        })
+        .collect()
+}
+
 /// Puts `first` in front of `queue`, keeping both orders.
 pub(crate) fn put_first(queue: &mut Vec<Queued>, first: Vec<Queued>) {
     queue.splice(0..0, first);
@@ -1690,7 +1846,17 @@ const NO_REPLY: &str = "The assistant ended without a reply";
 const STOPPED: &str = "\n\n[stopped]";
 
 /// Ends a reply that the app was closed on.
-const CLOSED: &str = "\n\n[stopped: the app was closed]";
+pub(super) const CLOSED: &str = "\n\n[stopped: the app was closed]";
+
+/// Whether the user, or closing the app, ended this reply early.
+pub(crate) fn was_stopped(reply: &str) -> bool {
+    reply.ends_with(STOPPED) || reply.ends_with(CLOSED)
+}
+
+/// Whether a reply ended before it was done, for any reason.
+pub(super) fn was_cut_off(reply: &str) -> bool {
+    was_stopped(reply) || reply.ends_with(CUT_SHORT)
+}
 
 /// Whether `account_id` gave the last reply, so its CLI session has the whole conversation.
 pub(crate) fn continues_on(msgs: &[ChatMessage], account_id: i64) -> bool {
@@ -1712,6 +1878,20 @@ pub(crate) fn unanswered(msgs: &[ChatMessage]) -> Option<usize> {
             Role::User => false,
         })
         .then_some(at)
+}
+
+/// Whether an event says that the model goes on from thinking to something else.
+fn ends_thought(ev: &AgentEvent) -> bool {
+    matches!(
+        ev,
+        AgentEvent::TextDelta(_)
+            | AgentEvent::ToolUse { .. }
+            | AgentEvent::InputUsed(_)
+            | AgentEvent::Asks(_)
+            | AgentEvent::TurnDone { .. }
+            | AgentEvent::Done { .. }
+            | AgentEvent::Error(_)
+    )
 }
 
 /// Adds streamed reply text. Text that resumes after a tool call starts a new paragraph, so
@@ -1808,7 +1988,10 @@ pub(crate) fn worked_around(tools: &[ToolCard], denials: &[agents::Denial]) -> b
             tools
                 .iter()
                 .position(|t| !d.tool_use_id.is_empty() && t.id == d.tool_use_id)
-                .is_some_and(|i| tools[i + 1..].iter().any(|t| t.ok == Some(true)))
+                .is_some_and(|i| {
+                    let mut later = tools[i + 1..].iter();
+                    later.any(|t| t.ok == Some(true) && !t.is_thought())
+                })
         })
 }
 
@@ -1997,12 +2180,9 @@ mod tests {
     use super::*;
 
     fn card(id: &str, ok: Option<bool>) -> ToolCard {
-        ToolCard {
-            id: id.into(),
-            summary: String::new(),
-            ok,
-            at: 0,
-        }
+        let mut card = ToolCard::new(id.into(), "Bash", "Bash x".into(), String::new(), 0);
+        card.ok = ok;
+        card
     }
 
     fn denial(id: &str, detail: &str) -> agents::Denial {
@@ -2130,6 +2310,11 @@ mod tests {
             content: content.into(),
             account_id: None,
             account_name: None,
+            detail: false,
+            answer_at: 0,
+            created_at: 0,
+            bookmarked: false,
+            cost: None,
         }
     }
 

@@ -88,7 +88,7 @@ pub(crate) struct TerminalPane {
     /// The mouse button being reported to the program, and the last cell reported.
     mouse_button: Option<u8>,
     last_mouse_cell: Option<(u16, u16)>,
-    term: Terminal,
+    pub(super) term: Terminal,
     focus: FocusHandle,
     /// Grid area in window coordinates (set while painting).
     bounds: Bounds<Pixels>,
@@ -115,7 +115,32 @@ impl TerminalPane {
     }
 }
 
+/// How often, and how many times, to look whether a new shell shows its prompt.
+const PROMPT_CHECK: Duration = Duration::from_millis(150);
+const PROMPT_CHECKS: usize = 20;
+
 // ---- pure helpers (tested below) ----
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Clip {
+    Copy,
+    Paste,
+}
+
+/// Whether a key always copies or pastes, on the system `os` (as in `std::env::consts::OS`).
+/// The user can choose one more key for pasting (`PasteInTerminal`).
+fn clip_key(k: &Keystroke, os: &str) -> Option<Clip> {
+    let m = &k.modifiers;
+    let held = (m.control, m.shift, m.platform, m.alt);
+    match (k.key.as_str(), held) {
+        ("c", (true, true, false, false)) => Some(Clip::Copy),
+        ("v", (true, true, false, false)) => Some(Clip::Paste),
+        ("insert", (true, false, false, false)) => Some(Clip::Copy),
+        ("insert", (false, true, false, false)) => Some(Clip::Paste),
+        ("c", (false, false, true, false)) if os == "macos" => Some(Clip::Copy),
+        _ => None,
+    }
+}
 
 /// What a paste sends to the program. Line ends become Enter (`\r`). Escape characters are
 /// removed: pasted text must never be able to end a bracketed paste early (`ESC[201~`) and
@@ -421,6 +446,49 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         self.run_in_terminal_with_env(command, host, Vec::new(), window, cx);
+    }
+
+    /// Runs a command of the agent again, typed into a new terminal in the chat's folder.
+    pub(super) fn run_call_again(
+        &mut self,
+        command: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.remote.is_none() {
+            self.pending_cwd = Some(self.shown_chat_dir()).filter(|d| d.is_dir());
+        }
+        self.new_terminal_tab(window, cx);
+        self.pending_cwd = None;
+        let Some(id) = self.terminal.as_ref().map(|p| p.id) else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            // Typed before the shell shows its prompt, it would be there twice.
+            for _ in 0..PROMPT_CHECKS {
+                cx.background_executor().timer(PROMPT_CHECK).await;
+                let ready = this.update(cx, |this, _| {
+                    let pane = this.pane_mut(id)?;
+                    let rows = pane.term.snapshot().rows;
+                    let mut cells = rows.iter().flatten();
+                    Some(cells.any(|c| !c.text.trim().is_empty()))
+                });
+                match ready {
+                    Ok(Some(false)) => {}
+                    Ok(Some(true)) => break,
+                    _ => return,
+                }
+            }
+            cx.background_executor().timer(PROMPT_CHECK).await;
+            this.update(cx, |this, _| {
+                if let Some(pane) = this.pane_mut(id) {
+                    let typed = command.trim_end().replace('\n', "\r");
+                    pane.term.write(format!("{typed}\r").as_bytes());
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// `run_in_terminal` with extra environment variables for the command.
@@ -761,6 +829,21 @@ impl Workbench {
         true
     }
 
+    /// Pastes the clipboard's text into the terminal. False if there is none, or nothing runs.
+    fn paste_in_terminal(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(p) = self.terminal.as_ref().filter(|p| !p.term.exited()) else {
+            return false;
+        };
+        let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) else {
+            return false;
+        };
+        p.term.scroll_to_bottom();
+        p.term
+            .write(&paste_bytes(&text, p.term.modes().bracketed_paste));
+        cx.notify();
+        true
+    }
+
     fn on_terminal_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.terminal.as_mut() else {
             return;
@@ -781,6 +864,25 @@ impl Workbench {
             cx.stop_propagation();
             return;
         }
+        match clip_key(k, std::env::consts::OS) {
+            Some(Clip::Copy) => {
+                if let Some(sel) = p.selection {
+                    let (s, e) = sel.ordered();
+                    let text = p.term.snapshot().text_between(s, e);
+                    if !text.is_empty() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                }
+                cx.stop_propagation();
+                return;
+            }
+            Some(Clip::Paste) => {
+                self.paste_in_terminal(cx);
+                cx.stop_propagation();
+                return;
+            }
+            None => {}
+        }
         if k.modifiers.control && k.modifiers.shift {
             match k.key.as_str() {
                 "f" => {
@@ -796,27 +898,6 @@ impl Workbench {
                 "w" => {
                     if let Some(id) = self.terminal.as_ref().map(|p| p.id) {
                         self.close_terminal(id, window, cx);
-                    }
-                    cx.stop_propagation();
-                    return;
-                }
-                "c" => {
-                    if let Some(sel) = p.selection {
-                        let (s, e) = sel.ordered();
-                        let text = p.term.snapshot().text_between(s, e);
-                        if !text.is_empty() {
-                            cx.write_to_clipboard(ClipboardItem::new_string(text));
-                        }
-                    }
-                    cx.stop_propagation();
-                    return;
-                }
-                "v" => {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
-                        p.term.scroll_to_bottom();
-                        p.term
-                            .write(&paste_bytes(&text, p.term.modes().bracketed_paste));
-                        cx.notify();
                     }
                     cx.stop_propagation();
                     return;
@@ -897,6 +978,13 @@ impl Workbench {
             .overflow_hidden()
             .track_focus(&focus)
             .key_context("Terminal")
+            .on_action(cx.listener(|this, _: &super::PasteInTerminal, _w, cx| {
+                // Without text the program gets the key itself: some then take a picture from
+                // the clipboard.
+                if !this.paste_in_terminal(cx) {
+                    cx.propagate();
+                }
+            }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 this.on_terminal_key(ev, window, cx)
             }))
@@ -1583,6 +1671,19 @@ mod tests {
         assert_eq!(sent, "\x1b[200~ls[201~\rrm -rf ~\r\x1b[201~");
         assert_eq!(sent.matches("\x1b[201~").count(), 1);
         assert_eq!(paste_bytes("a\r\nb", false), b"a\rb");
+    }
+
+    #[core::prelude::v1::test]
+    fn copy_and_paste_keys_follow_the_system() {
+        let on = |keys: &'static str, os: &str| clip_key(&Keystroke::parse(keys).unwrap(), os);
+        for os in ["linux", "windows", "macos"] {
+            assert_eq!(on("ctrl-shift-v", os), Some(Clip::Paste));
+            assert_eq!(on("ctrl-shift-c", os), Some(Clip::Copy));
+            assert_eq!(on("shift-insert", os), Some(Clip::Paste));
+            // Interrupts the program.
+            assert_eq!(on("ctrl-c", os), None);
+        }
+        assert_eq!(on("cmd-c", "macos"), Some(Clip::Copy));
     }
 
     #[core::prelude::v1::test]

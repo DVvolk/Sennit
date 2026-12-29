@@ -80,13 +80,6 @@ impl Workbench {
     pub(crate) fn shown_parent(&self) -> Option<i64> {
         self.sub_parents.get(&self.current?).copied()
     }
-
-    /// The chat on screen is a working subagent of `chat_id`.
-    pub(crate) fn shows_subagent_of(&self, chat_id: i64) -> bool {
-        let sub = self.current.and_then(|id| self.subs.get(&id));
-        sub.is_some_and(|s| s.parent == chat_id)
-    }
-
     pub(crate) fn working_subagents(&self, chat: Option<i64>) -> usize {
         let of = |s: &&SubRun| Some(s.parent) == chat;
         self.subs.values().filter(of).count()
@@ -163,24 +156,28 @@ impl Workbench {
                 let account = sub.account.clone();
                 self.add_sub_message(chat, Role::Assistant, &text, Some(&account));
             }
-            AgentEvent::ToolUse { id, name, summary } => {
-                sub.tools.push(ToolCard {
-                    id,
-                    summary: mount_text(mount, &summary),
-                    ok: None,
-                    at: 0,
-                });
+            AgentEvent::ToolUse {
+                id,
+                name,
+                summary,
+                input,
+            } => {
+                let (summary, input) = (mount_text(mount, &summary), mount_text(mount, &input));
+                let card = ToolCard::new(id, &name, summary, input, 0);
+                sub.tools.push(card);
                 self.tool_used(chat_id, &name);
             }
             AgentEvent::ToolResult {
                 id,
                 is_error,
                 change,
+                output,
             } => {
                 if let Some(i) = sub.tools.iter().position(|t| t.id == id) {
                     let mut tool = sub.tools.remove(i);
-                    tool.ok = Some(!is_error);
-                    self.save_tools(chat, &[tool], &[]);
+                    let diff = change.as_ref().map_or(&[][..], |c| &c.diff);
+                    tool.finish(!is_error, mount_text(mount, &output), diff);
+                    self.save_tools(chat, &[tool], &[], cx);
                 }
                 if let Some(change) = change {
                     self.apply_change(chat_id, change, window, cx);
@@ -204,7 +201,7 @@ impl Workbench {
         let Some(sub) = self.subs.remove(&chat) else {
             return;
         };
-        self.save_tools(chat, &sub.tools, &[]);
+        self.save_tools(chat, &sub.tools, &[], cx);
         if let Some(r) = report.filter(|r| r.trim() != sub.said.trim()) {
             self.add_sub_message(chat, Role::Assistant, &r, Some(&sub.account));
         }
@@ -224,7 +221,7 @@ impl Workbench {
             .collect();
         for chat in left {
             if let Some(sub) = self.subs.remove(&chat) {
-                self.save_tools(chat, &sub.tools, &[]);
+                self.save_tools(chat, &sub.tools, &[], cx);
                 self.add_sub_message(chat, Role::Note, "Stopped with its main chat", None);
             }
         }
@@ -253,6 +250,9 @@ impl Workbench {
             .collect();
         for chat in own {
             self.subs.remove(&chat);
+            // A second opinion runs by itself, not in the run of its main chat.
+            self.runs.remove(&chat);
+            self.approvals.remove(&chat);
             self.close_chat_tab(Some(chat), window, cx);
             self.parked.remove(&Some(chat));
             self.sub_parents.remove(&chat);
@@ -320,6 +320,10 @@ mod tests {
             title: format!("c{id}"),
             parent,
             folder: None,
+            pinned: false,
+            archived: false,
+            tags: Vec::new(),
+            updated_at: 0,
         }
     }
 

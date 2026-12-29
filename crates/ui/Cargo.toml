@@ -21,7 +21,7 @@ gpui-kit = { version = "1.0.0", features = [
     "tree-sitter-tsx", "tree-sitter-go", "tree-sitter-c", "tree-sitter-cpp", "tree-sitter-java",
     "tree-sitter-csharp", "tree-sitter-bash", "tree-sitter-html", "tree-sitter-css",
     "tree-sitter-toml", "tree-sitter-yaml", "tree-sitter-markdown", "tree-sitter-markdown-inline",
-    "tree-sitter-sql",
+    "tree-sitter-sql", "tree-sitter-php",
 ] }
 trash = "5.4.2"
 skills = { version = "0.1.0", path = "../skills" }
@@ -41,8 +41,12 @@ regex = "1"
 ignore = "0.4"
 # `.editorconfig` section names (comes with `ignore`).
 globset = "0.4"
+# The type the compiled AnTT grammar is handed over as (already in the tree through every grammar).
+tree-sitter-language = "0.1"
 # SHA-256 of downloaded updates (already in the tree through the extensions crate).
 sha2 = "0.10"
+# Local time and dates (already in the tree through `trash`).
+jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 # The background picture inside an exported look (already in the tree through the other crates).
 base64 = "0.22.1"
 # Pasted images: decode, scale down, re-encode (already in the tree through gpui, same features).
@@ -51,3 +55,5 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 [build-dependencies]
 # Windows only (icon, manifest, version info); already in the tree through gpui.
 embed-resource = "3"
+# Compiles `grammars/antt`; already in the tree, every other grammar uses it.
+cc = "1"

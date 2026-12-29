@@ -1,4 +1,5 @@
 use super::bars_view::Which;
+use super::chat_rename::Part;
 use super::chat_tabs::ChatState;
 use super::files::file_name;
 use super::fs_ops::{DragGhost, DraggedPath};
@@ -6,7 +7,7 @@ use super::{FsKind, Screen, SidebarMode, Status, Workbench};
 use crate::git::FileState;
 use crate::shape;
 use crate::shape::Corners as _;
-use crate::widgets::{self, dot, file_icon, glyph, icon_button, rail_button, section_label};
+use crate::widgets::{self, dot, file_icon, glyph, icon_button, section_label};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
 use gpui_kit::component::input::Input;
@@ -18,7 +19,6 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::path::Path;
 
-const RAIL_WIDTH: f32 = 52.;
 const ROW_HEIGHT: f32 = 26.;
 
 /// One visible row of the file tree.
@@ -31,203 +31,8 @@ pub(crate) struct TreeRow {
 }
 
 impl Workbench {
-    /// The narrow icon strip on the far left: sidebar modes on top, pages below.
-    pub(crate) fn view_rail(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let buttons = |this: &Self, part: u8, cx: &mut Context<Self>| -> Vec<AnyElement> {
-            let ids = this.bars.rail.shown(part);
-            ids.into_iter()
-                .filter_map(|id| this.rail_item(id, cx))
-                .collect()
-        };
-        let top = buttons(self, 0, cx);
-        let bottom = buttons(self, 1, cx);
-        div()
-            .w(px(RAIL_WIDTH))
-            .h_full()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap_1()
-            .py_3()
-            .bg(theme.title_bar)
-            .border_r_1()
-            .border_color(theme.sidebar_border)
-            .children(top)
-            .child(div().flex_1())
-            .children(bottom)
-            .context_menu(self.bar_menu(Which::Rail, cx))
-    }
-
-    fn rail_item(&self, id: &'static str, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let theme = cx.theme().clone();
-        let on_bench = self.screen == Screen::Workbench;
-        let mode = |this: &Self, m: SidebarMode| on_bench && this.rail_shows(m);
-        let files = mode(self, SidebarMode::Files);
-        let search = mode(self, SidebarMode::Search);
-        let chats = mode(self, SidebarMode::Chats);
-        let git = mode(self, SidebarMode::Git);
-        let skills = self.screen == Screen::Skills;
-        let accounts = self.screen == Screen::Accounts;
-        let hosts = self.screen == Screen::Hosts;
-        let settings = self.screen == Screen::Settings;
-        let exts = self.screen == Screen::Extensions;
-        let attempts = self.screen == Screen::Attempts;
-        Some(match id {
-            "files" => rail_button(
-                "rail-files",
-                IconName::Files,
-                "Explorer",
-                files,
-                &theme,
-                cx.listener(|this, _, _w, cx| this.rail_sidebar(SidebarMode::Files, cx)),
-            )
-            .into_any_element(),
-            "search" => rail_button(
-                "rail-search",
-                IconName::Search,
-                "Search",
-                search,
-                &theme,
-                cx.listener(|this, _, _w, cx| this.rail_sidebar(SidebarMode::Search, cx)),
-            )
-            .into_any_element(),
-            "git" => rail_button(
-                "rail-git",
-                IconName::GitBranch,
-                "Source Control",
-                git,
-                &theme,
-                cx.listener(|this, _, window, cx| {
-                    if this.rail_hides(SidebarMode::Git) {
-                        this.close_sidebar(cx);
-                    } else {
-                        this.show_source_control(window, cx);
-                    }
-                }),
-            )
-            .into_any_element(),
-            "chats" => rail_button(
-                "rail-chats",
-                IconName::MessageSquare,
-                "Chats",
-                chats,
-                &theme,
-                cx.listener(|this, _, _w, cx| this.rail_sidebar(SidebarMode::Chats, cx)),
-            )
-            .into_any_element(),
-            "attempts" => rail_button(
-                "rail-attempts",
-                IconName::Columns2,
-                "Attempts: one task, several accounts",
-                attempts,
-                &theme,
-                cx.listener(|this, _, window, cx| {
-                    if this.screen == Screen::Attempts {
-                        this.screen = Screen::Workbench;
-                        cx.notify();
-                    } else {
-                        this.open_attempts(window, cx);
-                    }
-                }),
-            )
-            .into_any_element(),
-            "assistant" => rail_button(
-                "rail-assistant",
-                IconName::Bot,
-                "Assistant on your screen: talk to it, it does the work",
-                self.assistant.shown(),
-                &theme,
-                cx.listener(|this, _, window, cx| this.toggle_assistant(window, cx)),
-            )
-            .into_any_element(),
-            "hosts" => rail_button(
-                "rail-hosts",
-                IconName::Globe,
-                "Remote hosts",
-                hosts,
-                &theme,
-                cx.listener(|this, _, _w, cx| {
-                    this.screen = if this.screen == Screen::Hosts {
-                        Screen::Workbench
-                    } else {
-                        Screen::Hosts
-                    };
-                    cx.notify();
-                }),
-            )
-            .into_any_element(),
-            "skills" => rail_button(
-                "rail-skills",
-                IconName::Wand,
-                "Skills",
-                skills,
-                &theme,
-                cx.listener(|this, _, window, cx| {
-                    if this.screen == Screen::Skills {
-                        this.screen = Screen::Workbench;
-                        cx.notify();
-                    } else {
-                        this.open_skills(window, cx);
-                    }
-                }),
-            )
-            .into_any_element(),
-            "extensions" => rail_button(
-                "rail-extensions",
-                IconName::Puzzle,
-                "Extensions",
-                exts,
-                &theme,
-                cx.listener(|this, _, _w, cx| {
-                    this.screen = if this.screen == Screen::Extensions {
-                        Screen::Workbench
-                    } else {
-                        Screen::Extensions
-                    };
-                    cx.notify();
-                }),
-            )
-            .into_any_element(),
-            "settings" => rail_button(
-                "rail-settings",
-                IconName::Settings,
-                "Settings",
-                settings,
-                &theme,
-                cx.listener(|this, _, _w, cx| {
-                    this.screen = if this.screen == Screen::Settings {
-                        Screen::Workbench
-                    } else {
-                        Screen::Settings
-                    };
-                    cx.notify();
-                }),
-            )
-            .into_any_element(),
-            "accounts" => rail_button(
-                "rail-accounts",
-                IconName::CircleUser,
-                "Accounts",
-                accounts,
-                &theme,
-                cx.listener(|this, _, _w, cx| {
-                    this.screen = if this.screen == Screen::Accounts {
-                        Screen::Workbench
-                    } else {
-                        Screen::Accounts
-                    };
-                    cx.notify();
-                }),
-            )
-            .into_any_element(),
-            _ => return None,
-        })
-    }
-
     /// Clicking the rail icon of the side bar view already showing hides the side bar.
-    fn rail_hides(&self, mode: SidebarMode) -> bool {
+    pub(super) fn rail_hides(&self, mode: SidebarMode) -> bool {
         self.screen == Screen::Workbench && self.rail_shows(mode)
     }
 
@@ -241,7 +46,7 @@ impl Workbench {
         shown && self.sidebar == mode
     }
 
-    fn close_sidebar(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_sidebar(&mut self, cx: &mut Context<Self>) {
         if self.agent_view.active {
             self.show_agent_list(false, cx);
         } else {
@@ -250,7 +55,7 @@ impl Workbench {
         }
     }
 
-    fn rail_sidebar(&mut self, mode: SidebarMode, cx: &mut Context<Self>) {
+    pub(super) fn rail_sidebar(&mut self, mode: SidebarMode, cx: &mut Context<Self>) {
         if self.rail_hides(mode) {
             self.close_sidebar(cx);
         } else {
@@ -308,6 +113,7 @@ impl Workbench {
         let theme = cx.theme().clone();
         let mut list = div()
             .id("chat-list")
+            .track_scroll(&self.list_scroll)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -317,23 +123,19 @@ impl Workbench {
             .px_2()
             .pb_2();
         let project = self.project();
-        let groups = super::subagents::grouped(&self.chats);
-        let total = groups.len();
-        let here: Vec<_> = groups
-            .into_iter()
-            .filter(|(c, _)| super::project::listed(c.folder.as_deref(), project.as_deref()))
-            .collect();
-        let elsewhere = total - here.len();
-        let groups = if self.all_chats {
-            super::subagents::grouped(&self.chats)
-        } else {
-            here
-        };
-        // While searching everything found is unfolded.
-        let searching = !self.search_input.read(cx).value().trim().is_empty();
+        let (groups, elsewhere) = self.listed_groups();
+        if let Some(id) = self.list_reveal {
+            let rows = self.listed_ids();
+            if let Some(i) = rows.iter().position(|r| *r == id) {
+                self.list_scroll.scroll_to_item(i);
+            }
+        }
+        let archived = self.chats.iter().filter(|c| c.archived).count();
+        let looking = self.is_looking();
         if groups.is_empty() {
-            let text = match (searching, project.is_some()) {
+            let text = match (looking, project.is_some()) {
                 (true, _) => "Nothing found.",
+                _ if self.archive_shown => "Nothing archived here.",
                 (false, true) => "No chats in this project yet.",
                 (false, false) => "No conversations yet.",
             };
@@ -346,7 +148,7 @@ impl Workbench {
             );
         }
         for (chat, subs) in groups {
-            let open = searching || self.open_groups.contains(&chat.id);
+            let open = self.is_unfolded(chat.id);
             let fold = (!subs.is_empty()).then_some((subs.len(), open));
             list = list.child(self.chat_row(chat, fold, cx));
             if open {
@@ -355,6 +157,24 @@ impl Workbench {
                 }
             }
         }
+        let archive = (!looking && (archived > 0 || self.archive_shown)).then(|| {
+            let (icon, text) = if self.archive_shown {
+                (IconName::ArrowLeft, "Back to the chats".to_string())
+            } else {
+                (IconName::Archive, format!("Archived ({archived})"))
+            };
+            Button::new("chat-archive")
+                .ghost()
+                .small()
+                .w_full()
+                .icon(Icon::new(icon))
+                .label(text)
+                .on_click(cx.listener(|this, _, _w, cx| {
+                    this.archive_shown = !this.archive_shown;
+                    cx.notify();
+                }))
+        });
+        self.list_reveal = None;
         let scope = (elsewhere > 0).then(|| {
             let text = if self.all_chats {
                 "Only show this project".to_string()
@@ -364,22 +184,24 @@ impl Workbench {
                     n => format!("Show {n} chats from elsewhere"),
                 }
             };
+            Button::new("chat-scope")
+                .ghost()
+                .small()
+                .w_full()
+                .label(text)
+                .on_click(cx.listener(|this, _, _w, cx| {
+                    this.all_chats = !this.all_chats;
+                    cx.notify();
+                }))
+        });
+        let foot = (scope.is_some() || archive.is_some()).then(|| {
             div()
                 .flex_none()
                 .p_2()
                 .border_t_1()
                 .border_color(theme.border)
-                .child(
-                    Button::new("chat-scope")
-                        .ghost()
-                        .small()
-                        .w_full()
-                        .label(text)
-                        .on_click(cx.listener(|this, _, _w, cx| {
-                            this.all_chats = !this.all_chats;
-                            cx.notify();
-                        })),
-                )
+                .children(scope)
+                .children(archive)
         });
         div()
             .size_full()
@@ -387,22 +209,37 @@ impl Workbench {
             .flex_col()
             .child(
                 self.sidebar_header(
-                    "Chats",
-                    div().flex().items_center().child(
-                        icon_button("new-chat", IconName::Plus, "New chat")
-                            .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx))),
-                    ),
+                    if self.archive_shown {
+                        "Archived chats"
+                    } else {
+                        "Chats"
+                    },
+                    div()
+                        .flex()
+                        .items_center()
+                        .child(
+                            icon_button("bookmarks", IconName::Bookmark, "Bookmarked messages")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.show_bookmarks(window, cx)
+                                })),
+                        )
+                        .child(
+                            icon_button("new-chat", IconName::Plus, "New chat").on_click(
+                                cx.listener(|this, _, window, cx| this.new_chat(window, cx)),
+                            ),
+                        ),
                     &theme,
                 ),
             )
             .child(
-                div()
+                self.with_list_keys(div(), cx)
                     .px_3()
                     .pb_2()
                     .child(Input::new(&self.search_input).prefix(glyph(IconName::Search, &theme))),
             )
+            .children(self.tag_row(cx))
             .child(list)
-            .children(scope)
+            .children(foot)
     }
 
     /// One chat in the list. `fold`: how many subagent chats it holds, and whether they show.
@@ -418,6 +255,13 @@ impl Workbench {
             return row;
         }
         let me = cx.entity().downgrade();
+        let for_menu = chat.clone();
+        let when = crate::chat_times::short(chat.updated_at, crate::usage::now());
+        let kept = match (chat.pinned, chat.archived) {
+            (true, _) => Some(IconName::Pin),
+            (_, true) if !self.archive_shown => Some(IconName::Archive),
+            _ => None,
+        };
         let selected = self.current == Some(id) && self.screen == Screen::Workbench;
         let working = self.working_subagents(Some(id));
         let is_sub = chat.parent.is_some();
@@ -448,7 +292,13 @@ impl Workbench {
                 d.text_color(theme.muted_foreground)
                     .hover(|d| d.bg(theme.list_hover).text_color(theme.foreground))
             })
-            .on_click(cx.listener(move |this, _, window, cx| this.select_chat(id, window, cx)))
+            // Picked with the arrow keys.
+            .when(self.list_at == Some(id), |d| {
+                d.bg(theme.list_hover)
+                    .border_1()
+                    .border_color(theme.primary)
+            })
+            .on_click(cx.listener(move |this, _, window, cx| this.open_found_chat(id, window, cx)))
             .children(fold.map(|(_, open)| {
                 let (icon, tip) = if open {
                     (IconName::ChevronDown, "Hide subagents")
@@ -470,6 +320,12 @@ impl Workbench {
                 self.chat_mark(Some(id), &theme)
                     .or_else(|| is_sub.then(|| div().flex_none().w(px(12.)).into_any_element())),
             )
+            .children(kept.map(|icon| {
+                Icon::new(icon)
+                    .with_size(gpui_kit::component::Size::XSmall)
+                    .flex_none()
+                    .text_color(theme.muted_foreground)
+            }))
             .child(
                 div()
                     .flex_1()
@@ -477,6 +333,15 @@ impl Workbench {
                     .truncate()
                     .child(chat.title.clone()),
             )
+            .children((!chat.tags.is_empty()).then(|| {
+                div()
+                    .flex_none()
+                    .max_w(px(80.))
+                    .truncate()
+                    .text_xs()
+                    .text_color(theme.primary)
+                    .child(super::chat_marks::shown_tags(&chat.tags))
+            }))
             // With the room of the Agent view the mark is also said in words.
             .children(
                 self.agent_view
@@ -514,29 +379,55 @@ impl Workbench {
                     .text_color(theme.muted_foreground)
                     .child(count)
             }))
+            // The time makes room for the buttons while the mouse is here.
             .child(
                 div()
-                    .invisible()
-                    .group_hover("chat-row", |s| s.visible())
-                    .flex()
+                    .relative()
+                    .flex_none()
                     .child(
-                        icon_button(("rename", id as usize), IconName::Pencil, "Rename chat")
-                            .xsmall()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.begin_chat_rename(id, window, cx)
-                            })),
+                        div()
+                            .invisible()
+                            .group_hover("chat-row", |s| s.visible())
+                            .flex()
+                            .child(
+                                icon_button(
+                                    ("rename", id as usize),
+                                    IconName::Pencil,
+                                    "Rename chat",
+                                )
+                                .xsmall()
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.begin_chat_edit(id, Part::Name, window, cx)
+                                    },
+                                )),
+                            )
+                            .child(
+                                icon_button(("del", id as usize), IconName::Trash, "Delete chat")
+                                    .xsmall()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.delete_chat(id, window, cx)
+                                    })),
+                            ),
                     )
                     .child(
-                        icon_button(("del", id as usize), IconName::Trash, "Delete chat")
-                            .xsmall()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.delete_chat(id, window, cx)
-                            })),
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .pr_1()
+                            .text_xs()
+                            .whitespace_nowrap()
+                            .text_color(theme.muted_foreground)
+                            .group_hover("chat-row", |s| s.invisible())
+                            .child(when),
                     ),
             )
-            .context_menu(move |menu, _w, _cx| super::chat_rename::chat_menu(menu, id, &me))
+            .context_menu(move |menu, _w, _cx| super::chat_rename::chat_menu(menu, &for_menu, &me))
             .into_any_element()
     }
 
@@ -1015,7 +906,7 @@ impl Workbench {
                         "Agent edits off"
                     })
                     .icon(Icon::new(IconName::Pencil).text_color(edits_color))
-                    .tooltip("Let the agent edit files in the workspace")
+                    .tooltip("In Edit mode: let the agent change files without asking")
                     .on_click(cx.listener(|this, _, _w, cx| {
                         this.toggle_edits(cx);
                     })),
@@ -1233,12 +1124,25 @@ impl Workbench {
                 })
             })
             .children(self.lsp_status().filter(|_| bar.shows("lsp")).map(|(text, bad)| {
-                div()
-                    .px_2()
+                let text = SharedString::from(text);
+                item("status-lsp")
                     .max_w(px(360.))
-                    .truncate()
                     .when(bad, |d| d.text_color(theme.warning))
-                    .child(text)
+                    .tooltip({
+                        let text = text.clone();
+                        move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(text.clone())
+                                .build(window, cx)
+                        }
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let Some(t) = this.tabs.get(this.active) else {
+                            return;
+                        };
+                        let lang = crate::workspace::language_name(&t.path);
+                        this.show_server_for(lang, window, cx)
+                    }))
+                    .child(div().min_w_0().truncate().child(text))
             }))
             .children(indent.filter(|_| bar.shows("indent")))
             .children(encoding.map(|label| {

@@ -2,6 +2,7 @@
 //! opening the files the app was started with (`crate::launch`).
 
 use super::files::{file_name, load_for_tab, Opened};
+use super::reply_copies::ReplyCopy;
 use super::{Screen, Workbench};
 use crate::bridge;
 use crate::encoding::Encoding;
@@ -31,6 +32,12 @@ pub(crate) struct Recovery {
     waiting: Vec<Backup>,
 }
 
+impl Recovery {
+    pub(super) fn store(&self) -> Option<Arc<Mutex<Store>>> {
+        self.store.clone()
+    }
+}
+
 /// A local file's state on disk, to tell whether it changed since the copy was made.
 fn disk_stamp(modified: std::time::SystemTime, len: u64) -> String {
     let t = modified
@@ -54,20 +61,31 @@ fn name_list(names: &[String]) -> String {
 }
 
 impl Workbench {
-    /// At startup, once the last session's tabs are back: brings back unsaved edits from an
-    /// app that crashed, then opens the files the app was started with, and from then on
+    /// At startup, once the last session's tabs are back: brings back unfinished replies and
+    /// unsaved edits from an app that crashed, then opens the files the app was started with, and from then on
     /// those other starts hand over.
     pub(crate) fn start_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dir = self.root.join("unsaved");
         cx.spawn_in(window, async move |this, cx| {
             let opened = bridge::run(async move {
-                tokio::task::spawn_blocking(move || Store::open(&dir).map_err(|e| e.to_string()))
-                    .await
-                    .map_err(|e| e.to_string())
+                tokio::task::spawn_blocking(move || {
+                    let (store, found) = Store::open(&dir).map_err(|e| e.to_string())?;
+                    let texts = store.texts();
+                    let replies = texts.iter().filter_map(|t| ReplyCopy::from_json(t));
+                    Ok((store, found, replies.collect::<Vec<_>>()))
+                })
+                .await
+                .map_err(|e| e.to_string())
             })
             .await
             .and_then(|r| r)
             .and_then(|r| r);
+            // First, before the user can write in one of these chats.
+            let opened = opened.map(|(store, found, replies)| {
+                this.update(cx, |this, cx| this.restore_replies(replies, cx))
+                    .ok();
+                (store, found)
+            });
             while this.read_with(cx, |this, _| this.restoring).unwrap_or(false) {
                 cx.background_executor()
                     .timer(Duration::from_millis(30))
@@ -324,7 +342,7 @@ impl Workbench {
 
     /// The window closes and unsaved edits, if any, were given up: forget their copies.
     pub(crate) fn drop_copies(&mut self) {
-        let Some(store) = &self.recovery.store else {
+        let Some(store) = self.recovery.store() else {
             return;
         };
         // Every tab, as a copy may be on its way to the disk right now.
@@ -334,9 +352,10 @@ impl Workbench {
             .map(|t| key(self.host_of(&t.path).as_deref(), &t.path))
             .collect();
         gone.extend(self.recovery.kept.drain().map(|(k, _)| k));
+        gone.extend(self.reply_copy_keys());
         if let Ok(mut s) = store.lock() {
             s.close(&gone);
-        }
+        };
     }
 
     /// Closing was called off after `drop_copies`: keep copies again.

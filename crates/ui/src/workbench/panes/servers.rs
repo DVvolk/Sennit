@@ -348,6 +348,10 @@ impl Workbench {
     ) -> Option<RunFile> {
         // First, so that no way out of here leaves them in.
         let taken = take_pane_rules(req);
+        // Nobody knows what its tools change.
+        if req.mode.only_reads() {
+            return None;
+        }
         let cwd = req.cwd.clone()?;
         let (pane, servers, files) = this
             .update(cx, |this, _| {
@@ -527,6 +531,8 @@ mod tests {
             resume: None,
             cwd: None,
             allow_edits: false,
+            mode: Default::default(),
+            todos: false,
             model: None,
             effort: None,
             allowed_tools: allowed.iter().map(|r| r.to_string()).collect(),

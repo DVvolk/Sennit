@@ -21,6 +21,8 @@ pub(super) enum Part {
 pub(super) struct Look {
     pub chat: Option<i64>,
     pub show_tools: bool,
+    pub previews: bool,
+    pub times: bool,
     pub style: Style,
     pub font: Pixels,
     pub theme_font: Pixels,
@@ -33,6 +35,8 @@ pub(super) struct Rows {
     look: Option<Look>,
     width: Pixels,
     heights: HashMap<i64, f32>,
+    /// Where each measured message starts, from the top of the log.
+    tops: HashMap<i64, f32>,
     /// Text that changed after it was measured (a long reply is parsed in the background).
     changed: HashSet<i64>,
     /// The parsed text of each message. Kept here, as gpui forgets what is not drawn.
@@ -79,6 +83,63 @@ impl Rows {
         })
     }
 
+    /// Works out where the messages `ids` start; the first one is `head` below the top.
+    pub(super) fn place(&mut self, ids: &[i64], head: f32, gap: f32) {
+        self.tops.clear();
+        let mut top = head;
+        for id in ids {
+            self.tops.insert(*id, top);
+            // What comes after one that is not measured is not known.
+            let Some(height) = self.heights.get(id) else {
+                break;
+            };
+            top += height + gap;
+        }
+    }
+
+    /// Where a message starts, once everything above it is measured.
+    pub(super) fn top_of(&self, id: i64) -> Option<f32> {
+        self.tops.get(&id).copied()
+    }
+
+    pub(super) fn height_of(&self, id: i64) -> Option<f32> {
+        self.heights.get(&id).copied()
+    }
+
+    /// How many messages have their text here.
+    pub(super) fn text_count(&self) -> usize {
+        self.texts.len()
+    }
+
+    /// The text of a message as it is shown, unless it is still being parsed.
+    pub(super) fn parsed(&self, id: i64, cx: &App) -> Option<Entity<TextViewState>> {
+        let (text, _) = self.texts.get(&id)?;
+        (!text.read(cx).is_parsing()).then(|| text.clone())
+    }
+
+    pub(super) fn all_parsed(&self, cx: &App) -> Vec<(i64, Entity<TextViewState>)> {
+        let ids = self.texts.keys();
+        ids.filter_map(|id| Some((*id, self.parsed(*id, cx)?)))
+            .collect()
+    }
+
+    /// The text the user has selected, once they let go of the mouse.
+    pub(super) fn selection(&self, cx: &App) -> Option<String> {
+        self.texts.values().find_map(|(text, _)| {
+            let text = text.read(cx);
+            let selected = (!text.is_selecting()).then(|| text.selected_text())?;
+            (!selected.trim().is_empty()).then_some(selected)
+        })
+    }
+
+    pub(super) fn clear_selection(&self, cx: &mut Context<ChatLog>) {
+        for (text, _) in self.texts.values() {
+            if !text.read(cx).selected_text().is_empty() {
+                text.update(cx, |text, cx| text.clear_selection(cx));
+            }
+        }
+    }
+
     /// The parsed text of a message.
     pub(super) fn text(
         &mut self,
@@ -94,6 +155,7 @@ impl Rows {
         let text = cx.new(|cx| TextViewState::markdown(markdown, cx));
         let watch = cx.observe(&text, move |log, _, cx| {
             log.rows.changed.insert(id);
+            log.finder.stale = true;
             cx.notify();
         });
         self.texts.insert(id, (text.clone(), watch));

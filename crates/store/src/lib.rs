@@ -74,6 +74,54 @@ pub struct Chat {
     pub parent: Option<i64>,
     /// The project it belongs to (see [`Db::set_chat_folder`]).
     pub folder: Option<String>,
+    /// Kept at the top of the list.
+    pub pinned: bool,
+    /// Out of the list until it is looked for, or written in again.
+    pub archived: bool,
+    /// The user's own labels, in alphabetical order.
+    pub tags: Vec<String>,
+    /// When something was last said in it, in seconds since 1970.
+    pub updated_at: i64,
+}
+
+/// The columns [`Chat::read`] takes, from `chats c`.
+const CHAT_COLUMNS: &str = "c.id, c.title, c.parent_id, c.folder, c.pinned, c.archived,
+    (SELECT group_concat(tag, ' ') FROM chat_tags t WHERE t.chat_id = c.id), c.updated_at";
+
+impl Chat {
+    fn read(r: &rusqlite::Row) -> rusqlite::Result<Self> {
+        let tags: Option<String> = r.get(6)?;
+        let mut tags: Vec<String> = tags
+            .iter()
+            .flat_map(|t| t.split(' '))
+            .map(str::to_string)
+            .collect();
+        tags.sort_by_key(|t| t.to_lowercase());
+        Ok(Self {
+            id: r.get(0)?,
+            title: r.get(1)?,
+            parent: r.get(2)?,
+            folder: r.get(3)?,
+            pinned: r.get(4)?,
+            archived: r.get(5)?,
+            tags,
+            updated_at: r.get(7)?,
+        })
+    }
+}
+
+/// A message the user marked to find again.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bookmark {
+    pub message: i64,
+    pub chat: i64,
+    pub chat_title: String,
+    /// The project of the chat.
+    pub folder: Option<String>,
+    /// How the message starts.
+    pub start: String,
+    /// When the message was written, in seconds since 1970.
+    pub created_at: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +163,58 @@ pub struct Message {
     pub content: String,
     pub account_id: Option<i64>,
     pub account_name: Option<String>,
+    /// For a tool call: `Db::tool_detail` has more about it.
+    pub detail: bool,
+    /// For a reply: where in `content` the answer starts. Before it is what the agent said
+    /// while it worked; 0 if there is none, or it is not known.
+    pub answer_at: usize,
+    /// When it was written, in seconds since 1970.
+    pub created_at: i64,
+    pub bookmarked: bool,
+    /// For a reply: what it took, if that is known.
+    pub cost: Option<ReplyCost>,
+}
+
+/// What a reply took.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReplyCost {
+    pub ms: i64,
+    /// Tokens read for the first time, read from the cache, and written.
+    pub tokens: Option<(i64, i64, i64)>,
+}
+
+/// What a tool call was given and what came of it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ToolDetail {
+    /// The command or the arguments, whole.
+    pub input: String,
+    pub output: String,
+    /// The lines it changed in a file, each prefixed ' ', '+' or '-'; empty for none.
+    pub diff: String,
+    /// How long it took, in milliseconds.
+    pub ms: Option<i64>,
+}
+
+/// Other versions of a message and what follows it, from editing it or redoing a reply.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Versions {
+    /// The message of the shown version, where the versions part.
+    pub at: i64,
+    /// That message in each version, oldest first; `at` is one of them.
+    pub all: Vec<i64>,
+}
+
+/// What a file held before and after a reply (or after files were put back). The states are
+/// the caller's to write and read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileVersion {
+    /// The newest message of the chat, over all versions, when the reply began.
+    pub after_message: i64,
+    pub path: String,
+    pub before: String,
+    pub after: String,
+    /// Somebody else may have written the file meanwhile.
+    pub shared: bool,
 }
 
 /// One task given to several accounts at once, each working in its own copy of the project.
@@ -155,6 +255,8 @@ pub struct SessionUse {
     pub used_at: i64,
     /// Size of the conversation then, in tokens.
     pub context_tokens: i64,
+    /// How many its model can hold, if that is known.
+    pub window: Option<i64>,
 }
 
 pub struct Db {
@@ -193,6 +295,14 @@ impl Db {
                 account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
                 account_name TEXT,
                 created_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+            );
+            CREATE TABLE IF NOT EXISTS tool_details (
+                message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+                size INTEGER NOT NULL,
+                ms INTEGER,
+                input TEXT NOT NULL,
+                output TEXT NOT NULL,
+                diff TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS account_usage (
                 account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
@@ -245,12 +355,30 @@ impl Db {
                 chat_id INTEGER PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
                 content TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS chat_tags (
+                chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+                tag TEXT NOT NULL COLLATE NOCASE,
+                PRIMARY KEY (chat_id, tag)
+            );
+            CREATE TABLE IF NOT EXISTS bookmarks (
+                message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE
+            );
             CREATE TABLE IF NOT EXISTS changed_files (
                 chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
                 path TEXT NOT NULL,
                 content TEXT NOT NULL,
                 PRIMARY KEY (chat_id, path)
-            );",
+            );
+            CREATE TABLE IF NOT EXISTS file_versions (
+                id INTEGER PRIMARY KEY,
+                chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+                after_message INTEGER NOT NULL,
+                path TEXT NOT NULL,
+                before TEXT NOT NULL,
+                after TEXT NOT NULL,
+                shared INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS file_versions_chat ON file_versions(chat_id);",
         )?;
         let db = Self { conn };
         db.migrate(data_dir)?;
@@ -318,6 +446,94 @@ impl Db {
                 .execute("ALTER TABLE chats ADD COLUMN folder TEXT", [])?;
             self.guess_chat_folders(data_dir)?;
         }
+        let has_cost = self
+            .conn
+            .prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'ms'")?
+            .exists([])?;
+        if !has_cost {
+            self.conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN ms INTEGER;
+                 ALTER TABLE messages ADD COLUMN tokens_fresh INTEGER;
+                 ALTER TABLE messages ADD COLUMN tokens_cached INTEGER;
+                 ALTER TABLE messages ADD COLUMN tokens_written INTEGER;
+                 COMMIT;",
+            )?;
+        }
+        let has_window = self
+            .conn
+            .prepare(
+                "SELECT 1 FROM pragma_table_info('chat_sessions') WHERE name = 'context_window'",
+            )?
+            .exists([])?;
+        if !has_window {
+            self.conn.execute(
+                "ALTER TABLE chat_sessions ADD COLUMN context_window INTEGER",
+                [],
+            )?;
+        }
+        let has_mode = self
+            .conn
+            .prepare("SELECT 1 FROM pragma_table_info('chats') WHERE name = 'mode'")?
+            .exists([])?;
+        if !has_mode {
+            self.conn
+                .execute("ALTER TABLE chats ADD COLUMN mode TEXT", [])?;
+        }
+        let has_versions = self
+            .conn
+            .prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'parent_id'")?
+            .exists([])?;
+        if !has_versions {
+            self.conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN parent_id INTEGER;
+                 ALTER TABLE chats ADD COLUMN head_id INTEGER;
+                 CREATE INDEX messages_parent ON messages(chat_id, parent_id);
+                 CREATE INDEX messages_loose ON messages(chat_id) WHERE parent_id IS NULL;
+                 COMMIT;",
+            )?;
+        }
+        let has_answer_at = self
+            .conn
+            .prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'answer_at'")?
+            .exists([])?;
+        if !has_answer_at {
+            self.conn.execute(
+                "ALTER TABLE messages ADD COLUMN answer_at INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        let has_pinned = self
+            .conn
+            .prepare("SELECT 1 FROM pragma_table_info('chats') WHERE name = 'pinned'")?
+            .exists([])?;
+        if !has_pinned {
+            self.conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE chats ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+                 COMMIT;",
+            )?;
+        }
+        self.join_loose_messages()
+    }
+
+    /// Puts messages written by an app from before versions at the end of their chats. Such an
+    /// app may still be used now and then on the same data. A first message has parent 0.
+    fn join_loose_messages(&self) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute_batch(
+            "UPDATE chats SET head_id = (SELECT max(id) FROM messages WHERE chat_id = chats.id)
+             WHERE id IN (SELECT chat_id FROM messages WHERE parent_id IS NULL)
+                OR (head_id != 0 AND NOT EXISTS (SELECT 1 FROM messages WHERE id = head_id));
+             UPDATE messages SET parent_id = p.prev FROM (
+                SELECT id, lag(id, 1, 0) OVER (PARTITION BY chat_id ORDER BY id) AS prev
+                FROM messages
+                WHERE chat_id IN (SELECT chat_id FROM messages WHERE parent_id IS NULL)) p
+             WHERE p.id = messages.id AND messages.parent_id IS NULL;",
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -440,12 +656,7 @@ impl Db {
     pub fn create_chat(&self, title: &str) -> Result<Chat> {
         self.conn
             .execute("INSERT INTO chats (title) VALUES (?1)", params![title])?;
-        Ok(Chat {
-            id: self.conn.last_insert_rowid(),
-            title: title.into(),
-            parent: None,
-            folder: None,
-        })
+        self.chat(self.conn.last_insert_rowid())
     }
 
     /// A chat for a subagent of chat `parent`. It is deleted together with that chat.
@@ -454,27 +665,84 @@ impl Db {
             "INSERT INTO chats (title, parent_id) VALUES (?1, ?2)",
             params![title, parent],
         )?;
-        Ok(Chat {
-            id: self.conn.last_insert_rowid(),
-            title: title.into(),
-            parent: Some(parent),
-            folder: None,
-        })
+        self.chat(self.conn.last_insert_rowid())
+    }
+
+    fn chat(&self, id: i64) -> Result<Chat> {
+        let sql = format!("SELECT {CHAT_COLUMNS} FROM chats c WHERE c.id = ?1");
+        Ok(self.conn.query_row(&sql, params![id], Chat::read)?)
+    }
+
+    /// Keeps a chat at the top of the list, or no longer. Does not count as activity in it.
+    pub fn set_chat_pinned(&self, chat_id: i64, pinned: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE chats SET pinned = ?2 WHERE id = ?1",
+            params![chat_id, pinned],
+        )?;
+        Ok(())
+    }
+
+    /// Takes a chat out of the list, or puts it back. Does not count as activity in it.
+    pub fn set_chat_archived(&self, chat_id: i64, archived: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE chats SET archived = ?2 WHERE id = ?1",
+            params![chat_id, archived],
+        )?;
+        Ok(())
+    }
+
+    /// Replaces the tags of a chat. A tag is one word.
+    pub fn set_chat_tags(&self, chat_id: i64, tags: &[String]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM chat_tags WHERE chat_id = ?1", params![chat_id])?;
+        for tag in tags {
+            tx.execute(
+                "INSERT OR IGNORE INTO chat_tags (chat_id, tag) VALUES (?1, ?2)",
+                params![chat_id, tag],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Marks a message to find it again, or takes the mark off.
+    pub fn set_bookmark(&self, message_id: i64, on: bool) -> Result<()> {
+        let sql = if on {
+            "INSERT OR IGNORE INTO bookmarks (message_id) VALUES (?1)"
+        } else {
+            "DELETE FROM bookmarks WHERE message_id = ?1"
+        };
+        self.conn.execute(sql, params![message_id])?;
+        Ok(())
+    }
+
+    /// The marked messages of all chats, the latest message first.
+    pub fn bookmarks(&self) -> Result<Vec<Bookmark>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT m.id, c.id, c.title, c.folder, substr(m.content, 1, 400), m.created_at
+             FROM bookmarks b JOIN messages m ON m.id = b.message_id
+             JOIN chats c ON c.id = m.chat_id
+             ORDER BY m.created_at DESC, m.id DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Bookmark {
+                message: r.get(0)?,
+                chat: r.get(1)?,
+                chat_title: r.get(2)?,
+                folder: r.get(3)?,
+                start: r.get(4)?,
+                created_at: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     /// Most recently active first.
     pub fn list_chats(&self) -> Result<Vec<Chat>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, title, parent_id, folder FROM chats ORDER BY updated_at DESC, id DESC",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(Chat {
-                id: r.get(0)?,
-                title: r.get(1)?,
-                parent: r.get(2)?,
-                folder: r.get(3)?,
-            })
-        })?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {CHAT_COLUMNS} FROM chats c ORDER BY c.updated_at DESC, c.id DESC"
+        ))?;
+        let rows = stmt.query_map([], Chat::read)?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
@@ -486,24 +754,17 @@ impl Db {
             .replace('%', "\\%")
             .replace('_', "\\_");
         let pattern = format!("%{escaped}%");
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare(&format!(
             "WITH hits AS (
                 SELECT c.id, c.parent_id FROM chats c
                 WHERE c.title LIKE ?1 ESCAPE '\\'
                    OR EXISTS (SELECT 1 FROM messages m
                               WHERE m.chat_id = c.id AND m.content LIKE ?1 ESCAPE '\\'))
-             SELECT c.id, c.title, c.parent_id, c.folder FROM chats c
+             SELECT {CHAT_COLUMNS} FROM chats c
              WHERE c.id IN (SELECT id FROM hits) OR c.id IN (SELECT parent_id FROM hits)
-             ORDER BY c.updated_at DESC, c.id DESC",
-        )?;
-        let rows = stmt.query_map(params![pattern], |r| {
-            Ok(Chat {
-                id: r.get(0)?,
-                title: r.get(1)?,
-                parent: r.get(2)?,
-                folder: r.get(3)?,
-            })
-        })?;
+             ORDER BY c.updated_at DESC, c.id DESC"
+        ))?;
+        let rows = stmt.query_map(params![pattern], Chat::read)?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
@@ -556,6 +817,23 @@ impl Db {
         self.conn.execute(
             "UPDATE chats SET folder = ?2 WHERE id = ?1",
             params![chat_id, folder],
+        )?;
+        Ok(())
+    }
+
+    /// The mode of every chat that has one, by the name the app gave it.
+    pub fn chat_modes(&self) -> Result<Vec<(i64, String)>> {
+        let sql = "SELECT id, mode FROM chats WHERE mode IS NOT NULL";
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Stores the mode of a chat (`None`: the usual one). Does not count as activity in it.
+    pub fn set_chat_mode(&self, chat_id: i64, mode: Option<&str>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE chats SET mode = ?2 WHERE id = ?1",
+            params![chat_id, mode],
         )?;
         Ok(())
     }
@@ -816,8 +1094,9 @@ impl Db {
         account: Option<&Account>,
     ) -> Result<Message> {
         self.conn.execute(
-            "INSERT INTO messages (chat_id, role, content, account_id, account_name)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO messages (chat_id, role, content, account_id, account_name, parent_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, 
+                     coalesce((SELECT head_id FROM chats WHERE id = ?1), 0))",
             params![
                 chat_id,
                 role.as_str(),
@@ -827,9 +1106,13 @@ impl Db {
             ],
         )?;
         let id = self.conn.last_insert_rowid();
-        self.conn.execute(
-            "UPDATE chats SET updated_at = strftime('%s','now') WHERE id = ?1",
-            params![chat_id],
+        // What the user writes in again is no longer put away.
+        let created_at = self.conn.query_row(
+            "UPDATE chats SET updated_at = strftime('%s','now'), head_id = ?2,
+                archived = archived AND NOT ?3
+             WHERE id = ?1 RETURNING updated_at",
+            params![chat_id, id, role == Role::User],
+            |r| r.get(0),
         )?;
         Ok(Message {
             id,
@@ -838,13 +1121,146 @@ impl Db {
             content: content.into(),
             account_id: account.map(|a| a.id),
             account_name: account.map(|a| a.name.clone()),
+            detail: false,
+            answer_at: 0,
+            created_at,
+            bookmarked: false,
+            cost: None,
         })
     }
 
+    /// Adds a reply whose answer starts at `answer_at`, see `Message::answer_at`, and that took
+    /// `cost`.
+    pub fn add_reply(
+        &self,
+        chat_id: i64,
+        content: &str,
+        answer_at: usize,
+        cost: Option<ReplyCost>,
+        account: Option<&Account>,
+    ) -> Result<Message> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut m = self.add_message(chat_id, Role::Assistant, content, account)?;
+        let tokens = cost.and_then(|c| c.tokens);
+        tx.execute(
+            "UPDATE messages SET answer_at = ?2, ms = ?3, tokens_fresh = ?4, tokens_cached = ?5,
+                tokens_written = ?6 WHERE id = ?1",
+            params![
+                m.id,
+                answer_at as i64,
+                cost.map(|c| c.ms),
+                tokens.map(|t| t.0),
+                tokens.map(|t| t.1),
+                tokens.map(|t| t.2),
+            ],
+        )?;
+        tx.commit()?;
+        m.answer_at = answer_at;
+        m.cost = cost;
+        Ok(m)
+    }
+
+    /// Adds tool calls to a chat, in order: the line shown for each, and what to keep about it.
+    pub fn add_tool_messages(
+        &self,
+        chat_id: i64,
+        calls: &[(String, Option<ToolDetail>)],
+    ) -> Result<Vec<Message>> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut added = Vec::with_capacity(calls.len());
+        for (line, detail) in calls {
+            let mut m = self.add_message(chat_id, Role::Tool, line, None)?;
+            if let Some(d) = detail {
+                let size = d.input.len() + d.output.len() + d.diff.len();
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO tool_details (message_id, size, ms, input, output, diff)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![m.id, size as i64, d.ms, d.input, d.output, d.diff],
+                )?;
+                m.detail = true;
+            }
+            added.push(m);
+        }
+        tx.commit()?;
+        Ok(added)
+    }
+
+    /// What was kept about a tool call.
+    pub fn tool_detail(&self, message_id: i64) -> Result<Option<ToolDetail>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT input, output, diff, ms FROM tool_details WHERE message_id = ?1")?;
+        let mut rows = stmt.query(params![message_id])?;
+        Ok(match rows.next()? {
+            Some(r) => Some(ToolDetail {
+                input: r.get(0)?,
+                output: r.get(1)?,
+                diff: r.get(2)?,
+                ms: r.get(3)?,
+            }),
+            None => None,
+        })
+    }
+
+    /// Forgets what was kept about the oldest tool calls, so that at most `max` bytes stay. The
+    /// lines of those calls stay in their chats.
+    pub fn prune_tool_details(&self, max: i64) -> Result<()> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT message_id, size FROM tool_details ORDER BY message_id DESC")?;
+        let mut rows = stmt.query([])?;
+        let mut kept = 0;
+        while let Some(r) = rows.next()? {
+            kept += r.get::<_, i64>(1)?;
+            if kept > max {
+                let last: i64 = r.get(0)?;
+                drop(rows);
+                self.conn.execute(
+                    "DELETE FROM tool_details WHERE message_id <= ?1",
+                    params![last],
+                )?;
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// The id of the last message of the shown version of a chat, 0 without any.
+    pub fn last_message_id(&self, chat_id: i64) -> Result<i64> {
+        let id = self.conn.query_row(
+            "SELECT coalesce((SELECT head_id FROM chats WHERE id = ?1), 0)",
+            params![chat_id],
+            |r| r.get(0),
+        )?;
+        Ok(id)
+    }
+
+    /// The id of a chat's newest message over all its versions, 0 without any.
+    pub fn newest_message_id(&self, chat_id: i64) -> Result<i64> {
+        let id = self.conn.query_row(
+            "SELECT coalesce(max(id), 0) FROM messages WHERE chat_id = ?1",
+            params![chat_id],
+            |r| r.get(0),
+        )?;
+        Ok(id)
+    }
+
+    /// The messages of the shown version of a chat, in order.
     pub fn messages(&self, chat_id: i64) -> Result<Vec<Message>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, chat_id, role, content, account_id, account_name
-             FROM messages WHERE chat_id = ?1 ORDER BY id",
+            "WITH RECURSIVE shown(id, parent_id) AS (
+                SELECT m.id, m.parent_id FROM messages m
+                WHERE m.id = (SELECT head_id FROM chats WHERE id = ?1) AND m.chat_id = ?1
+                UNION ALL
+                SELECT m.id, m.parent_id FROM shown s JOIN messages m ON m.id = s.parent_id)
+             SELECT m.id, m.chat_id, m.role, m.content, m.account_id, m.account_name,
+                    d.message_id IS NOT NULL, m.answer_at, m.created_at,
+                    b.message_id IS NOT NULL, m.ms, m.tokens_fresh, m.tokens_cached,
+                    m.tokens_written
+             FROM shown s JOIN messages m ON m.id = s.id
+             LEFT JOIN tool_details d ON d.message_id = m.id
+             LEFT JOIN bookmarks b ON b.message_id = m.id
+             ORDER BY m.id",
         )?;
         let rows = stmt.query_map(params![chat_id], |r| {
             Ok(Message {
@@ -854,25 +1270,206 @@ impl Db {
                 content: r.get(3)?,
                 account_id: r.get(4)?,
                 account_name: r.get(5)?,
+                detail: r.get(6)?,
+                answer_at: usize::try_from(r.get::<_, i64>(7)?).unwrap_or(0),
+                created_at: r.get(8)?,
+                bookmarked: r.get(9)?,
+                cost: match r.get(10)? {
+                    Some(ms) => {
+                        let fresh: Option<i64> = r.get(11)?;
+                        let tokens = fresh.zip(r.get(12)?).zip(r.get(13)?);
+                        Some(ReplyCost {
+                            ms,
+                            tokens: tokens
+                                .map(|((fresh, cached), written)| (fresh, cached, written)),
+                        })
+                    }
+                    None => None,
+                },
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
-    /// Removes message `from_id` and every later message of the chat (to edit a message or
-    /// redo a reply). The chat's CLI sessions are forgotten too: they still hold the removed
-    /// turns, so the next turn must start fresh from our history.
-    pub fn truncate_chat(&self, chat_id: i64, from_id: i64) -> Result<()> {
+    /// Goes back to before message `from_id` (to edit a message or redo a reply). What comes
+    /// next is a new version beside it; the old one stays, see `versions`.
+    pub fn rewind_chat(&self, chat_id: i64, from_id: i64) -> Result<()> {
+        let before: i64 = self.conn.query_row(
+            "SELECT parent_id FROM messages WHERE id = ?1 AND chat_id = ?2",
+            params![from_id, chat_id],
+            |r| r.get(0),
+        )?;
+        self.set_head(chat_id, before)
+    }
+
+    /// Ends the shown version of a chat at a message. Its CLI sessions are forgotten: they hold
+    /// other turns, so the next one must start fresh from our history.
+    fn set_head(&self, chat_id: i64, head: i64) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
-            "DELETE FROM messages WHERE chat_id = ?1 AND id >= ?2",
-            params![chat_id, from_id],
+            "UPDATE chats SET head_id = ?2 WHERE id = ?1",
+            params![chat_id, head],
         )?;
         tx.execute(
             "DELETE FROM chat_sessions WHERE chat_id = ?1",
             params![chat_id],
         )?;
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Where the shown version of a chat has others beside it, in order.
+    pub fn versions(&self, chat_id: i64) -> Result<Vec<Versions>> {
+        let mut stmt = self.conn.prepare(
+            "WITH RECURSIVE shown(id, parent_id) AS (
+                SELECT m.id, m.parent_id FROM messages m
+                WHERE m.id = (SELECT head_id FROM chats WHERE id = ?1) AND m.chat_id = ?1
+                UNION ALL
+                SELECT m.id, m.parent_id FROM shown s JOIN messages m ON m.id = s.parent_id),
+             forks AS (
+                SELECT parent_id FROM messages WHERE chat_id = ?1
+                GROUP BY parent_id HAVING count(*) > 1)
+             SELECT s.id, m.id FROM forks f
+             JOIN shown s ON s.parent_id = f.parent_id
+             JOIN messages m ON m.chat_id = ?1 AND m.parent_id = f.parent_id
+             ORDER BY s.id, m.id",
+        )?;
+        let rows = stmt.query_map(params![chat_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let mut out: Vec<Versions> = Vec::new();
+        for row in rows {
+            let (at, id) = row?;
+            match out.last_mut().filter(|v| v.at == at) {
+                Some(v) => v.all.push(id),
+                None => out.push(Versions { at, all: vec![id] }),
+            }
+        }
+        Ok(out)
+    }
+
+    /// The messages that came after the last one shown, in versions gone back from: something
+    /// was undone and nothing took its place yet.
+    pub fn left_behind(&self, chat_id: i64) -> Result<Vec<i64>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM messages WHERE chat_id = ?1
+             AND parent_id = coalesce((SELECT head_id FROM chats WHERE id = ?1), 0) ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![chat_id], |r| r.get(0))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Shows the version of a chat that message `id` is in, up to the last one written in it.
+    pub fn show_version(&self, chat_id: i64, id: i64) -> Result<()> {
+        // An id is always higher than that of the message before it, so the highest is an end.
+        let last: Option<i64> = self.conn.query_row(
+            "WITH RECURSIVE below(id) AS (
+                SELECT id FROM messages WHERE id = ?2 AND chat_id = ?1
+                UNION ALL
+                SELECT m.id FROM below b JOIN messages m ON m.chat_id = ?1 AND m.parent_id = b.id)
+             SELECT max(id) FROM below",
+            params![chat_id, id],
+            |r| r.get(0),
+        )?;
+        match last {
+            Some(last) => self.set_head(chat_id, last),
+            None => Ok(()),
+        }
+    }
+
+    /// A new chat with the shown messages of another one up to `last` (none for `None`), in the
+    /// same folder and on the same account.
+    pub fn branch_chat(&self, chat_id: i64, last: Option<i64>, title: &str) -> Result<Chat> {
+        let shown = self.messages(chat_id)?;
+        let tx = self.conn.unchecked_transaction()?;
+        let chat = self.create_chat(title)?;
+        tx.execute(
+            "UPDATE chats SET (folder, options, account_id) =
+                (SELECT folder, options, account_id FROM chats WHERE id = ?2) WHERE id = ?1",
+            params![chat.id, chat_id],
+        )?;
+        let mut head = 0;
+        for m in shown.iter().filter(|m| last.is_some_and(|l| m.id <= l)) {
+            tx.execute(
+                "INSERT INTO messages
+                    (chat_id, role, content, account_id, account_name, created_at, answer_at,
+                     ms, tokens_fresh, tokens_cached, tokens_written, parent_id)
+                 SELECT ?1, role, content, account_id, account_name, created_at, answer_at,
+                        ms, tokens_fresh, tokens_cached, tokens_written, ?3
+                 FROM messages WHERE id = ?2",
+                params![chat.id, m.id, head],
+            )?;
+            let id = tx.last_insert_rowid();
+            if m.detail {
+                tx.execute(
+                    "INSERT INTO tool_details (message_id, size, ms, input, output, diff)
+                     SELECT ?1, size, ms, input, output, diff
+                     FROM tool_details WHERE message_id = ?2",
+                    params![id, m.id],
+                )?;
+            }
+            head = id;
+        }
+        tx.execute(
+            "UPDATE chats SET head_id = ?2 WHERE id = ?1",
+            params![chat.id, head],
+        )?;
+        tx.commit()?;
+        let folder = self.chat_folder(chat.id)?;
+        Ok(Chat { folder, ..chat })
+    }
+
+    /// Records what files held before and after a reply.
+    pub fn add_file_versions(&self, chat_id: i64, files: &[FileVersion]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for f in files {
+            tx.execute(
+                "INSERT INTO file_versions (chat_id, after_message, path, before, after, shared)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    chat_id,
+                    f.after_message,
+                    f.path,
+                    f.before,
+                    f.after,
+                    f.shared
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The recorded files of a chat, in the order they were changed.
+    pub fn file_versions(&self, chat_id: i64) -> Result<Vec<FileVersion>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT after_message, path, before, after, shared FROM file_versions
+             WHERE chat_id = ?1 ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![chat_id], |r| {
+            Ok(FileVersion {
+                after_message: r.get(0)?,
+                path: r.get(1)?,
+                before: r.get(2)?,
+                after: r.get(3)?,
+                shared: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Every recorded state of a file, over all chats, the newest first: a number that orders
+    /// them, before and after.
+    pub fn file_states(&self) -> Result<Vec<(i64, String, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, before, after FROM file_versions ORDER BY id DESC")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Forgets the recorded files up to this one of `file_states`.
+    pub fn forget_file_versions(&self, up_to: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM file_versions WHERE id <= ?1", params![up_to])?;
         Ok(())
     }
 
@@ -912,9 +1509,16 @@ impl Db {
     /// chat has no session on this account.
     pub fn set_session_use(&self, chat_id: i64, account_id: i64, state: SessionUse) -> Result<()> {
         self.conn.execute(
-            "UPDATE chat_sessions SET used_at = ?3, context_tokens = ?4
+            "UPDATE chat_sessions SET used_at = ?3, context_tokens = ?4,
+                context_window = coalesce(?5, context_window)
              WHERE chat_id = ?1 AND account_id = ?2",
-            params![chat_id, account_id, state.used_at, state.context_tokens],
+            params![
+                chat_id,
+                account_id,
+                state.used_at,
+                state.context_tokens,
+                state.window
+            ],
         )?;
         Ok(())
     }
@@ -928,7 +1532,7 @@ impl Db {
         cwd: &str,
     ) -> Result<Option<SessionUse>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT used_at, context_tokens FROM chat_sessions
+            "SELECT used_at, context_tokens, context_window FROM chat_sessions
              WHERE chat_id = ?1 AND account_id = ?2 AND cwd = ?3
                AND used_at IS NOT NULL AND context_tokens IS NOT NULL",
         )?;
@@ -937,6 +1541,7 @@ impl Db {
             Some(r) => Some(SessionUse {
                 used_at: r.get(0)?,
                 context_tokens: r.get(1)?,
+                window: r.get(2)?,
             }),
             None => None,
         })
@@ -1070,7 +1675,42 @@ mod tests {
     }
 
     #[test]
-    fn truncating_a_chat_drops_later_messages_and_sessions() {
+    fn tool_calls_keep_what_they_returned_until_there_is_too_much() {
+        let db = Db::open_in_memory().unwrap();
+        let c = db.create_chat("t").unwrap();
+        let detail = |output: &str| ToolDetail {
+            input: "make".into(),
+            output: output.into(),
+            diff: String::new(),
+            ms: Some(1200),
+        };
+        let calls = [
+            ("Bash make".to_string(), Some(detail("old, 10 b."))),
+            ("Read a".to_string(), None),
+            ("Bash make".to_string(), Some(detail("new, 10 b."))),
+        ];
+        let added = db.add_tool_messages(c.id, &calls).unwrap();
+        let kept = |db: &Db| -> Vec<bool> {
+            let all = db.messages(c.id).unwrap();
+            all.iter().map(|m| m.detail).collect()
+        };
+        assert_eq!(kept(&db), [true, false, true]);
+        assert!(added[0].detail && !added[1].detail && added[0].role == Role::Tool);
+        assert_eq!(db.tool_detail(added[0].id).unwrap(), calls[0].1);
+        assert_eq!(db.tool_detail(added[1].id).unwrap(), None);
+
+        db.prune_tool_details(28).unwrap();
+        assert_eq!(kept(&db), [true, false, true], "14 bytes each");
+        db.prune_tool_details(20).unwrap();
+        assert_eq!(kept(&db), [false, false, true]);
+
+        // Gone with their messages.
+        db.delete_chat(c.id).unwrap();
+        assert_eq!(db.tool_detail(added[2].id).unwrap(), None);
+    }
+
+    #[test]
+    fn going_back_hides_later_messages_and_drops_sessions() {
         let db = Db::open_in_memory().unwrap();
         let a = db.add_account("a", Provider::Claude, "/x/a").unwrap();
         let c = db.create_chat("t").unwrap();
@@ -1083,7 +1723,7 @@ mod tests {
         db.add_message(other.id, Role::User, "keep", None).unwrap();
         db.set_session(c.id, a.id, "s1", "/w").unwrap();
         db.set_session(other.id, a.id, "s2", "/w").unwrap();
-        db.truncate_chat(c.id, m2.id).unwrap();
+        db.rewind_chat(c.id, m2.id).unwrap();
         let left: Vec<i64> = db.messages(c.id).unwrap().iter().map(|m| m.id).collect();
         assert_eq!(left, [m1.id]);
         assert_eq!(db.messages(other.id).unwrap().len(), 1);
@@ -1320,12 +1960,18 @@ mod tests {
         let used = SessionUse {
             used_at: 100,
             context_tokens: 120_000,
+            window: Some(200_000),
         };
         db.set_session_use(chat.id, a.id, used).unwrap();
         assert_eq!(db.session_use(chat.id, a.id, "/w").unwrap(), None);
         db.set_session(chat.id, a.id, "s1", "/w").unwrap();
         assert_eq!(db.session_use(chat.id, a.id, "/w").unwrap(), None);
         db.set_session_use(chat.id, a.id, used).unwrap();
+        assert_eq!(db.session_use(chat.id, a.id, "/w").unwrap(), Some(used));
+        // A run that was stopped does not know the window, which stays.
+        let window = None;
+        db.set_session_use(chat.id, a.id, SessionUse { window, ..used })
+            .unwrap();
         assert_eq!(db.session_use(chat.id, a.id, "/w").unwrap(), Some(used));
         assert_eq!(db.session_use(chat.id, a.id, "/other").unwrap(), None);
         db.forget_session(chat.id, a.id).unwrap();
@@ -1347,6 +1993,187 @@ mod tests {
         assert_eq!(db.disabled_skills(a.id).unwrap(), ["lang-rust"]);
         db.remove_account(a.id).unwrap();
         assert!(db.disabled_skills(a.id).unwrap().is_empty());
+    }
+
+    fn texts(db: &Db, chat: i64) -> Vec<String> {
+        let all = db.messages(chat).unwrap().into_iter();
+        all.map(|m| m.content).collect()
+    }
+
+    #[test]
+    fn every_version_of_a_chat_can_be_shown_again() {
+        let db = Db::open_in_memory().unwrap();
+        let c = db.create_chat("t").unwrap().id;
+        let other = db.create_chat("u").unwrap().id;
+        let add = |role, text| db.add_message(c, role, text, None).unwrap().id;
+        db.add_message(other, Role::User, "other", None).unwrap();
+        let q1 = add(Role::User, "q1");
+        let a1 = add(Role::Assistant, "a1");
+        let q2 = add(Role::User, "q2");
+        add(Role::Assistant, "a2");
+        assert!(db.versions(c).unwrap().is_empty());
+        assert!(db.left_behind(c).unwrap().is_empty());
+
+        // Redo the first reply.
+        db.rewind_chat(c, a1).unwrap();
+        assert_eq!(texts(&db, c), ["q1"]);
+        assert_eq!(db.last_message_id(c).unwrap(), q1);
+        assert_eq!(db.left_behind(c).unwrap(), [a1]);
+        let b1 = add(Role::Assistant, "b1");
+        let both = |at| Versions {
+            at,
+            all: vec![a1, b1],
+        };
+        assert_eq!(db.versions(c).unwrap(), [both(b1)]);
+        assert!(db.left_behind(c).unwrap().is_empty());
+
+        // And back, with all that followed.
+        db.show_version(c, a1).unwrap();
+        assert_eq!(texts(&db, c), ["q1", "a1", "q2", "a2"]);
+        assert_eq!(db.versions(c).unwrap(), [both(a1)]);
+
+        // Editing the very first message has a version of the whole chat.
+        db.rewind_chat(c, q1).unwrap();
+        assert!(texts(&db, c).is_empty());
+        assert_eq!(db.last_message_id(c).unwrap(), 0);
+        let r1 = add(Role::User, "r1");
+        assert_eq!(texts(&db, c), ["r1"]);
+        let firsts = Versions {
+            at: r1,
+            all: vec![q1, r1],
+        };
+        assert_eq!(db.versions(c).unwrap(), [firsts]);
+        // The last one written in it, not the one shown last.
+        db.show_version(c, q1).unwrap();
+        assert_eq!(texts(&db, c), ["q1", "b1"]);
+        db.show_version(c, q2).unwrap();
+        assert_eq!(texts(&db, c), ["q1", "a1", "q2", "a2"]);
+
+        // A message of another chat changes nothing.
+        assert!(db.rewind_chat(other, q1).is_err());
+        db.show_version(other, q1).unwrap();
+        assert_eq!(texts(&db, other), ["other"]);
+        db.delete_chat(c).unwrap();
+        assert_eq!(db.newest_message_id(c).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_branch_is_a_chat_of_its_own() {
+        let db = Db::open_in_memory().unwrap();
+        let a = db.add_account("a", Provider::Claude, "/x").unwrap();
+        let c = db.create_chat("t").unwrap().id;
+        db.set_chat_folder(c, "/p").unwrap();
+        db.set_chat_account(c, a.id).unwrap();
+        db.add_message(c, Role::User, "q", None).unwrap();
+        let detail = ToolDetail {
+            input: "ls".into(),
+            ..ToolDetail::default()
+        };
+        let calls = [("Bash ls".to_owned(), Some(detail.clone()))];
+        db.add_tool_messages(c, &calls).unwrap();
+        let last = db.add_message(c, Role::Assistant, "r", Some(&a)).unwrap();
+        db.add_message(c, Role::User, "more", None).unwrap();
+
+        let b = db.branch_chat(c, Some(last.id), "t, branch").unwrap();
+        assert_eq!(b.folder.as_deref(), Some("/p"));
+        assert_eq!(db.chat_account(b.id).unwrap(), Some(a.id));
+        assert_eq!(texts(&db, b.id), ["q", "Bash ls", "r"]);
+        let copied = db.messages(b.id).unwrap();
+        assert_eq!(copied[2].account_id, Some(a.id));
+        assert_eq!(db.tool_detail(copied[1].id).unwrap(), Some(detail));
+        db.add_message(b.id, Role::User, "else", None).unwrap();
+        db.delete_chat(c).unwrap();
+        assert_eq!(texts(&db, b.id), ["q", "Bash ls", "r", "else"]);
+        let empty = db.branch_chat(b.id, None, "e").unwrap();
+        assert!(texts(&db, empty.id).is_empty());
+    }
+
+    #[test]
+    fn file_versions_go_with_their_chat_and_the_oldest_first() {
+        let db = Db::open_in_memory().unwrap();
+        let (a, b) = (db.create_chat("a").unwrap(), db.create_chat("b").unwrap());
+        let file = |n: i64, path: &str| FileVersion {
+            after_message: n,
+            path: path.into(),
+            before: format!("b{n}"),
+            after: format!("a{n}"),
+            shared: n == 2,
+        };
+        db.add_file_versions(a.id, &[file(1, "/x"), file(1, "/y")])
+            .unwrap();
+        db.add_file_versions(b.id, &[file(2, "/x")]).unwrap();
+        assert_eq!(db.file_versions(b.id).unwrap(), [file(2, "/x")]);
+        let states = db.file_states().unwrap();
+        assert_eq!(states.len(), 3);
+        assert_eq!((states[0].1.as_str(), states[0].2.as_str()), ("b2", "a2"));
+        db.forget_file_versions(states[2].0).unwrap();
+        assert_eq!(db.file_versions(a.id).unwrap(), [file(1, "/y")]);
+        db.delete_chat(a.id).unwrap();
+        assert_eq!(db.file_states().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn chats_from_before_versions_keep_all_their_messages() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE chats (id INTEGER PRIMARY KEY, title TEXT NOT NULL,
+                created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE messages (id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL
+                REFERENCES chats(id) ON DELETE CASCADE, role TEXT NOT NULL,
+                content TEXT NOT NULL, account_id INTEGER, account_name TEXT,
+                created_at INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO chats (id, title) VALUES (1, 'a'), (2, 'b'), (3, 'empty');
+             INSERT INTO messages (id, chat_id, role, content) VALUES
+                (1, 1, 'user', 'a1'), (2, 2, 'user', 'b1'), (3, 1, 'assistant', 'a2'),
+                (5, 1, 'user', 'a3'), (6, 2, 'assistant', 'b2');",
+        )
+        .unwrap();
+        let db = Db::init(conn, None).unwrap();
+        assert_eq!(texts(&db, 1), ["a1", "a2", "a3"]);
+        assert_eq!(texts(&db, 2), ["b1", "b2"]);
+        assert!(texts(&db, 3).is_empty());
+        for chat in 1..=3 {
+            assert!(db.versions(chat).unwrap().is_empty());
+            assert!(db.left_behind(chat).unwrap().is_empty());
+        }
+        assert!(db.messages(1).unwrap().iter().all(|m| m.answer_at == 0));
+        let cost = ReplyCost {
+            ms: 1_200,
+            tokens: Some((1, 2, 3)),
+        };
+        db.add_reply(1, "a4", 1, Some(cost), None).unwrap();
+        assert_eq!(texts(&db, 1), ["a1", "a2", "a3", "a4"]);
+        assert_eq!(db.messages(1).unwrap()[3].answer_at, 1);
+        let costs = |chat| {
+            db.messages(chat)
+                .unwrap()
+                .iter()
+                .map(|m| m.cost)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(costs(1), [None, None, None, Some(cost)]);
+        let branch = db.branch_chat(1, Some(7), "c").unwrap();
+        assert_eq!(db.messages(branch.id).unwrap()[3].answer_at, 1);
+        assert_eq!(costs(branch.id), costs(1));
+        db.delete_chat(branch.id).unwrap();
+
+        // The older app is used again: it knows no versions, adds one message to a chat, and
+        // deletes the end of another.
+        db.conn
+            .execute_batch(
+                "INSERT INTO messages (id, chat_id, role, content) VALUES (20, 1, 'user', 'a5');
+                 DELETE FROM messages WHERE chat_id = 2 AND id >= 6;",
+            )
+            .unwrap();
+        let db = Db::init(db.conn, None).unwrap();
+        assert_eq!(texts(&db, 1), ["a1", "a2", "a3", "a4", "a5"]);
+        assert_eq!(texts(&db, 2), ["b1"]);
+        assert!(db.versions(1).unwrap().is_empty());
+        // What was gone back from stays so.
+        db.rewind_chat(1, 1).unwrap();
+        let db = Db::init(db.conn, None).unwrap();
+        assert!(texts(&db, 1).is_empty());
+        assert_eq!(db.left_behind(1).unwrap(), [1]);
     }
 
     #[test]
@@ -1386,6 +2213,96 @@ mod tests {
         assert!(db.chat_options().unwrap().is_empty());
         db.set_draft(chat.id, Some("d")).unwrap();
         assert_eq!(db.draft(chat.id).unwrap().as_deref(), Some("d"));
+    }
+
+    #[test]
+    fn chats_from_before_pins_get_them() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE chats (id INTEGER PRIMARY KEY, title TEXT NOT NULL,
+                created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO chats (id, title, updated_at) VALUES (1, 'old', 7);",
+        )
+        .unwrap();
+        let db = Db::init(conn, None).unwrap();
+        let old = &db.list_chats().unwrap()[0];
+        assert!(!old.pinned && !old.archived && old.tags.is_empty());
+        assert_eq!(old.updated_at, 7);
+        db.set_chat_pinned(1, true).unwrap();
+        assert!(db.list_chats().unwrap()[0].pinned);
+    }
+
+    #[test]
+    fn chats_from_before_modes_get_them() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE chats (id INTEGER PRIMARY KEY, title TEXT NOT NULL,
+                created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO chats (id, title, updated_at) VALUES (1, 'old', 7);",
+        )
+        .unwrap();
+        let db = Db::init(conn, None).unwrap();
+        assert!(db.chat_modes().unwrap().is_empty());
+        db.set_chat_mode(1, Some("plan")).unwrap();
+        assert_eq!(db.chat_modes().unwrap(), [(1, "plan".to_string())]);
+        assert_eq!(db.list_chats().unwrap()[0].updated_at, 7);
+        db.set_chat_mode(1, None).unwrap();
+        assert!(db.chat_modes().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_archived_chat_comes_back_when_the_user_writes_in_it() {
+        let db = Db::open_in_memory().unwrap();
+        let chat = db.create_chat("t").unwrap().id;
+        let archived = || db.list_chats().unwrap()[0].archived;
+        db.set_chat_archived(chat, true).unwrap();
+        db.add_message(chat, Role::Assistant, "still busy", None)
+            .unwrap();
+        assert!(archived());
+        db.add_message(chat, Role::User, "one more thing", None)
+            .unwrap();
+        assert!(!archived());
+    }
+
+    #[test]
+    fn tags_are_replaced_and_go_with_their_chat() {
+        let db = Db::open_in_memory().unwrap();
+        let chat = db.create_chat("t").unwrap().id;
+        let tags = |list: &[&str]| list.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        db.set_chat_tags(chat, &tags(&["Work", "bug", "work"]))
+            .unwrap();
+        assert_eq!(db.list_chats().unwrap()[0].tags, ["bug", "Work"]);
+        assert_eq!(db.search_chats("t").unwrap()[0].tags, ["bug", "Work"]);
+        db.set_chat_tags(chat, &tags(&["tea"])).unwrap();
+        assert_eq!(db.list_chats().unwrap()[0].tags, ["tea"]);
+        db.delete_chat(chat).unwrap();
+        let left = "SELECT count(*) FROM chat_tags";
+        let left: i64 = db.conn.query_row(left, [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn bookmarks_are_found_over_all_chats_and_versions() {
+        let db = Db::open_in_memory().unwrap();
+        let (a, b) = (db.create_chat("a").unwrap(), db.create_chat("b").unwrap());
+        let one = db.add_message(a.id, Role::User, "one", None).unwrap();
+        let two = db.add_message(b.id, Role::User, "two", None).unwrap();
+        assert!(one.created_at > 0 && !one.bookmarked);
+        db.set_bookmark(one.id, true).unwrap();
+        db.set_bookmark(one.id, true).unwrap();
+        db.set_bookmark(two.id, true).unwrap();
+        assert!(db.messages(a.id).unwrap()[0].bookmarked);
+        // Another version takes its place in the chat, not in the bookmarks.
+        db.rewind_chat(a.id, one.id).unwrap();
+        db.add_message(a.id, Role::User, "other", None).unwrap();
+        let found = |db: &Db| -> Vec<(i64, i64)> {
+            let all = db.bookmarks().unwrap();
+            all.iter().map(|b| (b.chat, b.message)).collect()
+        };
+        assert_eq!(found(&db), [(b.id, two.id), (a.id, one.id)]);
+        db.delete_chat(b.id).unwrap();
+        db.set_bookmark(one.id, false).unwrap();
+        assert!(found(&db).is_empty());
     }
 
     #[test]

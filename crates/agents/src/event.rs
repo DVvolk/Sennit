@@ -152,6 +152,101 @@ impl Hunk {
     }
 }
 
+/// How far a step of the agent's to-do list is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TodoState {
+    Open,
+    Doing,
+    Done,
+}
+
+/// One step of the agent's to-do list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Todo {
+    pub id: String,
+    pub title: String,
+    pub state: TodoState,
+}
+
+/// A change to the agent's to-do list, which some CLIs report whole and others step by step.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TodoChange {
+    All(Vec<Todo>),
+    Add(Todo),
+    Rename(String, String),
+    State(String, TodoState),
+    Remove(String),
+}
+
+impl TodoChange {
+    /// Makes the change in `list`. One about a step that is not in it changes nothing.
+    pub fn apply(self, list: &mut Vec<Todo>) {
+        match self {
+            TodoChange::All(all) => *list = all,
+            TodoChange::Add(new) => match list.iter_mut().find(|t| t.id == new.id) {
+                Some(old) => *old = new,
+                None => list.push(new),
+            },
+            TodoChange::Rename(id, title) => {
+                if let Some(t) = list.iter_mut().find(|t| t.id == id) {
+                    t.title = title;
+                }
+            }
+            TodoChange::State(id, state) => {
+                if let Some(t) = list.iter_mut().find(|t| t.id == id) {
+                    t.state = state;
+                }
+            }
+            TodoChange::Remove(id) => list.retain(|t| t.id != id),
+        }
+    }
+}
+
+/// Most bytes kept of what a tool was given or returned.
+const MAX_DETAIL: usize = 32 * 1024;
+
+/// What a tool was given or returned, fit to show and keep: without terminal colors, and with
+/// the middle left out when it is very long (the end of a command's output matters most).
+pub fn tool_text(text: &str) -> String {
+    let text = without_escapes(text);
+    let text = text.trim_end();
+    if text.len() <= MAX_DETAIL {
+        return text.to_string();
+    }
+    let mut head = MAX_DETAIL / 4;
+    while !text.is_char_boundary(head) {
+        head -= 1;
+    }
+    let mut tail = text.len() - MAX_DETAIL * 3 / 4;
+    while !text.is_char_boundary(tail) {
+        tail += 1;
+    }
+    let left_out = text[head..tail].chars().count();
+    format!(
+        "{}\n\n… {left_out} characters left out …\n\n{}",
+        &text[..head],
+        &text[tail..]
+    )
+}
+
+/// `text` without the escape sequences that color it in a terminal.
+fn without_escapes(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('\u{1b}') {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+        } else if chars.next_if_eq(&'[').is_some() {
+            // Parameters, then one letter that ends it.
+            while chars.next().is_some_and(|c| !('@'..='~').contains(&c)) {}
+        }
+    }
+    out.into()
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum AgentEvent {
     /// CLI session started; the id can be used to resume it on the same account.
@@ -162,19 +257,31 @@ pub enum AgentEvent {
     Model(String),
     /// Tokens the conversation takes up now (what the model read for its latest step).
     ContextSize(u64),
+    /// What one step of the agent used. A reply is the sum of its steps.
+    Spent(Tokens),
+    /// How much each model the CLI used can hold, by the model's id.
+    ContextWindows(Vec<(String, u64)>),
     TextDelta(String),
+    /// More of what the model writes while it thinks, as far as the CLI shows it.
+    Thinking(String),
+    /// The agent changed its to-do list.
+    Todo(TodoChange),
     Usage(Usage),
     /// The agent started using a tool (`summary` is e.g. a file path or command).
     ToolUse {
         id: String,
         name: String,
         summary: String,
+        /// What it was given, whole (see `tool_text`): the command, or its arguments.
+        input: String,
     },
     /// A tool finished. `change` is set when it modified a file.
     ToolResult {
         id: String,
         is_error: bool,
         change: Option<FileChange>,
+        /// What it returned, as text (see `tool_text`). Pictures are left out.
+        output: String,
     },
     /// The agent waits for the user's answer to this (`RunInput::answer`). Only with
     /// `RunRequest::ask`.
@@ -239,6 +346,16 @@ pub enum AgentEvent {
     Error(String),
 }
 
+/// Tokens a model read and wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Tokens {
+    /// Read for the first time.
+    pub fresh: u64,
+    /// Read again from the vendor's cache, which costs far less.
+    pub cached: u64,
+    pub written: u64,
+}
+
 /// One turn to run on one account.
 #[derive(Debug, Clone)]
 pub struct RunRequest {
@@ -249,7 +366,10 @@ pub struct RunRequest {
     pub resume: Option<String>,
     pub cwd: Option<PathBuf>,
     /// Let the agent edit files in `cwd` without asking (`--permission-mode acceptEdits`).
+    /// Counts in `Mode::Edit` only.
     pub allow_edits: bool,
+    /// Whether the turn may change anything at all.
+    pub mode: crate::Mode,
     /// Provider-specific model id or alias; `None` uses the CLI's default. Ignored unless
     /// `models::is_valid_id` accepts it.
     pub model: Option<String>,
@@ -265,6 +385,9 @@ pub struct RunRequest {
     /// Removal commands the user approved for this turn. Removals of that kind (e.g. `rm`)
     /// are not denied up front in this turn; every other kind still is.
     pub approved_removals: Vec<String>,
+    /// Let the agent keep a to-do list (`AgentEvent::Todo`). Claude only: newer CLIs leave
+    /// their to-do tools out unless asked.
+    pub todos: bool,
     /// Let the agent run shell commands (Cursor `--force`; only with `allow_edits`).
     pub allow_shell: bool,
     /// Standing instructions for the agent (empty = none). Claude gets them as an extra
@@ -283,6 +406,13 @@ pub struct RunRequest {
     /// Image files the model should see with this prompt (see `images::is_image`). Claude
     /// gets them inline, Codex as `--image` arguments; Cursor ignores them.
     pub images: Vec<PathBuf>,
+}
+
+impl RunRequest {
+    /// Whether files may be changed without asking.
+    pub(crate) fn edits_freely(&self) -> bool {
+        self.allow_edits && !self.mode.only_reads()
+    }
 }
 
 #[cfg(test)]
@@ -322,6 +452,45 @@ mod hunk_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_tool_text_keeps_its_start_and_its_end() {
+        assert_eq!(tool_text("ok\n"), "ok");
+        assert_eq!(tool_text("\u{1b}[1;32mgreen\u{1b}[0m x"), "green x");
+        assert_eq!(tool_text("cut off\u{1b}["), "cut off");
+        let long = format!("start{}end", "é".repeat(MAX_DETAIL));
+        let kept = tool_text(&long);
+        assert!(kept.starts_with("start") && kept.ends_with("end"));
+        assert!(kept.contains("characters left out") && kept.len() < MAX_DETAIL + 100);
+    }
+
+    #[test]
+    fn the_todo_list_follows_its_changes() {
+        let todo = |id: &str, title: &str, state| Todo {
+            id: id.into(),
+            title: title.into(),
+            state,
+        };
+        let mut list = Vec::new();
+        for change in [
+            TodoChange::State("1".into(), TodoState::Done),
+            TodoChange::Add(todo("1", "a", TodoState::Open)),
+            TodoChange::Add(todo("2", "b", TodoState::Open)),
+            TodoChange::State("1".into(), TodoState::Done),
+            TodoChange::Rename("2".into(), "c".into()),
+        ] {
+            change.apply(&mut list);
+        }
+        let want = [
+            todo("1", "a", TodoState::Done),
+            todo("2", "c", TodoState::Open),
+        ];
+        assert_eq!(list, want);
+        TodoChange::Remove("1".into()).apply(&mut list);
+        assert_eq!(list, want[1..]);
+        TodoChange::All(Vec::new()).apply(&mut list);
+        assert!(list.is_empty());
+    }
 
     fn hunk(lines: &str) -> Hunk {
         Hunk {

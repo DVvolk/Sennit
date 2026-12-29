@@ -122,6 +122,9 @@ impl Workbench {
         req: &mut RunRequest,
         cx: &mut AsyncWindowContext,
     ) {
+        if req.mode.only_reads() {
+            return;
+        }
         let Some(cwd) = req.cwd.clone() else {
             return;
         };

@@ -30,7 +30,7 @@ impl Workbench {
 
         let center: AnyElement = if self.messages.is_empty() && streaming.is_none() {
             let hint = if self.accounts.is_empty() {
-                "Add an account from the rail on the left to begin."
+                "Add an account on the Accounts page to begin."
             } else {
                 "Ask about your code, or type / to use a skill. Pick the account below."
             };
@@ -74,6 +74,10 @@ impl Workbench {
                 },
             )
             .children((!self.messages.is_empty()).then(|| {
+                icon_button("header-find", IconName::Search, "Search in this chat")
+                    .on_click(cx.listener(|this, _, window, cx| this.find_in_chat(window, cx)))
+            }))
+            .children((!self.messages.is_empty()).then(|| {
                 icon_button(
                     "header-export",
                     IconName::Download,
@@ -100,6 +104,7 @@ impl Workbench {
         let quiet = theme.muted_foreground;
         let any_ready = !ready.is_empty();
         if any_ready {
+            picker = picker.child(self.mode_picker(cx));
             let current = ready
                 .iter()
                 .find(|(id, ..)| Some(*id) == self.selected)
@@ -363,7 +368,27 @@ impl Workbench {
                         .border_color(theme.border)
                         .text_xs()
                         .child(Icon::new(IconName::Paperclip).with_size(Size::XSmall))
-                        .child(div().max_w(px(220.)).truncate().child(a.clone()))
+                        .child({
+                            // From outside the project the name says more than a cut-off path.
+                            let far = std::path::Path::new(a).is_absolute();
+                            let label = if far {
+                                super::files::file_name(&path)
+                            } else {
+                                a.clone()
+                            };
+                            let whole = SharedString::from(a.clone());
+                            div()
+                                .id(("attach-name", i))
+                                .max_w(px(220.))
+                                .truncate()
+                                .when(far, |d| {
+                                    d.tooltip(move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(whole.clone())
+                                            .build(window, cx)
+                                    })
+                                })
+                                .child(label)
+                        })
                         .child(
                             icon_button(("attach-x", i), IconName::X, "Remove").on_click(
                                 cx.listener(move |this, _, _w, cx| {
@@ -376,11 +401,6 @@ impl Workbench {
             }
             row
         });
-        let active_file = self
-            .tabs
-            .get(self.active)
-            .map(|t| t.path.clone())
-            .filter(|p| !crate::untitled::is_untitled(p));
         let paste_target = cx.entity().downgrade();
         let theme_drop = theme.primary;
         let composer = div()
@@ -413,30 +433,9 @@ impl Workbench {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(
-                        icon_button("attach-file", IconName::Paperclip, "Attach the open file")
-                            .flex_none()
-                            .disabled(active_file.is_none())
-                            .on_click(cx.listener(move |this, _, _w, cx| {
-                                if let Some(p) = &active_file {
-                                    this.attach_path(p, cx);
-                                }
-                            })),
-                    )
-                    .child(
-                        icon_button(
-                            "attempt-from-chat",
-                            IconName::Columns2,
-                            "Try this on several accounts at once, each in its own copy",
-                        )
-                        .flex_none()
-                        .disabled(self.workspace.is_none() || self.remote.is_some())
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.new_attempt_form(window, cx)),
-                        ),
-                    )
-                    .children(self.computer_button(cx))
+                    .child(self.composer_tools(cx))
                     .child(used)
+                    .children(self.context_meter(cx))
                     .child(
                         div()
                             .flex()
@@ -448,7 +447,8 @@ impl Workbench {
                     ),
             );
 
-        if let Some(bar) = self.subagent_bar(cx) {
+        let bar = self.opinion_bar(cx).or_else(|| self.subagent_bar(cx));
+        if let Some(bar) = bar {
             return self
                 .panel_edge(div().size_full().flex().flex_col(), Panel::Chat)
                 .border_color(theme.border)
@@ -472,6 +472,9 @@ impl Workbench {
                 });
         // The Agent view has a pane of its own for them.
         let changes_beside = self.agent_view.active && self.agent_view.changes;
+        if let Some(t) = self.todo_bar(cx) {
+            foot = foot.child(t);
+        }
         if let Some(a) = self.approval_bar(cx) {
             foot = foot.child(a);
         }
@@ -479,6 +482,9 @@ impl Workbench {
             if let Some(p) = self.changes_panel(false, window, cx) {
                 foot = foot.child(p);
             }
+        }
+        if let Some(n) = self.next_steps(window, cx) {
+            foot = foot.child(n);
         }
         if let Some(r) = self.retry_bar(cx) {
             foot = foot.child(r);
@@ -504,137 +510,72 @@ impl Workbench {
         if let Some(u) = self.usage_card_view(now, cx) {
             foot = foot.child(u);
         }
-        if let Some(sug) = self.skill_suggestions(cx) {
-            foot = foot.child(sug);
-        }
-        if let Some(m) = self.mention_chips(window, cx) {
-            foot = foot.child(m);
-        }
         if let Some(q) = self.queue_bar(cx) {
             foot = foot.child(q);
         }
-        if self.editing.is_some() {
-            foot =
-                foot.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(div().flex_1().child(
-                            "Editing a message. Sending replaces it and everything after it.",
-                        ))
-                        .child(
-                            Button::new("edit-cancel")
-                                .xsmall()
-                                .ghost()
-                                .label("Cancel")
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)),
-                                ),
-                        ),
-                );
+        if self.editing.is_some() || self.planning {
+            let text = if self.planning {
+                "Editing the plan. Sending switches this chat to Edit and carries it out."
+            } else {
+                "Editing a message. Sending replaces it and everything after it."
+            };
+            foot = foot.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(div().flex_1().child(text))
+                    .child(
+                        Button::new("edit-cancel")
+                            .xsmall()
+                            .ghost()
+                            .label("Cancel")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)),
+                            ),
+                    ),
+            );
         }
+        let composer = self.with_composer_menu(composer, window, cx);
         foot = foot.child(composer);
 
-        self.panel_edge(div().size_full().flex().flex_col(), Panel::Chat)
+        let panel = div().size_full().flex().flex_col();
+        let panel = super::chat_find::takes_search_key(panel, cx);
+        self.panel_edge(panel, Panel::Chat)
             .border_color(theme.border)
             .child(header)
             .child(center)
             .child(foot)
     }
 
-    /// Messages written during a reply: sent into it and not read yet, then the queue.
+    /// While a reply runs and a message is being written: what Enter does with it. The messages
+    /// that wait are at the end of the log (`ChatLog::pending_row`).
     fn queue_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let current = self.current?;
-        let steered: Vec<&super::Queued> = self
-            .run_here()
-            .iter()
-            .flat_map(|r| r.steered.iter())
-            .collect();
-        let queued: Vec<(usize, &super::Queued)> = self
-            .queued
-            .iter()
-            .enumerate()
-            .filter(|(_, q)| q.chat_id == current)
-            .collect();
-        let busy = self.run_here().is_some();
-        let typing = busy && !self.chat_input.read(cx).value().trim().is_empty();
-        if steered.is_empty() && queued.is_empty() && !typing {
+        self.run_here()?;
+        if self.chat_input.read(cx).value().trim().is_empty() {
             return None;
         }
-        let theme = cx.theme().clone();
-        let line = |text: &str| {
-            let first = text.lines().next().unwrap_or("").to_string();
-            div().flex_1().min_w_0().truncate().child(first)
+        let waiting = self.run_here().is_some_and(|r| r.waiting);
+        let hint = if self.run_outdated(current) && !waiting {
+            "Enter queues a message for after this reply · Ctrl+Enter stops the reply and sends it in the new mode"
+        } else if self.run_outdated(current) {
+            "Enter sends it with your new settings and ends what runs in the background"
+        } else if waiting {
+            "Enter sends it now, what runs in the background goes on"
+        } else {
+            "Enter queues a message for after this reply · Ctrl+Enter sends it now"
         };
-        let mut list = div().flex().flex_col().gap_1().text_xs();
-        for q in steered {
-            list = list.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_color(theme.muted_foreground)
-                    .child(Icon::new(IconName::LoaderCircle).with_size(Size::XSmall))
-                    .child(line(&q.text))
-                    .child(div().flex_none().child("waiting for the agent to read it")),
-            );
-        }
-        for (i, q) in queued {
-            let now_tip = if busy { "Send now" } else { "Send" };
-            list = list.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(theme.muted_foreground)
-                            .child("Queued"),
-                    )
-                    .child(line(&q.text))
-                    .child(
-                        icon_button(("queued-send", i), IconName::ArrowUp, now_tip).on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                if i < this.queued.len() {
-                                    let q = this.queued.remove(i);
-                                    this.steer(q, window, cx);
-                                    cx.notify();
-                                }
-                            }),
-                        ),
-                    )
-                    .child(
-                        icon_button(("queued-edit", i), IconName::Pencil, "Edit").on_click(
-                            cx.listener(move |this, _, window, cx| this.edit_queued(i, window, cx)),
-                        ),
-                    )
-                    .child(
-                        icon_button(("queued-x", i), IconName::X, "Remove").on_click(cx.listener(
-                            move |this, _, _w, cx| {
-                                if i < this.queued.len() {
-                                    this.queued.remove(i);
-                                }
-                                cx.notify();
-                            },
-                        )),
-                    ),
-            );
-        }
-        if busy {
-            let hint = if self.run_outdated(current) {
-                "Enter sends it with your new settings and ends what runs in the background"
-            } else if self.run_here().is_some_and(|r| r.waiting) {
-                "Enter sends it now, what runs in the background goes on"
-            } else {
-                "Enter queues a message for after this reply · Ctrl+Enter sends it now"
-            };
-            list = list.child(div().text_color(theme.muted_foreground).child(hint));
-        }
-        Some(list.into_any_element())
+        let muted = cx.theme().muted_foreground;
+        Some(
+            div()
+                .text_xs()
+                .text_color(muted)
+                .child(hint)
+                .into_any_element(),
+        )
     }
 
     /// Asks for the call the agent waits with right now.
@@ -680,7 +621,9 @@ impl Workbench {
         if run.questions.len() > 1 {
             lines = lines.child(note(format!("{} more after this", run.questions.len() - 1)));
         }
-        let lasting = !removal && !q.protected;
+        // In Ask and Plan only this one call is decided on.
+        let reads = run.setup.mode.only_reads();
+        let lasting = !removal && !q.protected && !reads;
         let buttons = div()
             .flex()
             .flex_wrap()
@@ -720,7 +663,7 @@ impl Workbench {
     }
 
     /// Asks what to do with commands the agent was refused.
-    fn approval_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn approval_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if let Some(bar) = self.question_bar(cx) {
             return Some(bar);
         }
@@ -785,7 +728,8 @@ impl Workbench {
                     ),
             );
         }
-        if can_remember && !p.protected {
+        let reads = self.mode_of(self.current).only_reads();
+        if can_remember && !p.protected && !reads {
             buttons = buttons.child(
                 Button::new("appr-always")
                     .xsmall()
@@ -801,7 +745,7 @@ impl Workbench {
         }
         let only_removals = p.denials.iter().all(|d| d.is_removal());
         let first = self.settings.first_command_pending(p.account.id);
-        if !only_removals && !p.protected {
+        if !only_removals && !p.protected && !reads {
             buttons = buttons.child(
                 Button::new("appr-all")
                     .xsmall()
@@ -1262,140 +1206,6 @@ impl Workbench {
             );
         }
         Some(col.children(self.proof_section(cx)).into_any_element())
-    }
-}
-
-/// One compact chip for a tool call. `state` is `Some(None)` while it runs.
-pub(super) fn tool_line(summary: &str, state: Option<Option<bool>>, theme: &Theme) -> AnyElement {
-    let (icon, color) = match state {
-        Some(None) => (IconName::LoaderCircle, theme.muted_foreground),
-        Some(Some(false)) => (IconName::X, theme.danger),
-        _ => (IconName::Check, theme.success),
-    };
-    div()
-        .flex()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .max_w_full()
-                .px_2p5()
-                .py_1()
-                .corners_md()
-                .bg(theme.muted)
-                .text_xs()
-                .font_family(theme.mono_font_family.clone())
-                .text_color(theme.muted_foreground)
-                .child(Icon::new(icon).with_size(Size::XSmall).text_color(color))
-                .child(div().min_w_0().truncate().child(summary.to_string())),
-        )
-        .into_any_element()
-}
-
-impl Workbench {
-    /// Files matching the `@word` being typed; clicking one attaches it.
-    fn mention_chips(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (start, end, files) = self.mention_matches(window, cx)?;
-        let theme = cx.theme().clone();
-        let root = self.workspace.clone().unwrap_or_default();
-        let mut row = div().flex().flex_wrap().items_center().gap_1p5().child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child("Attach:"),
-        );
-        for (i, p) in files.into_iter().enumerate() {
-            let label = p.strip_prefix(&root).unwrap_or(&p).display().to_string();
-            row = row.child(chip(
-                ("mention", i),
-                label,
-                false,
-                &theme,
-                cx.listener(move |this, _, window, cx| {
-                    this.pick_mention(start, end, p.clone(), window, cx)
-                }),
-            ));
-        }
-        Some(row.into_any_element())
-    }
-
-    /// `/skill` suggestions shown while the message starts with a slash.
-    fn skill_suggestions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let typed = self.chat_input.read(cx).value();
-        let prefix = typed.strip_prefix('/')?;
-        if prefix.contains(char::is_whitespace) {
-            return None;
-        }
-        let theme = cx.theme().clone();
-        let matches: Vec<&skills::Skill> = match self.selected {
-            Some(account) => self
-                .library
-                .iter()
-                .filter(|s| s.name.starts_with(prefix) && self.skill_enabled(account, &s.name))
-                .take(8)
-                .collect(),
-            None => Vec::new(),
-        };
-        let lower = prefix.to_ascii_lowercase();
-        let clear = "clear".starts_with(&lower);
-        let usage = "usage".starts_with(&lower);
-        if matches.is_empty() && !clear && !usage {
-            return None;
-        }
-        let mut row = div().flex().flex_wrap().items_center().gap_1p5();
-        if clear {
-            row = row.child(chip(
-                "slash-clear",
-                "/clear  new chat",
-                false,
-                &theme,
-                cx.listener(|this, _, window, cx| {
-                    this.chat_input
-                        .update(cx, |st, cx| st.set_value("/clear", window, cx));
-                    this.send(window, cx);
-                }),
-            ));
-        }
-        if usage {
-            row = row.child(chip(
-                "slash-usage",
-                "/usage  limits",
-                false,
-                &theme,
-                cx.listener(|this, _, window, cx| {
-                    this.chat_input
-                        .update(cx, |st, cx| st.set_value("/usage", window, cx));
-                    this.send(window, cx);
-                }),
-            ));
-        }
-        if !matches.is_empty() {
-            row = row.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("Skills:"),
-            );
-        }
-        for (i, s) in matches.into_iter().enumerate() {
-            let name = s.name.clone();
-            row = row.child(chip(
-                ("slash", i),
-                format!("/{}", s.name),
-                false,
-                &theme,
-                cx.listener(move |this, _, window, cx| {
-                    let text = format!("/{name} ");
-                    this.chat_input.update(cx, |st, cx| {
-                        st.set_value(text.clone(), window, cx);
-                        st.focus(window, cx);
-                    });
-                    cx.notify();
-                }),
-            ));
-        }
-        Some(row.into_any_element())
     }
 }
 

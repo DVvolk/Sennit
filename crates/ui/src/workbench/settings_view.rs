@@ -31,7 +31,7 @@ pub(crate) enum SettingInput {
 
 impl Workbench {
     /// Saves a changed value and applies it.
-    fn set_setting(
+    pub(super) fn set_setting(
         &mut self,
         key: &'static str,
         value: &str,

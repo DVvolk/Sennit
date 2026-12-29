@@ -57,7 +57,7 @@ fn kind_word(kind: SymbolKind) -> &'static str {
 /// Files of the project before those outside it (servers also list system headers), and in
 /// both the best matches first: the exact name, names that start with it, names that contain it, then
 /// the server's looser guesses. Equals keep the server's order.
-fn rank(found: &mut Vec<(PathBuf, Symbol)>, query: &str, root: &std::path::Path) {
+pub(super) fn rank(found: &mut Vec<(PathBuf, Symbol)>, query: &str, root: &std::path::Path) {
     let query = query.trim().to_lowercase();
     found.sort_by_cached_key(|(path, s)| {
         let name = s.name.to_lowercase();

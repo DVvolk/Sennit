@@ -24,43 +24,6 @@ pub fn glyph(icon: IconName, theme: &Theme) -> Icon {
         .text_color(theme.muted_foreground)
 }
 
-/// A rail button: one icon, an accent bar on the left edge while `active`.
-pub fn rail_button(
-    id: &'static str,
-    icon: IconName,
-    tip: &'static str,
-    active: bool,
-    theme: &Theme,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    div()
-        .relative()
-        .w_full()
-        .flex()
-        .justify_center()
-        .child(
-            Button::new(id)
-                .ghost()
-                .large()
-                .icon(Icon::new(icon))
-                .selected(active)
-                .tooltip(tip)
-                .on_click(on_click),
-        )
-        .when(active, |d| {
-            d.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(px(10.))
-                    .w(px(2.))
-                    .h(px(20.))
-                    .rounded_r_md()
-                    .bg(theme.primary),
-            )
-        })
-}
-
 /// The small uppercase heading at the top of a sidebar section.
 pub fn section_label(text: impl Into<SharedString>, theme: &Theme) -> Div {
     div()
@@ -241,7 +204,9 @@ pub fn file_icon(name: &str) -> IconName {
     let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
     match ext {
         "rs" | "py" | "js" | "ts" | "tsx" | "jsx" | "go" | "c" | "h" | "cpp" | "hpp" | "java"
-        | "cs" | "sh" | "html" | "css" | "sql" => IconName::FileCode,
+        | "cs" | "sh" | "html" | "css" | "sql" | "php" | "phtml" | "rt" | "antt" => {
+            IconName::FileCode
+        }
         "md" | "txt" => IconName::FileText,
         "toml" | "json" | "yaml" | "yml" | "lock" => IconName::FileCog,
         _ => IconName::File,
@@ -255,7 +220,7 @@ pub fn file_icon_color(name: &str, theme: &Theme) -> Option<Hsla> {
         "rs" | "java" | "html" | "htm" | "rb" | "swift" => theme.red,
         "js" | "jsx" | "mjs" | "cjs" | "py" | "sql" => theme.yellow,
         "ts" | "tsx" | "c" | "h" | "cpp" | "hpp" | "cc" | "go" | "md" => theme.blue,
-        "css" | "scss" | "cs" | "kt" | "php" | "lua" => theme.magenta,
+        "css" | "scss" | "cs" | "kt" | "php" | "phtml" | "lua" | "rt" | "antt" => theme.magenta,
         "sh" | "bash" | "zsh" | "fish" | "ps1" | "vue" | "csv" => theme.green,
         "toml" | "json" | "yaml" | "yml" | "xml" | "ini" | "png" | "jpg" | "jpeg" | "gif"
         | "webp" | "svg" => theme.cyan,

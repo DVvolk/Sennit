@@ -1,6 +1,8 @@
 //! The multiple-choice questions Claude asks during a reply (`AskUserQuestion`): one at a time
 //! above the composer, with a box for an answer of your own.
 use super::chat::UNREAD;
+use super::chat_marks::first_words;
+use super::palette::Pick;
 use super::{ActiveRun, Workbench};
 use crate::shape::Corners as _;
 use crate::widgets::banner;
@@ -201,6 +203,59 @@ impl Workbench {
         if !run.input.as_ref().is_some_and(|i| i.answer(&q, &answer)) {
             self.chat_notice(chat_id, "The reply was already over.".into());
         }
+    }
+
+    /// The options of the question at the top of `run`, as a list for the keyboard.
+    pub(super) fn choice_picks(&self, run: &ActiveRun) -> Option<(String, Vec<Pick>)> {
+        let q = run.questions.first()?;
+        let form = run.forms.get(&q.id)?;
+        let step = form.picks.step;
+        let choice = q.choices.get(step)?;
+        let pick = |icon, label: &str, press: Step| {
+            let asked = q.id.clone();
+            Pick::new(icon, label, move |this, window, cx| {
+                // The list belongs to one of the questions of one call.
+                let form = this.run_here().and_then(|r| r.forms.get(&asked));
+                if form.is_some_and(|f| f.picks.step != step) || !this.is_asked(&asked, cx) {
+                    return;
+                }
+                this.answer_choice(press, window, cx);
+                let run = this.run_here();
+                let same = run.and_then(|r| r.questions.first());
+                if same.is_some_and(|q| q.id == asked) {
+                    if let Some((title, rows)) = run.and_then(|r| this.choice_picks(r)) {
+                        this.open_picks(title, rows, window, cx);
+                    }
+                }
+            })
+        };
+        let mut rows = Vec::new();
+        for (i, o) in choice.options.iter().enumerate() {
+            let label = if o.description.is_empty() {
+                o.label.clone()
+            } else {
+                format!("{} · {}", o.label, first_words(&o.description, 60))
+            };
+            let on = form.picks.picked[step].contains(&i);
+            rows.push(pick(IconName::Circle, &label, Step::Pick(i)).checked(on));
+        }
+        if choice.multi && !form.picks.picked[step].is_empty() {
+            let last = step + 1 == q.choices.len();
+            let label = if last { "Send these" } else { "Next question" };
+            rows.push(pick(IconName::ArrowUp, label, Step::Next));
+        }
+        let input = form.input.clone();
+        rows.push(Pick::new(
+            IconName::Pencil,
+            "Type an answer of your own…",
+            move |_, window, cx| input.update(cx, |s, cx| s.focus(window, cx)),
+        ));
+        if step > 0 {
+            rows.push(pick(IconName::ArrowLeft, "Back", Step::Back));
+        }
+        let skip = "Skip: Claude decides by itself";
+        rows.push(pick(IconName::X, skip, Step::Skip));
+        Some((choice.question.clone(), rows))
     }
 
     /// The question at the top of `run`, if it is one with options.

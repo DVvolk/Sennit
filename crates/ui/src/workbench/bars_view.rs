@@ -48,7 +48,12 @@ impl Bars {
 }
 
 impl Workbench {
-    fn change_bar(&mut self, which: Which, change: impl FnOnce(&mut Bar), cx: &mut Context<Self>) {
+    pub(super) fn change_bar(
+        &mut self,
+        which: Which,
+        change: impl FnOnce(&mut Bar),
+        cx: &mut Context<Self>,
+    ) {
         let bar = match which {
             Which::Rail => &mut self.bars.rail,
             Which::Status => &mut self.bars.status,
@@ -58,21 +63,23 @@ impl Workbench {
         cx.notify();
     }
 
-    /// The menu of a right-click on a bar: what to show in it.
+    /// A menu of what to show in a bar: the right-click menu of the status bar, and a part of
+    /// the left bar's.
     pub(super) fn bar_menu(
         &self,
         which: Which,
         cx: &mut Context<Self>,
-    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + Clone + 'static
+    {
         let me = cx.entity().downgrade();
-        let items = self.bars.get(which).items().to_vec();
+        let items = self.bars.get(which).slots().to_vec();
         move |menu, _, _| {
             items
                 .iter()
-                .filter(|(i, _)| i.optional)
-                .fold(menu, |menu, (it, on)| {
-                    let (me, id) = (me.clone(), it.id);
-                    menu.item(PopupMenuItem::new(it.title).checked(*on).on_click(
+                .filter(|s| s.item.optional)
+                .fold(menu, |menu, s| {
+                    let (me, id) = (me.clone(), s.item.id);
+                    menu.item(PopupMenuItem::new(s.item.title).checked(s.on).on_click(
                         move |_, _, cx| {
                             me.update(cx, |this, cx| this.change_bar(which, |b| b.toggle(id), cx))
                                 .ok();
@@ -102,7 +109,8 @@ impl Workbench {
                         .child(desc),
                 ),
         );
-        for (it, on) in bar.items() {
+        for slot in bar.slots() {
+            let (it, on) = (slot.item, slot.on);
             let id = it.id;
             let name = |part: &str| SharedString::from(format!("{}-{id}-{part}", which.key()));
             let mut row = div().flex().items_center().gap_2().h(px(30.)).child(
@@ -131,7 +139,7 @@ impl Workbench {
             card = card.child(
                 row.child(
                     Switch::new(name("on"))
-                        .checked(*on)
+                        .checked(on)
                         .disabled(!it.optional)
                         .on_click(cx.listener(move |this, _: &bool, _, cx| {
                             this.change_bar(which, |b| b.toggle(id), cx)
@@ -150,7 +158,7 @@ impl Workbench {
             out.push(self.bar_card(
                 Which::Rail,
                 "Buttons in the left bar",
-                "Hide what you do not use and put the rest in your order. Right-click the bar to show or hide quickly. The command palette still opens everything.",
+                "Hide what you do not use and put the rest in your order, at the top or the bottom. You can also drag the buttons in the bar itself, or right-click them. The command palette still opens everything.",
                 cx,
             ));
         }

@@ -1,15 +1,9 @@
 //! Chat conveniences: editing a sent message, regenerating the last reply, and `@file`
 //! mentions in the composer.
 use super::Workbench;
-use crate::bridge;
 use gpui_kit::*;
 use std::path::{Path, PathBuf};
 use store::Role;
-
-/// Most files offered for one `@` mention.
-const MENTION_MAX: usize = 8;
-/// Most files listed from the folder for mentions.
-const MENTION_FILES_MAX: usize = 20_000;
 
 /// The `@word` being typed just before `cursor`: its byte start (the `@`) and the text after
 /// the `@`. Only at the start of the text or after whitespace, so emails do not count.
@@ -60,8 +54,8 @@ pub(crate) fn rank_files(files: &[PathBuf], root: &Path, query: &str, n: usize) 
 }
 
 impl Workbench {
-    /// Puts a sent message back in the composer (with its attachments). Sending it then
-    /// replaces that message and everything after it.
+    /// Puts a sent message back in the composer (with its attachments). Sending it then goes on
+    /// from there; the message and everything after it stay as another version.
     pub(crate) fn edit_message(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         if self.run_here().is_some() || self.draft_in_the_way(cx) {
             return;
@@ -77,7 +71,9 @@ impl Workbench {
         self.attachments = files;
         self.editing = Some(id);
         self.chat_input.update(cx, |s, cx| {
+            let end = body.len();
             s.set_value(body, window, cx);
+            s.set_selected_range(end..end, cx);
             s.focus(window, cx);
         });
         cx.notify();
@@ -102,7 +98,8 @@ impl Workbench {
     }
 
     pub(crate) fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing.take().is_some() {
+        let planning = std::mem::take(&mut self.planning);
+        if self.editing.take().is_some() || planning {
             self.attachments.clear();
             self.chat_input
                 .update(cx, |s, cx| s.set_value("", window, cx));
@@ -110,23 +107,24 @@ impl Workbench {
         }
     }
 
-    /// Before sending an edited message: drops the original and everything after it.
-    /// Returns false if that failed (nothing is sent then).
+    /// Before sending an edited message: goes back to before the original, which stays as a
+    /// version beside it. Returns false if that failed (nothing is sent then).
     pub(crate) fn apply_pending_edit(&mut self, cx: &mut Context<Self>) -> bool {
         let (Some(id), Some(chat)) = (self.editing.take(), self.current) else {
             return true;
         };
-        if let Err(e) = self.db.truncate_chat(chat, id) {
+        if let Err(e) = self.db.rewind_chat(chat, id) {
             self.notice = format!("Could not edit the message: {e}");
             cx.notify();
             return false;
         }
         self.messages.retain(|m| m.id < id);
+        self.read_versions();
         true
     }
 
-    /// Runs the last message again in place of its reply, on the account picked now. Files
-    /// the agent changed are left as they are (undo them from the changes panel).
+    /// Runs the last message again, on the account picked now. The reply stays as another
+    /// version, and files the agent changed are left as they are.
     pub(crate) fn regenerate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(chat), None) = (self.current, self.run_here()) else {
             return;
@@ -134,90 +132,26 @@ impl Workbench {
         let Some(user) = self.messages.iter().rposition(|m| m.role == Role::User) else {
             return;
         };
-        let Some(account) = self.selected else {
-            self.notice = "Pick an account first.".into();
+        let ready = |id: &i64| {
+            let row = self.accounts.iter().find(|r| r.account.id == *id);
+            row.is_some_and(|r| r.status == super::Status::Ready)
+        };
+        let Some(account) = self.selected.filter(ready) else {
+            self.notice = "Pick an account that is signed in first.".into();
             cx.notify();
             return;
         };
         // Everything after the question: the reply and its tool lines.
         if let Some(first) = self.messages.get(user + 1).map(|m| m.id) {
-            if let Err(e) = self.db.truncate_chat(chat, first) {
-                self.notice = format!("Could not remove the old reply: {e}");
+            if let Err(e) = self.db.rewind_chat(chat, first) {
+                self.notice = format!("Could not go back to the message: {e}");
                 cx.notify();
                 return;
             }
             self.messages.truncate(user + 1);
+            self.read_versions();
         }
         self.retry_on(account, window, cx);
-    }
-
-    /// The `@file` suggestions for the composer, loading the folder's file list the first
-    /// time an `@` is typed.
-    pub(crate) fn mention_matches(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<(usize, usize, Vec<PathBuf>)> {
-        let open = || self.workspace.clone().filter(|_| self.remote.is_none());
-        let root = self.chat_home.clone().or_else(open)?;
-        let (text, cursor) = {
-            let s = self.chat_input.read(cx);
-            (s.value().to_string(), s.cursor())
-        };
-        let (start, query) = mention_at(&text, cursor)?;
-        match &self.mention_files {
-            Some((r, files)) if *r == root => {
-                let found = rank_files(files, &root, query, MENTION_MAX);
-                (!found.is_empty()).then_some((start, cursor, found))
-            }
-            _ => {
-                if !self.mention_loading {
-                    self.mention_loading = true;
-                    let r = root.clone();
-                    cx.spawn_in(window, async move |this, cx| {
-                        let rr = r.clone();
-                        let files = bridge::run(async move {
-                            tokio::task::spawn_blocking(move || {
-                                crate::workspace::list_files(&rr, MENTION_FILES_MAX).0
-                            })
-                            .await
-                            .unwrap_or_default()
-                        })
-                        .await
-                        .unwrap_or_default();
-                        this.update(cx, |this, cx| {
-                            this.mention_loading = false;
-                            this.mention_files = Some((r, files));
-                            cx.notify();
-                        })
-                        .ok();
-                    })
-                    .detach();
-                }
-                None
-            }
-        }
-    }
-
-    /// Picking a suggestion: the `@word` leaves the text and the file becomes an attachment.
-    pub(crate) fn pick_mention(
-        &mut self,
-        start: usize,
-        end: usize,
-        path: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let text = self.chat_input.read(cx).value().to_string();
-        if let (Some(a), Some(b)) = (text.get(..start), text.get(end..)) {
-            let joined = format!("{a}{}", b.strip_prefix(' ').unwrap_or(b));
-            self.chat_input.update(cx, |s, cx| {
-                s.set_value(joined, window, cx);
-                s.set_selected_range(start..start, cx);
-                s.focus(window, cx);
-            });
-        }
-        self.attach_path(&path, cx);
     }
 }
 

@@ -29,6 +29,11 @@ pub fn find_program(name: &str) -> Option<PathBuf> {
     dirs.iter().find_map(|d| in_dir(d, name, &exts))
 }
 
+/// The full path of the program `name` in this one folder.
+pub fn find_in(dir: &Path, name: &str) -> Option<PathBuf> {
+    in_dir(dir, name, &run_extensions())
+}
+
 fn in_dir(dir: &Path, name: &str, exts: &[String]) -> Option<PathBuf> {
     exts.iter()
         .map(|e| dir.join(format!("{name}{e}")))

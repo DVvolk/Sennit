@@ -1,8 +1,9 @@
-//! On Windows: embed the icon and the version information into the executable. The application
+//! Compiles the AnTT grammar (`grammars/antt`). On Windows also: embed the icon and the version information into the executable. The application
 //! manifest (DPI awareness, modern controls) is already embedded by gpui; adding a second one
 //! fails the link with CVT1100 (duplicate MANIFEST resource), so it is deliberately not here.
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    build_antt_grammar();
     println!("cargo:rerun-if-changed=windows/app.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -58,4 +59,16 @@ END
     embed_resource::compile(&rc_path, embed_resource::NONE)
         .manifest_optional()
         .expect("embed the Windows resources");
+}
+
+fn build_antt_grammar() {
+    let dir = std::path::Path::new("grammars").join("antt");
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let mut c = cc::Build::new();
+    c.std("c11").include(&dir).warnings(false);
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        c.flag("-utf-8");
+    }
+    c.file(dir.join("parser.c")).file(dir.join("scanner.c"));
+    c.compile("tree-sitter-antt");
 }

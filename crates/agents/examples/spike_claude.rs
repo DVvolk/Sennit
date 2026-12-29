@@ -11,10 +11,12 @@ async fn turn(dir: &str, prompt: &str, resume: Option<String>) -> Option<String>
             resume,
             cwd: None,
             allow_edits: false,
+            mode: Default::default(),
             model: None,
             effort: None,
             allowed_tools: Vec::new(),
             ask: false,
+            todos: false,
             approved_removals: Vec::new(),
             allow_shell: false,
             instructions: String::new(),
@@ -44,10 +46,14 @@ async fn turn(dir: &str, prompt: &str, resume: Option<String>) -> Option<String>
             | AgentEvent::Subagent { .. }
             | AgentEvent::SubagentDone { .. }
             | AgentEvent::TurnDone { .. }
+            | AgentEvent::Thinking(_)
+            | AgentEvent::Todo(_)
             | AgentEvent::ToolUse { .. }
             | AgentEvent::ToolResult { .. }
             | AgentEvent::Model(_)
             | AgentEvent::ContextSize(_)
+            | AgentEvent::ContextWindows(_)
+            | AgentEvent::Spent(_)
             | AgentEvent::BackgroundCommands(_) => {}
         }
     }

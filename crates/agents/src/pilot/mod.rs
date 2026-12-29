@@ -876,6 +876,7 @@ impl Turn<'_> {
                 id: id.clone(),
                 name: "Computer".into(),
                 summary: describe(command, view.unwrap_or(&none)),
+                input: String::new(),
             })
             .await;
         if let Some((x, y)) = view.and_then(|v| v.spot(command)) {
@@ -898,6 +899,7 @@ impl Turn<'_> {
                 id,
                 is_error: result.is_err(),
                 change: None,
+                output: String::new(),
             })
             .await;
         result

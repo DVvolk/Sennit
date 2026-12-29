@@ -35,17 +35,19 @@ async fn no_way_of_starting_claude_passes_an_api_key_on() {
     let _ = agents::claude::login(&account).await;
     let _ = agents::claude::is_logged_in(&account).await;
     let _ = agents::claude::fetch_usage(&account).await;
-    let _ = agents::claude::complete(&account, "hi".into()).await;
+    let _ = agents::claude::complete(&account, "hi".into(), None).await;
     let turn = RunRequest {
         config_dir: account.clone(),
         prompt: "hi".into(),
         resume: None,
         cwd: Some(d.clone()),
         allow_edits: false,
+        mode: Default::default(),
         model: None,
         effort: None,
         allowed_tools: Vec::new(),
         ask: false,
+        todos: false,
         approved_removals: Vec::new(),
         allow_shell: false,
         instructions: String::new(),

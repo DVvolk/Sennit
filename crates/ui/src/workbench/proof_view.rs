@@ -527,11 +527,17 @@ impl Workbench {
     fn prove(&mut self, item: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(chat_id) = self.current else { return };
         let allow_edits = self.allow_edits;
+        let reads = self.mode_of(Some(chat_id)).only_reads();
         let Some(p) = self.proofs.chats.get_mut(&chat_id) else {
             return;
         };
         if !allow_edits {
             p.error = Some("Turn on “Agent edits” first: the agent has to write a test.".into());
+            cx.notify();
+            return;
+        }
+        if reads {
+            p.error = Some("Switch this chat to Edit first: the agent has to write a test.".into());
             cx.notify();
             return;
         }
@@ -1012,7 +1018,7 @@ pub(super) fn mark_label(mark: &Mark, theme: &Theme) -> Option<(&'static str, Hs
     }
 }
 
-fn check_key(folder: &std::path::Path) -> String {
+pub(super) fn check_key(folder: &std::path::Path) -> String {
     format!("proof_check:{}", folder.display())
 }
 

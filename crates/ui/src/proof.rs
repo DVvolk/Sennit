@@ -428,6 +428,8 @@ fn is_test_file(rel: &Path) -> bool {
         || stem.ends_with("_test")
         || stem.ends_with("_tests")
         || stem.ends_with("_spec")
+        // PHPUnit goes by the class name: `UserTest.php`.
+        || rel.to_string_lossy().ends_with("Test.php")
         || name.contains(".test.")
         || name.contains(".spec.")
 }
@@ -446,7 +448,7 @@ fn only_comments(rel: &Path, hunk: &Hunk) -> bool {
     let comment = match ext.as_deref() {
         Some(
             "rs" | "js" | "jsx" | "ts" | "tsx" | "go" | "c" | "h" | "cc" | "cpp" | "hpp" | "java"
-            | "cs" | "kt" | "swift" | "dart",
+            | "cs" | "kt" | "swift" | "dart" | "php" | "rt",
         ) => "//",
         Some("py" | "rb" | "sh" | "toml" | "yml" | "yaml") => "#",
         _ => "",
@@ -469,7 +471,9 @@ fn only_comments(rel: &Path, hunk: &Hunk) -> bool {
                 && l.starts_with(comment)
                 && !l.starts_with("#!")
                 && !l.starts_with("//go:")
-                && !l.contains("@ts-"))
+                && !l.contains("@ts-")
+                // Ends a `//` comment in PHP; what follows is output.
+                && !l.contains("?>"))
     })
 }
 
@@ -1340,10 +1344,16 @@ Kcmb
             "src/a.test.ts",
             "pkg/a_test.go",
             "test_a.py",
+            "src/UserTest.php",
         ] {
             assert!(is_test_file(Path::new(p)), "{p}");
         }
-        for p in ["src/latest.rs", "src/contest.py", "src/attest.go"] {
+        for p in [
+            "src/latest.rs",
+            "src/contest.py",
+            "src/attest.go",
+            "src/latest.php",
+        ] {
             assert!(!is_test_file(Path::new(p)), "{p}");
         }
         let rs = Path::new("a.rs");
@@ -1351,6 +1361,10 @@ Kcmb
         assert!(!only_comments(rs, &hunk(&["+#[cfg(unix)]"])));
         assert!(!only_comments(Path::new("a.sh"), &hunk(&["+#!/bin/sh"])));
         assert!(!only_comments(Path::new("a.html"), &hunk(&["+// b"])));
+        let php = Path::new("a.php");
+        assert!(only_comments(php, &hunk(&["-// a", "+// b"])));
+        assert!(!only_comments(php, &hunk(&["+// b ?><p>shown</p>"])));
+        assert!(!only_comments(php, &hunk(&["+#[Route('/')]"])));
 
         let text = "fn a() {}\nfn b() {}\n\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n";
         assert!(in_rust_tests(text, &text.replace("    fn t() {}\n", "")));

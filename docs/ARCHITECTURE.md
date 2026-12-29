@@ -29,7 +29,7 @@
 | `extensions` | manifest, install-time checks, SHA-256 integrity, `wasmi` sandbox runtime | wasmi |
 | `desktop` | screen control: an MCP server over stdio with screenshot, mouse and keyboard tools | ashpd, enigo, xcap |
 | `voice` | microphone, speech recognition (whisper.cpp), model download | whisper-rs, cc (build), cpal |
-| `lsp` | language server client: finds installed servers, JSON-RPC over stdio, document sync, typed requests | tokio, lsp-types |
+| `lsp` | language server client: catalog and installer of servers, finds installed ones, JSON-RPC over stdio, document sync, typed requests | tokio, lsp-types, sha2, flate2, zip |
 | `panes` | the user's pane programs: messages and their limits, `pane.toml`, the saved list, starting and ending them | `agents`, tokio, toml |
 | `ui` | the gpui application; `workbench/` holds the views and state | all of the above |
 
@@ -94,6 +94,11 @@ are copied to `<data>/unsaved/<instance>/` (readable by the user only), and copi
 tabs are deleted. Each running app holds a file lock in its folder; at startup the folders nobody
 holds (their app crashed) are taken over and their copies come back as unsaved tabs, those of files
 on a server once it is connected. Quitting after the unsaved-changes warning deletes them.
+
+Replies that are still being written lie in the same folder (`workbench/reply_copies.rs`), copied once a second when they changed:
+the text, the lines of the tool calls (not their output) and the CLI's session. When a reply is stored its copy is deleted; the next start
+puts what a crashed app left into its chat, as `cut_off` would have. A copy names the last message stored before it, so a reply that got
+into the history after all is not added twice. Subagents' own chats are not copied.
 
 ### Starting with files and folders
 
@@ -221,16 +226,32 @@ An answer belongs to one editor, edit count and last commit, and is asked for ag
 last edit, and only one git at a time because it can take seconds. Until the new answer is there nothing is shown.
 Clicking it opens the commit in the window Source Control uses.
 
+### Highlighting
+
+The grammars come with gpui-component, one Cargo feature each (`ui/Cargo.toml`); `workspace::language_name` picks one by
+extension. `grammars.rs` adds those it lacks: AnTT from `ui/grammars/antt` (C, compiled by `build.rs`), and Rattle, which is
+the Rust grammar under another name plus its own keywords, until it has a grammar.
+
 ### Language servers
 
 Language servers (`workbench/lsp_glue.rs`): one per language family (`lsp::servers::server_key`),
-started for the open local folder when a file of that language opens, and only if it is installed
-(nothing is downloaded; remote folders get none). Each open file is synced with full-text changes
+started for the open local folder when a file of that language opens, if there is one
+(remote folders get none). Each open file is synced with full-text changes
 (debounced, and again before every request, so answers match the editor). The editor's own hooks
 (`lsp_providers.rs`) provide completion, hover and go to definition, merged with what extensions
 answer (see Extensions); problems go into the editor and the status bar, and the palette lists references and
 problems. Rename opens affected files as tabs and edits them there unsaved, so nothing on disk
 changes until the user saves (or auto save does).
+
+Which one: `servers::find_for` takes the one the user installed through the app, else the first on `PATH`. It passes
+over the `rust-analyzer` rustup leaves there when the real one was never added (`is_placeholder`).
+
+Installing (`lsp::catalog`, `lsp::install`, `workbench/market.rs`): the Extensions page lists a catalog that is compiled in,
+so opening it makes no connection. An entry is a file per system with its SHA-256 (fetched with `curl`), npm packages with exact versions
+(install scripts off) or a Go program (built with `GOBIN` in our folder); entries that cannot be installed say how to. Everything goes
+into `<data>/servers/<id>`: filled in a hidden folder next to it and renamed when complete, with the version in `sennit-version`
+(without that file it does not count as installed). A different version in the catalog shows as an update; nothing is
+updated by itself. The status bar's server entry opens the page at the right card, which shows the full error of a server that failed.
 
 Quick fixes use the editor component's own menu (Ctrl+.); `LspCodeActions` fills it and
 `Workbench::run_code_action` does the picked one: resolve it, make its edit, run its command.
@@ -258,6 +279,39 @@ permission, command allow-list, standing instructions) and starts the backend. E
 revert), usage. If the account differs from the last assistant reply, the prompt carries a
 transcript built by `agents::transcript` within a character budget.
 
+### Tool calls, thinking and to-dos
+`ToolUse.input` and `ToolResult.output` carry what a call was given and gave back, `Thinking` the agent's thoughts and `Todo` changes to its list. `tool_text` caps each text at 32 KB (the start and, mostly, the end) and strips terminal colors. While a reply runs they live in `ToolCard` (`workbench/tool_card.rs`); at the end `save_tools` writes the lines as messages and the rest to the table `tool_details`, which is only read when a call is opened. `keep_tool_output` off keeps the lines but not the details; at startup the oldest details above 200 MB (`MAX_KEPT`) are dropped. What the agent types or sees through screen control is never put in a detail.
+
+The log shows a run of three or more calls as one line (`tool_view.rs`, words from `tool_calls.rs`). What the user opened is remembered in `Opened`; `stored()` moves that from the running calls to the saved messages, so nothing closes when a reply ends.
+
+With `code_previews` on, a finished edit (`Kind::Change` with a saved difference) is drawn as code instead (`workbench/edit_card.rs`, the lines and colors in `edit_preview.rs`) and stays out of the group. The lines are read when the call is first drawn, so its height is right at once; the colors are worked out in the background and only change how it looks. They belong to one highlight theme and are made again for another. The saved text does not say where one part of a change ends and the next begins, so parts of a file that are far apart show right below each other.
+
+Claude's to-do tools are off without a terminal, so `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` is set when `agent_todos` is on. They change one item at a time (`TodoChange`); the calls themselves are not shown or saved. The timers are redrawn once a second by `tick_chat`. The CLI does not send a command's output while it still runs.
+
+A reply is one message, with its steps stored before it. `messages.answer_at` says where in the text the answer starts, which is after the last step (`reply_parts.rs`). What was said before that is drawn as a quote, muted and with a line beside it, also while the reply runs. It is one text either way, so searching and selecting need nothing special. Replies from before this column have 0 and show as they did.
+
+### Acting on a reply
+`reply_links::linkify` turns paths in a reply into links with our own scheme `sennit-file:` before the text is parsed; `linked_place` reads them back on a click, and everything else goes to the browser. Only words with a known file ending count as a path. The file is looked for in the chat's folder, then as the end of any path in the project (`with_reply_file` in `workbench/reply_acts.rs`; on a server only as written).
+
+"Apply" picks the file from what the reply names before the block, nearest first, and takes the first one the block fits. `apply_code::apply` finds the lines the block is a new version of by comparing it with every stretch of the file; patches are matched by their text, since agents get line numbers wrong. A block that leaves code out ("... existing code ...") is refused. The change is always shown first and goes into the editor as one undo step; saving stays with the user's own setting.
+
+The buttons for selected text act on the mouse press: pressing anywhere clears the selection, and the bar with it. The steps after a reply (`next_steps`) use the test command from the Proof view, or the same guess.
+
+### The message box
+`workbench/composer_menu.rs` draws the list above the message box for an `@word` or a `/command` and handles its keys by capturing the input's own actions (Up, Down, Enter, Tab, Escape) before the text box gets them; the plain logic is in `composer.rs`. The rows are worked out from the text and the cursor on every render, so there is no state to keep in step, only the selected row and which word Escape closed the list for. Files and folders are listed once per project (`Listed`), names come from the language servers after a short pause.
+
+What a row adds is either an attachment (a path, or `path:from-to` for lines, which the agent reads itself) or text. Short text goes into the message as a code block; longer text is written to `chat-context/` in the data folder and attached, and files there older than 30 days are removed when a new one is written. Selected code is attached as lines only when the file is saved, since the agent reads the disk. "Fix with AI" writes the message and leaves sending to the user. Saved prompts are one JSON setting (`prompts`).
+
+### Versions of a chat
+Messages form a tree: `messages.parent_id` is the message before (0 for a first one) and `chats.head_id` the end of the version on screen. `Db::messages` walks from there to the start, so everything that reads a chat sees one version, in order. Editing or regenerating only moves the head back (`rewind_chat`); the next message then becomes a version beside the old one, and nothing is deleted. Moving the head forgets the CLI sessions, which hold other turns. `join_loose_messages` runs at every start: an app from before versions writes messages without a parent, and they go to the end of their chat.
+
+`workbench/versions.rs` decides under which message `‹ 2/3 ›` goes (`place`), since a version can start with a tool call or a note that is not drawn. If the chat was gone back in and nothing took its place, a line below offers what was left. A new chat from a message (`branch_chat`) copies the messages; recorded files stay with the old chat.
+
+### Putting files back
+After a reply `workbench/file_versions.rs` records for each changed file what it held before and after: from the folder's `Baseline` (all that changed, whoever did it), and for files outside git or ignored by it from what the CLI reported. The table `file_versions` holds the hashes, `file-versions/` in the data folder the contents, once per content, 200 MB at most (`Contents::prune` at startup). Writing happens off the UI thread, except when the app closes during a reply.
+
+Records are ordered by the newest message of the chat, over all versions, when the reply began. So "before message X" is, for each file, what the first record from X on had before, whatever version it came from; "after a reply" also takes files that only changed earlier, for when somebody else changed them since. `plan` compares that with the disk. A file that changed since, between replies, or may be someone else's is shown but not picked. `put_back` checks once more that the file is as it was shown, keeps what it holds now, and is itself recorded, which is what Undo on the note goes by. The next prompt tells the agent (`tell_agent`).
+
 ### Usage figures
 `refresh_usage` (`workbench/accounts.rs`) asks each signed-in account's own CLI, without using tokens: Claude through `claude -p /usage`, OpenAI through `codex app-server` and its `account/rateLimits/read` (`agents/src/codex/usage.rs`). Cursor's CLI has no such thing. Both give a `UsageReport`. OpenAI's windows differ per plan, so they are placed by their length, and a window the account does not have is left out instead of shown empty.
 
@@ -265,6 +319,26 @@ transcript built by `agents::transcript` within a character budget.
 The chat log is a cached view (`workbench/chat_log.rs`): it renders again only when `sync_chat_log` sees a change, or when it is scrolled. Even then only the messages within a screen of the visible part are drawn, plus the end of the chat (`workbench/chat_rows.rs`); an empty space of the same height stands in for the rest. Heights are taken over after each layout, from one message's top to the next, because gpui reports whole pixels and hundreds of rounded heights would add up. A message is measured by drawing it, so everything is drawn once after opening a chat, "Show earlier", or a change of width or font.
 
 The parsed text of each message is kept by the log, since gpui forgets the state of what is not drawn. Messages holding a selection or the focus are always drawn, or copying after scrolling away would find nothing. Something new that changes how high a message is belongs in `Look`.
+
+### Smooth replies
+Text arrives in bursts, so the log shows it at an even pace, about a quarter of a second behind and in whole words (`Reveal` in `workbench/reveal.rs`), drawing itself every 33 ms while there is more; the text view fades new words in. A tool call shows once the text before it does. With the system's reduced motion everything shows at once.
+
+`Follow` keeps the end in view: the log scrolls down in the same frame it grows in. It lets go as soon as the user moves up by any amount and takes hold again at the end. `scroll_chat_to_end` switches it on; opening a saved tool call switches it off, so that call stays in view.
+
+### Finding your way in a chat
+`workbench/chat_find.rs` holds the search bar and the jumps, as part of the log (`Finder`). It searches `wb.messages`: messages that were drawn as they look (`rendered_text`), the others by their source without bold and code marks, so a count can change slightly once older messages are loaded. The current hit is a message and a number in it, never an index alone. Going somewhere sets a target; `go_to` loads older messages if needed, and `reach_target` scrolls once all rows above are measured (`Rows::top_of`). The exact line comes from the text view (`reveal_range`, `on_reveal`).
+
+Setting highlights draws the log again, so `Find::mark` only touches messages whose marks changed. A running reply is found once it is stored.
+
+### Order in many chats
+Pins and the archive are columns of `chats`, tags and bookmarks tables of their own (`chat_tags`, `bookmarks`). None of them counts as activity, so a chat keeps its place in the list. `add_message` takes a chat out of the archive when the user writes in it. `workbench/chat_marks.rs` decides what the list shows (`Scope`): the archive only when asked for, but a search always goes through it. `#tag` in the search box counts as a tag only if a chat has it (`Query`); pressing a tag just changes that text.
+
+A bookmark belongs to a message in any version of a chat; `open_message` switches to that version first. Times are formatted in `chat_times.rs` in the local time zone. The line with a new day is part of the row below it, so the heights in `Rows` stay right.
+
+### The chat from the keyboard
+`workbench/chat_keys.rs`. While reading, the focus is on an element without a size in the log (`Reader`), so a click in the log does not take it from the message box. `step`, `bring` and `on_screen` decide where to go from the measured rows; the line beside the message in hand is drawn outside the row, so heights stay the same. Workbench actions reach the log deferred, because the log reads the workbench.
+
+Everything else is a list in the palette (`open_picks`), built from the same functions the buttons call. A list can outlive what it was made for: answers check the id of the question (or the refused calls), queued messages their text and reverts their path before they act. For something that deletes, "No" comes first, so Enter alone never allows it.
 
 ### Colors of accounts
 `account_colors.rs` keeps a color name per account id in the setting `account_colors`; the theme says what the name looks like. Messages only hold the account's name, so the log looks colors up by name, and a removed account's replies get the accent color. Removing an account also removes its color, because SQLite may give the next account the same id.
@@ -372,7 +446,8 @@ Corners and row heights (`shape.rs`) are process-wide, because nearly every view
 
 ### Zen mode and the bars
 Zen mode (`workbench/zen.rs`) only leaves the panels out while drawing (`zen_shown`), so there is no state to restore. What opens a panel calls `end_zen`. The title bar goes only when the window really fills the screen, otherwise it could not be moved or closed.
-The items of the left bar and the status bar are in `bars.rs`; a new one goes in its list there and in `rail_item` or `view_statusbar`.
+The items of the left bar and the status bar are in `bars.rs`; a new one goes in its list there and in `rail_look` and `rail_click` (`workbench/rail.rs`) or `view_statusbar`.
+The left bar is saved as `files,-search,|,settings` (`rail_items`): `-` is hidden, `|` starts the bottom part. Without a `|`, as up to 0.1.30, every item is in its usual part. Its measures come from `RailShape`; the bar can be on the right too, so do not assume it is on the left.
 
 The background picture (`background_picture`, `background_strength`) is read on a worker thread and drawn once, behind everything; with a picture the panels are painted see-through (`PANELS`),
 but not menus, cards and the line numbers, because long lines scroll underneath those. The file is not copied: when it is gone, there is no picture.
@@ -432,7 +507,38 @@ above the composer; allowing one resumes the session in a new run with the extra
   refuses most of them without telling the model why. So each message then says so (`cursor::prompt`), or it keeps
   trying, and a note in the chat names the setting, once per chat (`explain_refused_commands`).
 
+### Ask, Plan and Edit
+`agents::Mode`, stored per chat in `chats.mode` (nothing for Edit); `workbench/chat_mode.rs`. `RunRequest::mode` makes a turn read-only:
+
+- Claude runs with `--permission-mode default`, the edit tools in `--disallowedTools`, only `reading_tools` allowed, and without the user's saved rules for other tools or the chat's own `--permission-mode` and `--allowedTools`. The CLI lets commands through that it knows only read and asks about the others; "always" and "everything" are not offered. Allow rules in Claude's own settings files (the account's or the project's) still count for commands.
+- Codex gets its read-only sandbox, Cursor `--mode ask`.
+- The agent is told about the mode in the system prompt (Claude) or in front of the message, where it says that it is about that message only, since it stays in the session.
+
+Claude's own plan mode is not used: it wants `ExitPlanMode`, which Cursor and Codex do not have. A plan is an ordinary reply with a heading `## Plan` (`plan_of`), so it is in the history and another account can carry it out. While it is changed in the message box, `Workbench::planning` is set; it is kept with the draft.
+
+A run keeps the mode it started with (`RunSetup::mode`). A message sent into a reply that runs in another mode stops that reply (`run_outdated`), or it would be carried out with the wrong rights.
+
+### Context and what a reply took
+`workbench/context.rs`. The figures come from the CLIs' own output:
+
+- `AgentEvent::Spent` is what one step of a reply used. For Claude that is the usage in `message_delta`, because the totals in `result` add up over the whole session; subagents are left out. Cursor reports it once, at the end. Codex's figure may cover the whole thread, so its replies show only the time.
+- `AgentEvent::ContextSize` is how much the session holds and `ContextWindows` how much each model can hold (`modelUsage` in Claude's `result`, so it is known after the first reply). `window_of` picks the chat's own model, as the CLI also does small jobs on others. Without a window the meter shows tokens instead of a percentage; Cursor and Codex have no meter.
+
+A reply's figures are stored with the message (`messages.ms`, `tokens_*`), the window with the session (`chat_sessions.context_window`).
+
+"Summarize and continue" sends an ordinary message in Ask mode, with instructions the chat does not show. While it runs the chat is in `Workbench::summarizing`, and messages wait in the queue even with "send now", or they would end up in the summary. When the summary is there, the stored session is forgotten and a note (`DONE`) is added. The next message therefore starts a new session, and `to_carry_over` gives it only what comes from that summary on, for any account. If the summary fails or is stopped, the old session stays.
+
+### A second opinion
+`workbench/second_opinion.rs`. The opinion is a chat inside the main one (`create_sub_chat`, like a subagent's), with a run of its own on the other account in Ask mode. So the main chat, its session and its history are not touched, and both can work at the same time. `start_turn` gets the main chat's messages up to the judged reply as `prior`, so the account sees them as a transcript; `how_to_judge` adds the instructions, which the chat does not show. The chat works in the folder of the main chat, or of its attempt.
+
+It is told from a subagent's chat by its first message (`is_opinion`) and cannot be written to either: its own history lacks the main chat, which a new session would need. Asking again starts another one. Questions about commands show in its bar. "Use in main chat" only fills the message box there. Deleting the main chat ends the run (`forget_subagents`).
+
+### The suggested message
+`workbench/next_idea.rs`, setting `suggest_next`. After a reply that ended well in the chat on screen, `claude::complete` asks Haiku on the account that replied, with the last message and the reply, both cut to a limit, and no tools or session. Only Claude accounts have such a small helper; a chat on another provider is never sent to a Claude account for this. The suggestion belongs to one reply (`Idea::after`) and is not stored. It is shown as the placeholder of the message box, which `show_idea` keeps up to date on every render, and Tab takes it (`take_idea`, after the list for `@` and `/`). If the request fails, the box looks as always.
+
 ### Queue and "send now"
+
+Messages the agent has not got yet, queued or sent into the turn, are drawn at the end of the log (`ChatLog::pending_row`). Both are saved with the chat's draft.
 
 Messages written while a reply runs: Enter queues them (`Workbench::queued`, per chat); a chat's next one is sent when its reply finishes normally, also in the background (not after an
 error, a stop, or while a refused command waits for an answer). Ctrl+Enter ("send now") hands

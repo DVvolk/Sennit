@@ -508,6 +508,9 @@ pub fn language_name(path: &Path) -> &'static str {
         "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => "cpp",
         "java" => "java",
         "cs" => "csharp",
+        "php" | "phtml" => "php",
+        "rt" => "rattle",
+        "antt" => "antt",
         "sh" | "bash" | "zsh" => "bash",
         "html" | "htm" => "html",
         "css" | "scss" => "css",
@@ -739,6 +742,10 @@ mod tests {
         assert_eq!(language_name(Path::new("a/b.RS")), "rust");
         assert_eq!(language_name(Path::new("x.tsx")), "tsx");
         assert_eq!(language_name(Path::new("Makefile")), "text");
+        assert_eq!(language_name(Path::new("index.php")), "php");
+        assert_eq!(language_name(Path::new("views/home.phtml")), "php");
+        assert_eq!(language_name(Path::new("src/lib.rt")), "rattle");
+        assert_eq!(language_name(Path::new("proofs/Lib.antt")), "antt");
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! in the config dir. `CURSOR_CONFIG_DIR` only isolates settings, so every
 //! Cursor account on this machine shares one login. We never read credentials.
 use crate::backend::{AgentBackend, Run};
-use crate::event::{AgentEvent, FileChange, RunRequest};
+use crate::event::{tool_text, AgentEvent, FileChange, RunRequest, Tokens};
 use crate::permissions::Denial;
 use crate::process::spawn_cli;
 use serde_json::Value;
@@ -119,12 +119,12 @@ impl AgentBackend for CursorBackend {
             "--stream-partial-output",
             "--trust",
         ]);
-        if !req.allow_edits {
+        if !req.edits_freely() {
             // Read-only Q&A mode; with edits allowed the default mode applies
             // (file edits run, shell commands are rejected without --force).
             cmd.args(["--mode", "ask"]);
         }
-        if req.allow_edits && req.allow_shell {
+        if req.edits_freely() && req.allow_shell {
             cmd.arg("--force");
         }
         if let Some(model) = req
@@ -159,11 +159,11 @@ fn prompt(req: &RunRequest) -> String {
         out = format!("Standing instructions:\n{instructions}\n\n");
     }
     // Every time, as the user can change this between two messages.
-    if req.allow_edits && !req.allow_shell {
+    if req.edits_freely() && !req.allow_shell {
         out.push_str(NO_COMMANDS);
         out.push_str("\n\n");
     }
-    out + &req.prompt
+    out + &req.mode.tell(&req.prompt)
 }
 
 /// Parses one stream-json line into zero or more events. Unknown or malformed
@@ -191,15 +191,35 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
             .filter(|t| !t.is_empty())
             .map(AgentEvent::TextDelta)
             .collect(),
+        Some("thinking") => str_of(&v["text"])
+            .filter(|t| !t.is_empty())
+            .map(AgentEvent::Thinking)
+            .into_iter()
+            .collect(),
         Some("tool_call") => parse_tool_call(&v),
-        Some("result") => vec![AgentEvent::Done {
-            text: str_of(&v["result"]).unwrap_or_default(),
-            is_error: v["is_error"].as_bool().unwrap_or(false),
-            session_id: str_of(&v["session_id"]),
-            cost_usd: None,
-        }],
+        Some("result") => spent(&v["usage"])
+            .into_iter()
+            .chain([AgentEvent::Done {
+                text: str_of(&v["result"]).unwrap_or_default(),
+                is_error: v["is_error"].as_bool().unwrap_or(false),
+                session_id: str_of(&v["session_id"]),
+                cost_usd: None,
+            }])
+            .collect(),
         _ => vec![],
     }
+}
+
+/// What the whole reply used. It says nothing about the size of the conversation: the steps are
+/// added up.
+fn spent(usage: &Value) -> Option<AgentEvent> {
+    let of = |k: &str| usage[k].as_u64().unwrap_or(0);
+    let tokens = Tokens {
+        fresh: of("inputTokens") + of("cacheWriteTokens"),
+        cached: of("cacheReadTokens"),
+        written: of("outputTokens"),
+    };
+    (tokens != Tokens::default()).then_some(AgentEvent::Spent(tokens))
 }
 
 fn parse_tool_call(v: &Value) -> Vec<AgentEvent> {
@@ -219,6 +239,7 @@ fn parse_tool_call(v: &Value) -> Vec<AgentEvent> {
             id,
             name: tool_name(kind),
             summary: tool_summary(kind, &body["args"]),
+            input: tool_input(&body["args"]),
         }],
         Some("completed") => {
             let ok = body["result"].get("success").is_some();
@@ -238,6 +259,7 @@ fn parse_tool_call(v: &Value) -> Vec<AgentEvent> {
                 id,
                 is_error: !ok,
                 change,
+                output: tool_output(&body["result"]),
             };
             std::iter::once(result).chain(refused).collect()
         }
@@ -272,6 +294,27 @@ fn tool_summary(kind: &str, args: &Value) -> String {
         }
         None => name,
     }
+}
+
+/// What a tool was given: the first of its telling arguments, whole.
+fn tool_input(args: &Value) -> String {
+    let keys = ["command", "path", "pattern", "globPattern", "query", "url"];
+    let found = keys.iter().find_map(|k| args[*k].as_str());
+    tool_text(found.unwrap_or(""))
+}
+
+/// What a tool returned, or why it did not work. The keys differ per tool.
+fn tool_output(result: &Value) -> String {
+    let Some((_, r)) = result.as_object().and_then(|o| o.iter().next()) else {
+        return String::new();
+    };
+    let keys = ["content", "stdout", "stderr", "message", "error", "reason"];
+    let texts: Vec<&str> = keys
+        .iter()
+        .filter_map(|k| r[*k].as_str())
+        .filter(|t| !t.trim().is_empty())
+        .collect();
+    tool_text(&texts.join("\n"))
 }
 
 /// Builds a file change from a successful edit result.
@@ -373,6 +416,11 @@ mod tests {
             .collect();
         assert_eq!(uses[0], ("Read", "Read /work/a.txt"));
         assert_eq!(uses.len(), 3);
+        assert!(ev.iter().any(|e| matches!(e, AgentEvent::Thinking(_))));
+        assert!(ev.iter().any(|e| matches!(
+            e,
+            AgentEvent::ToolResult { output, .. } if output == "hello"
+        )));
         let changes: Vec<_> = ev
             .iter()
             .filter_map(|e| match e {
@@ -426,10 +474,12 @@ mod tests {
             resume: None,
             cwd: None,
             allow_edits: true,
+            mode: Default::default(),
             model: None,
             effort: None,
             allowed_tools: Vec::new(),
             ask: false,
+            todos: false,
             approved_removals: Vec::new(),
             allow_shell: false,
             instructions: "Be brief".into(),
@@ -460,7 +510,7 @@ mod tests {
         assert!(parse_line("not json").is_empty());
         assert!(parse_line(r#"{"type":"something_new"}"#).is_empty());
         assert!(parse_line(r#"{"type":"tool_call","subtype":"started"}"#).is_empty());
-        assert!(parse_line(r#"{"type":"thinking","subtype":"delta","text":"x"}"#).is_empty());
+        assert!(parse_line(r#"{"type":"thinking","subtype":"completed"}"#).is_empty());
     }
 
     #[test]

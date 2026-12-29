@@ -4,18 +4,24 @@
 )]
 mod account_colors;
 mod agent_view;
+mod apply_code;
 mod attempts;
 mod bars;
 mod brand;
 mod bridge;
+mod chat_times;
 mod colors;
+mod composer;
 mod disk_changes;
+mod edit_preview;
 mod encoding;
 mod export;
 mod ext_completions;
 mod ext_info;
+mod file_versions;
 mod format;
 mod git;
+mod grammars;
 mod indent;
 mod keymap;
 mod launch;
@@ -32,6 +38,8 @@ mod provider;
 mod recent;
 mod recovery;
 mod reorder;
+mod reply_links;
+mod reply_parts;
 mod session;
 mod settings;
 mod shape;
@@ -40,6 +48,7 @@ mod terminal_command;
 mod terminal_keys;
 mod theme;
 mod themes;
+mod tool_calls;
 mod untitled;
 mod update;
 mod usage;
@@ -113,6 +122,7 @@ fn main() {
     app.run(move |cx| {
         cx.set_app_identity(brand::WINDOWS_ID, brand::APP_NAME);
         gpui_kit::init(cx);
+        grammars::register();
         theme::install(cx);
         // Shortcuts are installed by the workbench once it has read the user's changes.
         // The size (and maximized state) the app was closed with, else a default.

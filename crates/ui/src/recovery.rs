@@ -187,11 +187,40 @@ impl Store {
             .collect()
     }
 
+    /// The other copies: everything that is not of a file, as it was given to `sync_texts`.
+    pub fn texts(&self) -> Vec<String> {
+        let files = std::fs::read_dir(&self.dir).into_iter().flatten().flatten();
+        files
+            .filter(|e| is_copy(&e.path()))
+            .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+            .filter(|t| Backup::from_json(t).is_none())
+            .collect()
+    }
+
+    /// As `sync`, for copies of something else: key and JSON text.
+    pub fn sync_texts(
+        &mut self,
+        changed: impl Iterator<Item = (String, String)>,
+        gone: &HashSet<String>,
+    ) {
+        if self.closed {
+            return;
+        }
+        self.remove(gone);
+        for (key, text) in changed {
+            let _ = self.write_text(&key, &text);
+        }
+    }
+
     fn write(&self, b: &Backup) -> io::Result<()> {
-        let to = self.file(&b.key());
+        self.write_text(&b.key(), &b.to_json())
+    }
+
+    fn write_text(&self, key: &str, text: &str) -> io::Result<()> {
+        let to = self.file(key);
         let tmp = to.with_extension("tmp");
         let mut f = private_file(&tmp)?;
-        f.write_all(b.to_json().as_bytes())?;
+        f.write_all(text.as_bytes())?;
         // Without this a power cut could leave an empty file under the final name.
         f.sync_all()?;
         drop(f);
@@ -226,7 +255,7 @@ fn is_copy(p: &Path) -> bool {
 }
 
 /// The copies hold the user's text: only they may read them.
-fn private_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn private_dir(dir: &Path) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
     #[cfg(unix)]
     {
@@ -236,7 +265,7 @@ fn private_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn private_file(path: &Path) -> io::Result<File> {
+pub(crate) fn private_file(path: &Path) -> io::Result<File> {
     let mut o = File::options();
     o.write(true).create(true).truncate(true);
     #[cfg(unix)]

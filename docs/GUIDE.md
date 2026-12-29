@@ -13,14 +13,18 @@ Everything Sennit does, in detail. New here? Start with the [README](../README.m
 
 ### Editor
 
-Tree-sitter highlighting for ~17 languages, tabs, find, file tree with a
+Tree-sitter highlighting for ~20 languages, tabs, find, file tree with a
 right-click menu, project search, command palette, integrated terminal (tabs, up to six
-side by side with the split button or by dragging a tab onto the terminal, search, mouse support), an extensive settings page, and keyboard shortcuts you can change there.
-Language servers you have installed (rust-analyzer, clangd, pyright, typescript-language-server,
-gopls and others) give problems, completion, hover, go to definition, find references, rename,
+side by side with the split button or by dragging a tab onto the terminal, search, mouse support, paste with Ctrl+V, or another key you choose in Settings > Keyboard, copy with Ctrl+Shift+C; on macOS Cmd+V and Cmd+C. Ctrl+Shift+V and Shift+Insert always paste too), an extensive settings page, and keyboard shortcuts you can change there.
+Language servers (rust-analyzer, clangd, pyright, typescript-language-server,
+gopls, intelephense or phpactor for PHP, and others) give problems, completion, hover, go to definition, find references, rename,
 quick fixes (Ctrl+.), parameter hints while you type a call, an outline of the file (Ctrl+Shift+O)
-and a search for any function or type in the project (Ctrl+T). Also: split editor (Ctrl+\: the file shows in both halves, each with its own cursor and scroll position; click another tab for another file on the left), Markdown preview, format document (rustfmt, prettier, ruff...),
+and a search for any function or type in the project (Ctrl+T). Install them on the Extensions page, or click the server's name
+in the status bar; one that is on your `PATH` already works by itself. Also: split editor (Ctrl+\: the file shows in both halves, each with its own cursor and scroll position; click another tab for another file on the left), Markdown preview, format document (rustfmt, prettier, ruff, Pint or Mago for PHP...),
 multiple cursors with Ctrl+D, go to line, toggle comment, and move, duplicate or delete lines.
+Early support for [Rattle](https://github.com/anthropics/rattle), Anthropic's verified language: `.rt` files and
+their AnTT proofs (`.antt`) are highlighted, and with `antt` on your `PATH` its language server shows problems,
+types and definitions in the proofs. There is no language server for `.rt` files yet, and no formatting for either.
 Ctrl+N (or a double-click on the empty part of the tab bar) starts an untitled file, which asks
 where to go when you save it; Ctrl+Shift+S saves any file under another name, also in a folder on
 a server, and asks before it replaces a file. Quitting warns about untitled files with text in them.
@@ -67,10 +71,89 @@ reply), chats you can rename, usage meters and a Usage page in Settings (for Cla
 CLI's own `/limit-reset`), retry on another account, and an account switch that replays a
 condensed transcript so the new account has the context. Pick the model for each provider,
 and the effort level for Claude and OpenAI, right in the composer. Paste a screenshot or
-image into the chat and Claude or OpenAI sees it. Edit and resend an earlier message,
-regenerate the last reply, copy any code block, and type `@` to attach a project file.
+image into the chat and Claude or OpenAI sees it. Copy any code block.
+Edit and resend an earlier message or regenerate the last reply: the old version stays, and `‹ 2/3 ›`
+switches between them. The branch button on a message starts a new chat from there. The round arrow
+puts files back to how they were before a message, or after a reply. It first shows what would change,
+leaves files you changed yourself unticked, and can be undone. Switching versions does not touch your files.
+Type `@` to add things to your message: files, folders, functions and types by name, the open file,
+the selected code, problems, uncommitted git changes, terminal output, or files from anywhere. Type `/`
+for skills and saved prompts. Both lists work with the arrow keys and Enter. The bookmark button saves
+a message to use again, the arrows button makes the box bigger, and the Up key in an empty box brings
+back earlier messages.
+In the editor, Ctrl+L sends the selected code to the chat, and "Fix with AI" (right click, or the quick
+fix menu) writes a message about the problem at the cursor for you to send.
+What the agent says between its steps is gray with a line beside it; the answer itself is normal text.
+While a reply runs you see the current step, how long it takes and the agent's to-do list (Claude).
+Click a tool call to see the whole command and its output, or the diff, with buttons to copy it or run the
+command again in a terminal. Several calls in a row, and the agent's thinking, fold into one line. It
+still opens after a restart. Settings > Chat and agent can turn the to-do list and keeping the output off.
+"Show code changes in the chat" there (off by default) shows the first changed lines of every file the agent
+edits, in color. Click the code to see the whole change, or the file name to open the file. Changes made by a
+command, and edits by the OpenAI agent to files that existed already, still show as one line.
+Click a path in a reply, like `src/main.rs:42`, to open it there. A code block can be applied to its file
+(you see the change first), inserted at the cursor, put in a new file, or run in a terminal if it is a
+command. Select text in the chat to quote it or have it explained. After a reply that changed files
+there are buttons to run the tests, review the changes and commit; after a stopped one, to continue.
 What you were still writing stays with its chat, also after closing its tab or the app.
-Messages written while a reply is running are queued, or sent right away with Ctrl+Enter.
+Messages written while a reply is running are queued, or sent right away with Ctrl+Enter. Until the agent
+has them they are at the end of the chat with a dashed border; a queued one can be sent now, edited or removed there.
+Search in the open chat with Ctrl+F (or the magnifying glass above it): Enter goes to older places, Shift+Enter
+to newer ones. A chat opened while you search the chat list opens right at what you searched for.
+Alt+PageUp and Alt+PageDown go to your previous and next message. When you have scrolled up, small buttons do the
+same, and one takes you to the end; it says "New messages" when something came in.
+Right-click a chat in the list to pin it to the top, give it tags or archive it. Press a tag below the search
+box, or type `#tag`, to see only those chats. Archived chats are behind a button below the list, turn up when you
+search, and come back when you write in them. The bookmark button on a message marks it; Ctrl+Shift+B (or the
+bookmark above the chat list) lists the bookmarks of all chats and takes you there.
+
+The first button below the message box (or Ctrl+Shift+E) says what the agent may do in this chat:
+
+- **Ask** only reads and answers.
+- **Plan** looks into it and writes a plan, without changing anything. "Run plan" carries it out; "Edit plan" puts
+  it in the message box so you can change it first. Both switch the chat to Edit.
+- **Edit** changes files and runs commands, as your permission settings allow.
+
+In Ask and Plan, files cannot be edited, and Claude asks you before any command that does more than read. If you
+switch while a reply runs, that reply goes on as it started; the next message uses the new mode. Settings has
+"New chats start in".
+
+**What a reply takes.** Next to the name above a reply you see how long it took and, for Claude and Cursor, how many
+tokens it wrote. Point at it for what it read. Work by subagents is not counted. "Show what a reply took" in Settings
+switches it off.
+
+**How full the agent's memory is.** "Context 23%" under the message box says how much of the chat a Claude agent has in
+mind; every message makes it read all of that again. From 80% it stands out. Click it for "Summarize and continue in
+a fresh session" (also in All commands, for every account): the agent writes a summary, and your next message starts a new session that knows
+only that summary. The chat itself stays whole. What you write in the meantime waits for the new session, and if you
+stop the summary, everything stays as it was.
+
+**A second opinion.** The button with two people on a reply asks another of your accounts what it thinks of that reply. You
+pick the account, and it uses that account's limits. It gets the chat up to there, may read your files but not change them, and
+answers in a chat of its own below this one in the list. "Use in main chat" puts its answer in your message box, so you can add
+to it before you send it. Also in All commands, for the last reply.
+
+**A suggested message.** With "Suggest what to write next" on in Settings (it is off by default), the empty message box shows
+a next message in grey after a reply. Tab takes it, so you can change it or press Enter to send it; just start typing to
+ignore it. This works in chats on a Claude account and costs that account one more small request per reply, to its Haiku model.
+
+The chat also works without a mouse. Every shortcut can be changed in Settings:
+
+- **Ctrl+J** reads the chat: Up and Down go from message to message, Enter lists everything you can do with the
+  one in hand (its files and code blocks too), Escape goes back to writing. Single keys do the common things:
+  C copy, Q quote, E edit, R regenerate, B bookmark, N new chat from here, S second opinion, F put files back, O open tool calls,
+  Left and Right other versions.
+- **Ctrl+Shift+J** goes to another chat by name or tag.
+- **Ctrl+Shift+H** searches all chats. The arrow keys pick one, Enter opens it at what you searched for; Ctrl+J
+  then starts at that message.
+- **Ctrl+Shift+A** answers the agent: allow or refuse, or pick from its options. When it wants to delete
+  something, the list starts at "No".
+- The command list (Ctrl+Shift+P) has the rest: stop the reply, choose the account, model or effort, open or
+  revert the files the agent changed, and "This chat" for its pin, tags, archive, name and waiting messages.
+Replies show when they were written, your own messages when you point at them, and a line marks each new day.
+Settings > Chat and agent can turn that off.
+The chat follows a reply as it grows. Scroll up and it stays where you are; scroll to the end to follow again.
+If the app crashes during a reply, what was written so far is back in the chat at the next start.
 When Claude has a question, you click an answer, or type your own, and the same reply goes on.
 A system notification tells you when a chat is done or waits for you while you are in another
 window (Settings can add a sound, or turn it off).
@@ -187,9 +270,18 @@ color has a reset arrow, and "Reset all colors and the background" in the comman
 
 - **Zen mode** (F11, or "Toggle Zen mode" in the command palette) leaves only the code, or only the chat in the Agent view, on the
   whole screen. The same key brings everything back as it was; opening a panel does too.
-- **Left bar and status bar:** right-click them to show or hide items. Settings > General also changes the order of the left bar.
+- **Left bar:** drag its buttons into your own order, also between the top and the bottom. Right-click it to hide buttons, show names below or beside
+  the icons, make it smaller or larger, put it on the right, or hide it completely ("Show or hide the left bar" in the command palette brings it back;
+  you can give that a shortcut). Counts show how many files changed and how many chats have a new reply or wait for your OK; they can be switched off.
+  "Back to the original bar" undoes everything. All of it is also in Settings > General.
+- **Status bar:** right-click it to show or hide items.
 
 ### Extensions
+
+The Extensions page lists language servers to install (rust-analyzer, TypeScript, Pyright, clangd, gopls, HTML/CSS/JSON,
+Intelephense, Bash, YAML, Taplo and Marksman), with a search box. The list comes with Sennit, so looking at it connects to nothing. Install puts
+a server in Sennit's own folder, where Remove deletes it again; new versions come with Sennit's updates and wait for you to
+press Update. Some need Node.js or Go. If a server fails, its card says why.
 
 Themes, snippets with tab stops, code completion, hover text, go to definition
 and commands (with their own settings and shortcuts, which never take one you already use),
@@ -225,10 +317,11 @@ Flatpak version. Used in the real app on Windows only so far. To write one, see 
 ## Privacy and safety
 
 - The app makes **no network connections of its own** and has no telemetry. Only the CLIs you
-  installed (and `ssh`/`git` when you use those features) touch the network. There are two exceptions: the
+  installed (and `ssh`/`git` when you use those features) touch the network. There are three exceptions: the
   **speech model**, downloaded once from huggingface.co if you say yes when you first use the microphone
-  (a second one if you pick a language the first does not know) and checked against a built-in hash, and
-  an **optional update check** (Settings, off by default): one anonymous request to GitHub for
+  (a second one if you pick a language the first does not know) and checked against a built-in hash;
+  a **language server**, when you press Install on its card on the Extensions page (from github.com, or through your own
+  npm or Go; the list itself is part of the app); and an **optional update check** (Settings, off by default): one anonymous request to GitHub for
   the latest *release*, through the system `curl`. It only tells you a newer version exists.
   A release is downloaded and installed only when you press "Check for updates" in Settings, and
   only if its signature and checksum verify.
@@ -236,7 +329,11 @@ Flatpak version. Used in the real app on Windows only so far. To write one, see 
   sent; only the text goes to the AI, like a typed message.
 - It never reads, copies or transmits your login tokens: you sign in through each CLI's own
   flow, and each account lives in its own isolated config folder.
-- Chat history is stored locally in a SQLite file in your user data folder (not encrypted).
+- Chat history is stored locally in a SQLite file in your user data folder (not encrypted). That includes
+  what tool calls printed, up to 200 MB in total, after which the oldest goes first. Turn off "Keep what
+  tools returned" in Settings if you do not want that. Longer text you add with `@`, like terminal
+  output, is kept as a file there too, for about 30 days. What files held before and after each reply is
+  kept as well, up to 200 MB; the setting is "Keep earlier versions of files".
 - **Vendor terms:** there is no automatic account rotation. Switching accounts is always your
   own action; Sennit never changes accounts by itself, for example to get around usage limits.
   Each account still falls under its vendor's terms of use, and it is up to you to use them within

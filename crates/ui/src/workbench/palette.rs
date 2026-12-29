@@ -1,7 +1,70 @@
 //! The command palette (Ctrl+Shift+P): every action in one searchable list.
 use super::*;
 use crate::shape::Corners as _;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::command::{Command, CommandItem, CommandState};
+use std::rc::Rc;
+
+/// What picking a row of a list does.
+pub(crate) type Act = Rc<dyn Fn(&mut Workbench, &mut Window, &mut Context<Workbench>)>;
+
+/// A row of a list the palette shows instead of commands.
+#[derive(Clone)]
+pub(crate) struct Pick {
+    label: String,
+    /// More words it is found by.
+    keywords: Vec<String>,
+    icon: IconName,
+    checked: bool,
+    act: Act,
+}
+
+impl Pick {
+    pub(crate) fn new(
+        icon: IconName,
+        label: impl Into<String>,
+        act: impl Fn(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            keywords: Vec::new(),
+            icon,
+            checked: false,
+            act: Rc::new(act),
+        }
+    }
+
+    pub(crate) fn keywords(mut self, words: impl IntoIterator<Item = String>) -> Self {
+        self.keywords.extend(words);
+        self
+    }
+
+    pub(crate) fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn label(&self) -> &str {
+        &self.label
+    }
+
+    fn item(&self) -> CommandItem {
+        CommandItem::new()
+            .label(self.label.clone())
+            .keywords(self.keywords.clone())
+            .icon(Icon::new(self.icon))
+            .checked(self.checked)
+    }
+}
+
+/// A list in the palette: what it is, and its rows.
+pub(crate) struct Picks {
+    title: String,
+    rows: Vec<Pick>,
+    /// What had the keyboard before, which gets it back.
+    back: Option<WeakFocusHandle>,
+}
 
 fn item(label: &str, keywords: &[&str], action: impl Action) -> CommandItem {
     CommandItem::new()
@@ -38,7 +101,42 @@ impl Workbench {
         cx.notify();
     }
 
+    /// Shows a list in the palette. `title` is what the empty search box says.
+    pub(crate) fn open_picks(
+        &mut self,
+        title: impl Into<String>,
+        rows: Vec<Pick>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Asked for from the palette or another list: what was there before that.
+        let back = match self.palette_picks.take() {
+            Some(open) => open.back,
+            None => window.focused(cx).map(|h| h.downgrade()),
+        };
+        self.close_palette(cx);
+        let state = cx.new(|cx| CommandState::new(window, cx));
+        state.update(cx, |s, cx| s.focus(window, cx));
+        self.palette_picks = Some(Picks {
+            title: title.into(),
+            rows,
+            back,
+        });
+        self.palette = Some(state);
+        cx.notify();
+    }
+
+    /// Closes a list and gives the keyboard back.
+    fn close_picks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let back = self.palette_picks.take().and_then(|p| p.back);
+        self.close_palette(cx);
+        if let Some(back) = back.and_then(|h| h.upgrade()) {
+            window.focus(&back, cx);
+        }
+    }
+
     pub(crate) fn close_palette(&mut self, cx: &mut Context<Self>) {
+        self.palette_picks = None;
         self.palette_files = None;
         self.palette_locations = None;
         self.palette_symbols = None;
@@ -152,6 +250,41 @@ impl Workbench {
             ),
             item("New chat", &["conversation"], NewChatAction),
             item(
+                "Write to the chat, with the selected code",
+                &["add selection", "ask", "composer"],
+                AddToChat,
+            ),
+            item(
+                "Search in the chat",
+                &["find", "message", "conversation"],
+                FindInChat,
+            ),
+            item(
+                "Go to your previous message",
+                &["chat", "jump", "question"],
+                PreviousOwnMessage,
+            ),
+            item(
+                "Go to your next message",
+                &["chat", "jump", "question"],
+                NextOwnMessage,
+            ),
+            item(
+                "Go to the end of the chat",
+                &["newest", "latest", "bottom", "scroll"],
+                EndOfChat,
+            ),
+            item(
+                "Bookmarks…",
+                &["chat", "marked", "saved messages", "find"],
+                ShowBookmarks,
+            ),
+            item(
+                "Fix the problem at the cursor with AI",
+                &["error", "warning", "diagnostic"],
+                FixWithAi,
+            ),
+            item(
                 "Speak a message",
                 &["microphone", "voice", "dictate"],
                 ToggleMicrophone,
@@ -160,6 +293,59 @@ impl Workbench {
                 "Assistant on screen: show or close",
                 &["voice", "bubble", "computer use", "skydive", "talk"],
                 ToggleAssistant,
+            ),
+            item(
+                "Read the chat with the keyboard",
+                &["message", "navigate", "copy", "edit", "regenerate"],
+                ReadChat,
+            ),
+            item(
+                "Go to a chat…",
+                &["switch", "open", "conversation", "find"],
+                GoToChat,
+            ),
+            item(
+                "Search all chats",
+                &["find", "conversation", "history"],
+                SearchChats,
+            ),
+            item(
+                "This chat: pin, tags, archive, rename…",
+                &["export", "queue", "waiting message"],
+                ChatOptions,
+            ),
+            item(
+                "Answer the agent…",
+                &["allow", "deny", "approve", "question", "permission"],
+                AnswerAgent,
+            ),
+            item(
+                "Summarize this chat and continue in a fresh session",
+                &["context", "compact", "tokens", "full"],
+                SummarizeChat,
+            ),
+            item(
+                "Second opinion on the last reply…",
+                &["another account", "review", "check", "compare"],
+                SecondOpinion,
+            ),
+            item("Stop the reply", &["cancel", "abort", "agent"], StopReply),
+            item(
+                "Choose the account for this chat…",
+                &["switch", "claude", "codex", "cursor"],
+                PickAccount,
+            ),
+            item(
+                "Choose what the agent may do: Ask, Plan, Edit…",
+                &["mode", "read only", "permission"],
+                PickMode,
+            ),
+            item("Choose the model…", &["opus", "sonnet", "gpt"], PickModel),
+            item("Choose the effort…", &["thinking", "level"], PickEffort),
+            item(
+                "Files the agent changed…",
+                &["open", "revert", "undo", "diff"],
+                ChangedFiles,
             ),
             item("Next chat", &["switch", "tab"], NextChat),
             item("Previous chat", &["switch", "tab"], PreviousChat),
@@ -187,6 +373,11 @@ impl Workbench {
                 "Show or hide the program pane",
                 &["panes", "window", "tool"],
                 TogglePane,
+            ),
+            item(
+                "Show or hide the left bar",
+                &["activity bar", "icons", "buttons", "rail", "toggle"],
+                ToggleRail,
             ),
             item("Toggle agent edits", &["permission", "ai"], ToggleEdits),
             item("Accounts", &["login", "sign in", "claude"], ShowAccounts),
@@ -238,7 +429,13 @@ impl Workbench {
         let files = self.palette_files.clone();
         let root = self.workspace.clone().unwrap_or_default();
         let locations = self.palette_locations.clone();
+        let picks = self.palette_picks.as_ref();
+        let picks_title = picks.map(|p| p.title.clone());
         let commands = match (&files, &locations) {
+            _ if picks.is_some() => picks
+                .into_iter()
+                .flat_map(|p| p.rows.iter().map(Pick::item))
+                .collect(),
             (_, Some((_, list))) => list
                 .iter()
                 .map(|(_, _, label)| CommandItem::new().label(label.clone()))
@@ -252,12 +449,25 @@ impl Workbench {
                 .collect(),
             (None, None) => commands,
         };
-        let close = move |_: &mut Window, cx: &mut App| {
-            me.update(cx, |this, cx| this.close_palette(cx)).ok();
+        let close = move |window: &mut Window, cx: &mut App| {
+            me.update(cx, |this, cx| this.close_picks(window, cx)).ok();
         };
+        let shown = state.entity_id();
         let close_confirm =
             move |ix: gpui_kit::component::IndexPath, window: &mut Window, cx: &mut App| {
                 me2.update(cx, |this, cx| {
+                    // The command itself may have opened a list.
+                    if this.palette.as_ref().map(|p| p.entity_id()) != Some(shown) {
+                        return;
+                    }
+                    if let Some(picks) = &this.palette_picks {
+                        let act = picks.rows.get(ix.row).map(|p| p.act.clone());
+                        this.close_picks(window, cx);
+                        if let Some(act) = act {
+                            act(this, window, cx);
+                        }
+                        return;
+                    }
                     let place = this
                         .palette_locations
                         .as_ref()
@@ -287,8 +497,8 @@ impl Workbench {
                 .items_start()
                 .pt(px(90.))
                 .bg(theme.overlay)
-                .on_mouse_down(MouseButton::Left, move |_, _w, cx| {
-                    me3.update(cx, |this, cx| this.close_palette(cx)).ok();
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    me3.update(cx, |this, cx| this.close_picks(window, cx)).ok();
                 })
                 .child(
                     div()
@@ -306,6 +516,9 @@ impl Workbench {
                                     Command::new(&state)
                                         .items(commands)
                                         .placeholder(match (&locations, &files) {
+                                            _ if picks_title.is_some() => {
+                                                picks_title.unwrap_or_default()
+                                            }
                                             (Some((title, list)), _) => {
                                                 format!("{title} ({}). Type to filter…", list.len())
                                             }

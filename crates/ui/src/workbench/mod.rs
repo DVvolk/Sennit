@@ -7,6 +7,7 @@ use gpui_kit::*;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use store::{Account, Chat, Db, Message as ChatMessage, UsageRecord};
+pub use tool_card::ToolCard;
 
 mod accounts;
 mod agent_view;
@@ -18,16 +19,32 @@ mod bars_view;
 mod change_preview;
 mod chat;
 mod chat_extras;
+mod chat_find;
+pub(crate) use chat_find::{EndOfChat, FindInChat, NextOwnMessage, PreviousOwnMessage};
+mod chat_keys;
+pub(crate) use chat_keys::{
+    AnswerAgent, ChangedFiles, ChatOptions, GoToChat, PickAccount, PickEffort, PickModel, ReadChat,
+    SearchChats, StopReply,
+};
 mod chat_log;
+mod chat_marks;
+pub(crate) use chat_marks::ShowBookmarks;
+mod chat_mode;
+pub(crate) use chat_mode::PickMode;
 mod chat_rename;
+mod context;
+pub(crate) use context::SummarizeChat;
 mod chat_rows;
 mod chat_tabs;
 mod chat_view;
 mod choices;
+mod composer_menu;
 pub(crate) mod computer;
+pub(crate) use composer_menu::{AddToChat, FixWithAi};
 mod context_menu;
 mod docking;
 mod drafts;
+mod edit_card;
 mod edit_ops;
 mod editor_cmds;
 mod pointer;
@@ -38,13 +55,16 @@ pub(crate) use editor_cmds::{
 };
 mod looks_view;
 mod lsp_glue;
+mod market;
 mod side_pane;
 pub(crate) use lsp_glue::{FindReferences, QuickFix, RenameSymbol, ShowProblems};
 mod appearance;
+mod rail;
 mod signature;
 pub(crate) use appearance::ResetAppearance;
 pub(crate) use blame::ToggleBlame;
 pub(crate) use panes::TogglePane;
+pub(crate) use rail::ToggleRail;
 pub(crate) use save_as::{NewUntitledFile, SaveAs};
 pub(crate) use side_pane::SidePane;
 pub(crate) use signature::ParameterHints;
@@ -54,6 +74,7 @@ pub(crate) use zen::ToggleZen;
 mod editor_view;
 mod ext_page;
 mod ext_settings;
+mod file_versions;
 mod files;
 mod focus;
 mod found_changes;
@@ -68,6 +89,7 @@ mod keys_view;
 mod launch_chat;
 mod mcp_view;
 mod models;
+mod next_idea;
 mod notify;
 mod palette;
 mod panes;
@@ -78,7 +100,10 @@ mod recover;
 mod remote_ai;
 mod remote_dialog;
 mod remote_trash;
+mod reply_acts;
+mod reply_copies;
 mod restore;
+mod reveal;
 pub(crate) use restore::saved_window_bounds;
 mod blame;
 mod save_as;
@@ -86,6 +111,8 @@ mod scm;
 mod scm_ops;
 mod scm_view;
 mod search;
+mod second_opinion;
+pub(crate) use second_opinion::SecondOpinion;
 mod search_preview;
 mod settings_view;
 mod sidebar_view;
@@ -96,8 +123,11 @@ mod symbols;
 mod tab_drag;
 mod terminal_view;
 mod toast;
+mod tool_card;
+mod tool_view;
 mod usage_card;
 mod usage_page;
+mod versions;
 mod voice_view;
 mod watch;
 mod welcome;
@@ -178,6 +208,7 @@ actions!(
         DisconnectRemote,
         ToggleTerminal,
         NewTerminal,
+        PasteInTerminal,
         ZoomIn,
         ZoomOut,
         ZoomReset,
@@ -248,17 +279,6 @@ pub struct AccountRow {
     pub account: Account,
     pub status: Status,
     pub usage: Option<UsageRecord>,
-}
-
-/// A tool call shown as a card while the turn streams.
-pub struct ToolCard {
-    pub id: String,
-    pub summary: String,
-    /// `None` while running, then whether it succeeded.
-    pub ok: Option<bool>,
-    /// How much of the reply text there was when the tool started (where it goes in the
-    /// live view).
-    pub at: usize,
 }
 
 /// A file the agent changed during the latest turn, merged across its edits.
@@ -368,6 +388,7 @@ pub struct RunSetup {
     pub account: i64,
     pub choice: models::Choice,
     pub allow_edits: bool,
+    pub mode: agents::Mode,
     /// What it may do without asking.
     pub rules: Vec<String>,
     /// It may use the mouse and keyboard.
@@ -377,6 +398,7 @@ pub struct RunSetup {
 /// A chat's turn while it streams. Dropping it cancels the CLI process.
 pub struct ActiveRun {
     pub account: Account,
+    pub started: std::time::Instant,
     pub buf: String,
     pub session_id: Option<String>,
     /// Working directory the CLI session ran in (sessions are tied to it).
@@ -403,6 +425,11 @@ pub struct ActiveRun {
     pub input: Option<agents::RunInput>,
     /// Size of the conversation after the agent's latest step, when the CLI reports it.
     pub context_tokens: Option<u64>,
+    /// How many tokens its model can hold, when the CLI says.
+    pub window: Option<u64>,
+    pub model: Option<String>,
+    /// What the reply being written took so far.
+    pub spent: context::Spent,
     /// Messages sent into the turn that the agent has not read yet.
     pub steered: Vec<Queued>,
     /// The reply is over and only background subagents or commands keep the run going.
@@ -417,6 +444,16 @@ pub struct ActiveRun {
 }
 
 impl ActiveRun {
+    /// Whether the agent did more than think and write.
+    pub fn used_tools(&self) -> bool {
+        self.tools.iter().any(|t| !t.is_thought())
+    }
+
+    /// Whether the CLI did a first step. It cannot resume a session stopped before that.
+    pub fn began(&self) -> bool {
+        self.context_tokens.is_some() || !self.buf.trim().is_empty() || self.used_tools()
+    }
+
     /// Calls that were refused, or still waited for an answer, when the run was cut off.
     pub fn never_ran(&self) -> Vec<agents::Denial> {
         let waiting = self.questions.iter().map(|q| q.call.clone());
@@ -463,6 +500,10 @@ pub struct Workbench {
     pub(crate) chats: Vec<Chat>,
     pub(crate) current: Option<i64>,
     pub(crate) messages: Vec<ChatMessage>,
+    /// Other versions of the chat on screen, and its recorded files.
+    versions: versions::ChatVersions,
+    /// Chats whose last reply's files are being recorded.
+    files_recording: Vec<i64>,
     pub(crate) chat_input: Entity<TextareaState>,
     pub(crate) search_input: Entity<InputState>,
     /// The account of the chat on screen (the others keep theirs, see `chat_account`).
@@ -493,6 +534,15 @@ pub struct Workbench {
     pub(crate) idle_choices: HashMap<i64, idle::Choice>,
     /// Options chats were started with from a terminal.
     pub(crate) chat_options: launch_chat::PerChat,
+    pub(crate) chat_modes: chat_mode::PerChat,
+    /// The message box holds a plan: sending it has it carried out.
+    pub(crate) planning: bool,
+    /// Chats whose reply is to be the summary they go on from.
+    pub(crate) summarizing: HashSet<i64>,
+    /// What to write next, suggested after the last reply.
+    idea: Option<next_idea::Idea>,
+    /// The suggestion the message box shows now.
+    idea_shown: Option<String>,
     /// Which chat may use the mouse and keyboard.
     pub(crate) computer: computer::Computer,
     /// The assistant that floats on the screen.
@@ -510,6 +560,10 @@ pub struct Workbench {
     /// The message list view, shown cached (see `chat_log.rs`), and what it last showed.
     pub(crate) chat_log: Entity<chat_log::ChatLog>,
     pub(crate) chat_log_sig: u64,
+    pub(crate) reply_copies: reply_copies::ReplyCopies,
+    /// The to-do list of each chat's agent, and whether it is folded (in every chat).
+    pub(crate) todos: HashMap<i64, Vec<agents::Todo>>,
+    pub(crate) todos_folded: bool,
     pub(crate) allow_edits: bool,
     /// File changes from the latest agent turn of each chat.
     pub(crate) changes: HashMap<i64, Vec<ChangeRow>>,
@@ -577,12 +631,17 @@ pub struct Workbench {
     pub(crate) queued: Vec<Queued>,
     /// A sent message being edited in the composer (sending replaces it and what follows).
     pub(crate) editing: Option<i64>,
-    /// Files offered for `@` mentions, for this folder, and whether they are being listed.
-    pub(crate) mention_files: Option<(PathBuf, Vec<PathBuf>)>,
-    pub(crate) mention_loading: bool,
+    /// The list and memory of the message box.
+    pub(crate) composer: composer_menu::Composer,
     /// Claude is drafting a commit message.
     pub(crate) scm_ai_busy: bool,
     pub(crate) scm_diff: Option<scm::ScmDiff>,
+    /// A code block of a reply about to be put in a file.
+    pub(crate) code_apply: Option<reply_acts::CodeApply>,
+    /// The question whether to put files back.
+    put_back: Option<file_versions::PutBack>,
+    /// How to run the tests of this folder, once looked up.
+    pub(crate) test_commands: Option<(PathBuf, Option<String>)>,
     /// Plain (non-error) message shown as a pop-up.
     pub(crate) info_notice: String,
     pub(crate) tick_count: u32,
@@ -591,6 +650,8 @@ pub struct Workbench {
     /// A list of places (references, problems) shown in the palette: title and
     /// (file, 0-based line, label).
     pub(crate) palette_locations: Option<(String, Vec<Place>)>,
+    /// Any other list in the palette.
+    pub(crate) palette_picks: Option<palette::Picks>,
     /// The palette lists names (outline or project search) instead of commands.
     pub(crate) palette_symbols: Option<symbols::SymbolList>,
     /// The Go to line box, while open.
@@ -699,6 +760,8 @@ pub struct Workbench {
     pub(crate) ext_busy: bool,
     pub(crate) ext_logs: HashMap<String, Vec<String>>,
     pub(crate) ext_settings: ext_settings::ExtSettings,
+    /// The list of language servers on the Extensions page.
+    pub(crate) market: market::Market,
     pub(crate) ext_picker: bool,
     pub(crate) ext_picker_filter: Entity<InputState>,
     /// The chosen color theme: `<extension id>::<theme name>`, empty for the default.
@@ -815,6 +878,17 @@ pub struct Workbench {
     pub(crate) chat_home: Option<PathBuf>,
     /// The chat list shows the chats of every project.
     pub(crate) all_chats: bool,
+    /// The chat list shows the archived chats instead of the others.
+    pub(crate) archive_shown: bool,
+    /// What the chat list is searched for.
+    pub(crate) chat_query: chat_marks::Query,
+    /// The chat picked in the list with the arrow keys.
+    pub(crate) list_at: Option<i64>,
+    /// The chat to scroll the list to.
+    pub(crate) list_reveal: Option<i64>,
+    pub(crate) list_scroll: ScrollHandle,
+    /// Every tag a chat has.
+    pub(crate) chat_tags: Vec<String>,
     /// The chat's "Agent changed N files" panel shows only its header (setting `changes_folded`).
     pub(crate) changes_folded: bool,
     /// The Agent view: whether it is shown and what it remembers, and the JSON last written.
@@ -853,6 +927,7 @@ impl Workbench {
             cx.new(|cx| InputState::new(window, cx).placeholder("Account name (e.g. Work)"));
         let model_prefs = models::Prefs::load(&db);
         let chat_options = launch_chat::load(&db);
+        let chat_modes = chat_mode::load(&db);
         let attempts = attempts_view::Attempts::new(&db, window, cx);
         let proofs = proof_view::Proofs::new(window, cx);
         let ssh_manual_hosts = db.list_ssh_hosts().unwrap_or_default();
@@ -866,6 +941,7 @@ impl Workbench {
         let ext_git_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("https://github.com/user/my-extension")
         });
+        let market = market::Market::new(window, cx);
         let ext_picker_filter =
             cx.new(|cx| InputState::new(window, cx).placeholder("Run an extension command…"));
         let ext_picker_filter_sub = ext_picker_filter.clone();
@@ -914,7 +990,7 @@ impl Workbench {
             TextareaState::new(window, cx)
                 .auto_grow(2, 10)
                 .submit_on_enter(true)
-                .placeholder("Message…   Enter to send, Shift+Enter for a new line")
+                .placeholder(next_idea::PLACEHOLDER)
         });
         let scm_prompt_a = cx.new(|cx| InputState::new(window, cx));
         let scm_prompt_b = cx.new(|cx| InputState::new(window, cx));
@@ -927,7 +1003,7 @@ impl Workbench {
         let chat_log = {
             let wb = cx.entity().downgrade();
             let scroll = chat_scroll.clone();
-            cx.new(|_| chat_log::ChatLog::new(wb, scroll))
+            cx.new(|cx| chat_log::ChatLog::new(wb, scroll, cx))
         };
         let layout = cx.new(|_| Default::default());
         let term_layout = cx.new(|_| Default::default());
@@ -1018,11 +1094,28 @@ impl Workbench {
             },
         )
         .detach();
-        cx.subscribe_in(&search_input, window, |this, _, ev: &InputEvent, _w, cx| {
-            if matches!(ev, InputEvent::Change) {
-                this.refresh_chats(cx);
-            }
-        })
+        cx.subscribe_in(
+            &search_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    this.list_at = None;
+                    this.refresh_chats(cx);
+                }
+                InputEvent::PressEnter { .. } => this.open_listed(window, cx),
+                _ => {}
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &model_filter,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.pick_first_model(window, cx);
+                }
+            },
+        )
         .detach();
         cx.subscribe_in(
             &name_input,
@@ -1046,6 +1139,7 @@ impl Workbench {
             })
             .collect();
         let chats = db.list_chats().unwrap_or_default();
+        let chat_tags = chat_marks::all_tags(&chats);
         let sub_parents = subagents::parents(&chats).collect();
         let allow_edits = db.get_setting("allow_edits").ok().flatten().as_deref() != Some("off");
         let workspace = db
@@ -1101,6 +1195,8 @@ impl Workbench {
             chats,
             current: None,
             messages: Vec::new(),
+            versions: Default::default(),
+            files_recording: Vec::new(),
             chat_input,
             search_input,
             selected: None,
@@ -1121,6 +1217,11 @@ impl Workbench {
             grants: HashMap::new(),
             idle_choices: HashMap::new(),
             chat_options,
+            chat_modes,
+            planning: false,
+            summarizing: HashSet::new(),
+            idea: None,
+            idea_shown: None,
             computer: Default::default(),
             voice: Default::default(),
             assistant: Default::default(),
@@ -1131,6 +1232,9 @@ impl Workbench {
             chat_scroll,
             chat_log,
             chat_log_sig: 0,
+            reply_copies: Default::default(),
+            todos: HashMap::new(),
+            todos_folded: false,
             allow_edits,
             changes: HashMap::new(),
             watches: HashMap::new(),
@@ -1171,14 +1275,17 @@ impl Workbench {
             attachments: Vec::new(),
             queued: Vec::new(),
             editing: None,
-            mention_files: None,
-            mention_loading: false,
+            composer: Default::default(),
             scm_ai_busy: false,
             scm_diff: None,
+            code_apply: None,
+            put_back: None,
+            test_commands: None,
             info_notice: String::new(),
             tick_count: 0,
             palette_files: None,
             palette_locations: None,
+            palette_picks: None,
             palette_symbols: None,
             go_to_line: None,
             side_pane: None,
@@ -1227,6 +1334,7 @@ impl Workbench {
             ext_busy: false,
             ext_logs: HashMap::new(),
             ext_settings: Default::default(),
+            market,
             ext_picker: false,
             ext_picker_filter,
             theme_choice,
@@ -1329,6 +1437,12 @@ impl Workbench {
             session_saved: Default::default(),
             chat_home: None,
             all_chats: false,
+            archive_shown: false,
+            chat_query: Default::default(),
+            list_at: None,
+            list_reveal: None,
+            list_scroll: ScrollHandle::new(),
+            chat_tags,
             restoring: false,
             changes_folded: false,
             agent_view: Default::default(),
@@ -1389,12 +1503,19 @@ impl Workbench {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(1000))
                 .await;
-            if this.update(cx, |this, cx| this.expire_toasts(cx)).is_err() {
+            let alive = this.update(cx, |this, cx| {
+                this.expire_toasts(cx);
+                this.tick_chat(cx);
+                this.keep_replies(cx);
+            });
+            if alive.is_err() {
                 break;
             }
         })
         .detach();
         this.sync_all_skills(window, cx);
+        let _ = this.db.prune_tool_details(tool_card::MAX_KEPT);
+        this.prune_file_versions(cx);
         // Developer aid: `SENNIT_CHAT=<id>` opens that chat at startup.
         #[cfg(debug_assertions)] // developer aid: compiled out of release builds
         if let Some(id) = std::env::var("SENNIT_CHAT")
@@ -1540,6 +1661,7 @@ impl Workbench {
             }
         }
         // After the editor's own state is back: the view that was on screen last.
+        this.load_prompts();
         let saved = this.db.get_setting(crate::agent_view::SETTING);
         this.agent_view_saved = saved.ok().flatten().unwrap_or_default();
         this.agent_view = crate::agent_view::AgentView::from_json(&this.agent_view_saved);
@@ -1562,7 +1684,7 @@ impl Workbench {
             Ok("accounts") => this.screen = Screen::Accounts,
             Ok("hosts") => this.screen = Screen::Hosts,
             Ok("settings") => this.screen = Screen::Settings,
-            Ok("extensions") => this.screen = Screen::Extensions,
+            Ok("extensions") => this.show_extensions(cx),
             Ok("agent") => this.enter_agent_view(window, cx),
             Ok("attempts") => this.open_attempts(window, cx),
             // Opens the remote folder dialog against a host that does not exist (layout check).
@@ -1667,7 +1789,12 @@ impl Render for Workbench {
 
         let zen = self.zen_shown();
         let main = self.beside_pane(main, window, cx);
-        let rail = (!zen).then(|| self.view_rail(cx).into_any_element());
+        let rail = (!zen && self.settings.bool("show_rail"))
+            .then(|| self.view_rail(cx).into_any_element());
+        let (rail_left, rail_right) = match self.rail_on_right() {
+            true => (None, rail),
+            false => (rail, None),
+        };
         // Without its title bar a window can only be left this way when it fills the screen.
         let titlebar = (!zen || !window.is_fullscreen())
             .then(|| self.view_titlebar(window, cx).into_any_element());
@@ -1680,6 +1807,14 @@ impl Render for Workbench {
         let root = blame::register(root, cx);
         let root = zen::register(root, cx);
         let root = panes::register(root, cx);
+        let root = rail::register(root, cx);
+        let root = composer_menu::register(root, cx);
+        let root = chat_find::register(root, cx);
+        let root = chat_marks::register(root, cx);
+        let root = chat_keys::register(root, cx);
+        let root = chat_mode::register(root, cx);
+        let root = context::register(root, cx);
+        let root = second_opinion::register(root, cx);
         symbols::register(
             appearance::register(signature::register(lsp_glue::register(root, cx), cx), cx),
             cx,
@@ -1764,10 +1899,7 @@ impl Render for Workbench {
             }),
         )
         .on_action(cx.listener(|this, _: &ShowAttempts, window, cx| this.open_attempts(window, cx)))
-        .on_action(cx.listener(|this, _: &ShowExtensions, _w, cx| {
-            this.screen = Screen::Extensions;
-            cx.notify();
-        }))
+        .on_action(cx.listener(|this, _: &ShowExtensions, _w, cx| this.show_extensions(cx)))
         .on_action(
             cx.listener(|this, _: &PickExtCommand, window, cx| this.open_ext_picker(window, cx)),
         )
@@ -1832,12 +1964,15 @@ impl Render for Workbench {
                 .flex_1()
                 .min_h_0()
                 .flex()
-                .children(rail)
-                .child(main_pane),
+                .children(rail_left)
+                .child(main_pane)
+                .children(rail_right),
         )
         .children(status_bar.then(|| self.view_statusbar(window, cx)))
         .children(self.view_toasts(cx))
         .children(self.view_scm_diff_popup(window, cx))
+        .children(self.view_code_apply(window, cx))
+        .children(self.view_put_back(window, cx))
         .children(self.view_palette(window, cx))
         .children(self.view_go_to_line(cx))
         .children(self.view_rename_box(cx))

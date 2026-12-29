@@ -2,7 +2,7 @@ use super::files::file_name;
 use super::{Tab, Workbench};
 use crate::widgets::{file_icon, icon_button};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{Editor, EditorState};
+use gpui_kit::component::input::{default_context_menu, Editor, EditorState};
 use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::Size;
 use gpui_kit::component::*;
@@ -276,6 +276,19 @@ pub(crate) fn tab_body(
             .line_height(relative(line_height))
             .when(!ligatures, |e| {
                 e.font_features(FontFeatures::disable_ligatures())
+            })
+            .context_menu({
+                let editor = editor.clone();
+                move |menu, _, cx| {
+                    let e = editor.read(cx);
+                    let selected = !e.selected_range().is_empty();
+                    let problems = e.diagnostics().is_some_and(|d| d.iter().next().is_some());
+                    let menu = menu
+                        .menu_with_disabled("Add to Chat", !selected, Box::new(super::AddToChat))
+                        .menu_with_disabled("Fix with AI", !problems, Box::new(super::FixWithAi))
+                        .separator();
+                    default_context_menu(menu, e.context_menu_capabilities())
+                }
             })
             .into_any_element(),
     }

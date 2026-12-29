@@ -1,6 +1,8 @@
 //! Language server support: starting installed servers, talking LSP to them over stdio,
 //! and keeping open files in sync. No UI.
+pub mod catalog;
 mod client;
+pub mod install;
 pub mod servers;
 mod symbols;
 pub mod transport;

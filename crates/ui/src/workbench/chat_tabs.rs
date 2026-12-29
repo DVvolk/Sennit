@@ -21,6 +21,8 @@ pub struct ParkedChat {
     pub text: String,
     pub files: Vec<String>,
     pub editing: Option<i64>,
+    /// What is written is a plan to carry out.
+    pub planning: bool,
     pub account: Option<i64>,
 }
 
@@ -173,6 +175,7 @@ impl Workbench {
                 text: self.chat_input.read(cx).value().to_string(),
                 files: std::mem::take(&mut self.attachments),
                 editing: self.editing.take(),
+                planning: std::mem::take(&mut self.planning),
                 account: self.selected,
             };
             let blank = draft.text.trim().is_empty() && draft.files.is_empty();
@@ -206,6 +209,7 @@ impl Workbench {
         }
         self.attachments = draft.files;
         self.editing = draft.editing;
+        self.planning = draft.planning;
         self.chat_visible = super::chat::CHAT_WINDOW;
         self.chat_input
             .update(cx, |s, cx| s.set_value(draft.text, window, cx));
