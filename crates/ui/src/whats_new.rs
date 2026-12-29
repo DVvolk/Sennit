@@ -14,6 +14,36 @@ pub struct Notes {
 /// Newest first. Every release has an entry (a test compares the first one with `Cargo.toml`).
 pub const RELEASES: &[Notes] = &[
 Notes {
+    version: "0.1.30",
+    items: &[
+        (
+            "Your unfinished replies survive a crash",
+            "If Sennit or the computer stops during a reply, what was written so far is back in \
+             the chat the next time you start.",
+        ),
+        (
+            "Smoother chat",
+            "Replies flow in evenly, and the view stays put when you scroll up. A message you \
+             send during a reply shows in the chat at once. There is a scroll bar too.",
+        ),
+        (
+            "Find things in a chat",
+            "Ctrl+F in the chat searches the whole conversation. Alt+PageUp and Alt+PageDown go \
+             to your previous and next message.",
+        ),
+        (
+            "Do more from a reply",
+            "Click a file path to open it, or a tool call to see its output. Code blocks have \
+             buttons to apply them to a file, insert them or run them.",
+        ),
+        (
+            "Add things to a message",
+            "Type @ for files, functions, problems, git changes or terminal output. Ctrl+L in the \
+             editor sends the selected code to the chat.",
+        ),
+    ],
+},
+Notes {
     version: "0.1.29",
     items: &[
         (
