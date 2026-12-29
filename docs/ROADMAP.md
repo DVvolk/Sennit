@@ -32,6 +32,7 @@ Working notes on where the project is going. Not a promise.
 - TypeScript 7's own language server (`tsc --lsp`) is not used: it only answers when asked for problems, which Sennit does not do yet. Such projects are checked with TypeScript 5.9.
 - Changes an agent makes with shell commands are found by comparing the folder before and after a reply. That needs a local git
   folder, and ignored files are left out. What you or another program change outside Sennit during a reply looks the same.
+- The output of a command appears when it is done, not while it runs: the CLIs do not send it earlier. The to-do list is Claude only.
 - Cursor allows one login per machine (it keeps it in the system keyring), so one Cursor account.
 - By default Claude runs commands without asking; deleting is always asked (optionally also each account's first command on a PC). Cursor and Codex cannot ask for permission during a reply. Claude can, except in the assistant on screen, in a chat started with its own `--settings`, and with an older Claude Code: there the app asks after the reply and then resumes the session.
 - Release binaries are large (~58 MB) mostly because of tree-sitter grammars and the GPU stack.

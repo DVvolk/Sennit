@@ -16,7 +16,9 @@ pub mod transcript;
 mod usage;
 
 pub use backend::{AgentBackend, Run, RunInput};
-pub use event::{AgentEvent, FileChange, Hunk, RunRequest, Usage};
+pub use event::{
+    tool_text, AgentEvent, FileChange, Hunk, RunRequest, Todo, TodoChange, TodoState, Usage,
+};
 pub use exe::{find_in, find_program, program, quiet, quiet_std};
 pub use permissions::{
     free_tools, is_removal, is_removal_rule, only_reads, removal_rules, removal_rules_except,

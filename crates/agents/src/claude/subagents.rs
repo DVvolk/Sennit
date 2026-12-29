@@ -197,6 +197,7 @@ impl Tracker {
             id: id.to_string(),
             name: name.to_string(),
             summary: tool_summary(name, &b["input"]),
+            input: super::details::input(name, &b["input"]),
         })
     }
 
@@ -208,6 +209,7 @@ impl Tracker {
             id: id.to_string(),
             is_error,
             change: super::file_change(&v["tool_use_result"]).or(from_call),
+            output: super::details::output(&b["content"]),
         })
     }
 

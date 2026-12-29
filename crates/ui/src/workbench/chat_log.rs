@@ -7,8 +7,8 @@
 //! near the visible part are drawn (`chat_rows.rs`).
 use super::chat::CHAT_WINDOW;
 use super::chat_rows::{heights_between, Look, Part, Rows};
-use super::chat_view::tool_line;
 use super::choices::is_answer;
+use super::tool_view::{Call, Opened};
 use super::Workbench;
 use crate::account_colors::avatar;
 use crate::shape::Corners as _;
@@ -21,6 +21,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+use std::ops::Range;
+use std::time::Duration;
 use store::{Message, Role};
 
 /// Which messages are in a bubble.
@@ -46,16 +48,18 @@ impl Style {
 struct Shared {
     theme: Theme,
     style: Style,
-    show_tools: bool,
     /// The colors of accounts, by name.
     colors: HashMap<String, Hsla>,
 }
 
 /// The message list. It reads what to show from the workbench when it renders.
 pub struct ChatLog {
-    wb: WeakEntity<Workbench>,
+    pub(super) wb: WeakEntity<Workbench>,
     scroll: ScrollHandle,
     pub(super) rows: Rows,
+    pub(super) opened: Opened,
+    /// The chat `opened` is about.
+    chat: Option<i64>,
 }
 
 impl ChatLog {
@@ -64,6 +68,8 @@ impl ChatLog {
             wb,
             scroll,
             rows: Rows::default(),
+            opened: Opened::default(),
+            chat: None,
         }
     }
 }
@@ -72,10 +78,65 @@ impl ChatLog {
 struct Streaming {
     account: String,
     buf: String,
-    /// Tool summary, state, and where in `buf` it happened.
-    tools: Vec<(String, Option<bool>, usize)>,
-    /// Shown while there is nothing else.
-    idle: String,
+    /// The steps so far, and where in `buf` each happened.
+    tools: Vec<(Step, usize)>,
+    /// What it does now, and for how long the reply has been going.
+    status: String,
+    time: Option<Duration>,
+}
+
+/// A step of a running reply.
+enum Step {
+    Hidden,
+    Call(Call),
+    /// What the user answered to a question.
+    Answer(String),
+}
+
+impl Step {
+    fn of(t: &super::ToolCard, opened: &Opened) -> Self {
+        if is_answer(&t.summary) {
+            Step::Answer(t.summary.clone())
+        } else if t.is_todo() {
+            Step::Hidden
+        } else {
+            Step::Call(Call::live(t, opened))
+        }
+    }
+}
+
+/// What the log shows as one row.
+#[derive(Debug, Clone, PartialEq)]
+enum Item {
+    Message(usize),
+    /// Tool calls that came right after each other.
+    Calls(Range<usize>),
+}
+
+impl Item {
+    fn first(&self) -> usize {
+        match self {
+            Item::Message(i) => *i,
+            Item::Calls(range) => range.start,
+        }
+    }
+}
+
+/// The rows for `messages`. Tool calls are left out unless `show_tools`; the user's answers to
+/// questions are part of the conversation and always there.
+fn items(messages: &[Message], show_tools: bool) -> Vec<Item> {
+    let mut items: Vec<Item> = Vec::new();
+    for (i, m) in messages.iter().enumerate() {
+        if m.role != Role::Tool || is_answer(&m.content) {
+            items.push(Item::Message(i));
+        } else if show_tools {
+            match items.last_mut() {
+                Some(Item::Calls(range)) if range.end == i => range.end += 1,
+                _ => items.push(Item::Calls(i..i + 1)),
+            }
+        }
+    }
+    items
 }
 
 /// The reply split at its tool calls: text before the first tool, between tools, and after
@@ -106,6 +167,10 @@ impl Render for ChatLog {
         // Copy what is needed so the workbench is not borrowed while building elements.
         let (messages, first, streaming, show_tools, chat_font, idle, last_reply, width, look) = {
             let wb = wb.read(cx);
+            if self.chat != wb.current {
+                self.chat = wb.current;
+                self.opened.clear();
+            }
             // A subagent's chat is only read, so its messages cannot be edited either.
             let busy = wb.run_here().is_some() || wb.shown_parent().is_some();
             // Regenerate only when the chat ends in a reply to its last question.
@@ -129,7 +194,6 @@ impl Render for ChatLog {
             let shared = Shared {
                 theme: theme.clone(),
                 style,
-                show_tools,
                 colors: colors.collect(),
             };
             let chat_font = px(wb.settings.int("chat_font_size") as f32);
@@ -139,14 +203,15 @@ impl Render for ChatLog {
                 tools: r
                     .tools
                     .iter()
-                    .map(|t| (t.summary.clone(), t.ok, t.at))
+                    .map(|t| (Step::of(t, &self.opened), t.at))
                     .collect(),
-                idle: if !r.questions.is_empty() {
+                time: Some(r.started.elapsed()),
+                status: if !r.questions.is_empty() {
                     "Waiting for your answer below".into()
                 } else if r.waiting {
                     super::subagents::waiting_text(wb.working_subagents(wb.current), &r.commands)
                 } else {
-                    "Thinking…".into()
+                    r.doing()
                 },
             });
             let streaming = streaming.or_else(|| {
@@ -157,9 +222,10 @@ impl Render for ChatLog {
                     tools: sub
                         .tools
                         .iter()
-                        .map(|t| (t.summary.clone(), t.ok, 0))
+                        .map(|t| (Step::of(t, &self.opened), 0))
                         .collect(),
-                    idle: "Working…".into(),
+                    time: None,
+                    status: "Working…".into(),
                 })
             });
             // Edit any of your messages and redo the newest reply, when nothing is running.
@@ -171,7 +237,8 @@ impl Render for ChatLog {
                 .find(|m| m.role == Role::Assistant)
                 .map(|m| m.id)
                 .filter(|_| last_is_reply);
-            let ids: Vec<i64> = shown.iter().map(|m| m.id).collect();
+            let items = items(shown, show_tools);
+            let ids: Vec<i64> = items.iter().map(|i| shown[i.first()].id).collect();
             self.rows.prepare(
                 Look {
                     chat: wb.current,
@@ -191,7 +258,10 @@ impl Render for ChatLog {
                 .parts(&ids, top..top + screen, gap, window, cx)
                 .into_iter()
                 .map(|part| match part {
-                    Part::Row(i) => Shown::Message(shown[i].clone()),
+                    Part::Row(i) => match &items[i] {
+                        Item::Message(at) => Shown::Message(shown[*at].clone()),
+                        Item::Calls(range) => Shown::Calls(shown[range.clone()].to_vec()),
+                    },
                     Part::Space(height) => Shown::Space(px(height)),
                 })
                 .collect();
@@ -234,6 +304,12 @@ impl Render for ChatLog {
         for shown in &messages {
             let m = match shown {
                 Shown::Message(m) => m,
+                Shown::Calls(calls) => {
+                    children.push(calls.first().map(|m| m.id));
+                    let calls = calls.iter().map(Call::stored).collect();
+                    log = log.child(self.calls_view(calls, &theme, window, cx));
+                    continue;
+                }
                 Shown::Space(height) => {
                     all = false;
                     children.push(None);
@@ -250,33 +326,52 @@ impl Render for ChatLog {
         }
         if let Some(run) = streaming {
             // Text and tool calls in the order they happened, each part its own paragraph.
-            let ats: Vec<usize> = run.tools.iter().map(|t| t.2).collect();
+            let ats: Vec<usize> = run.tools.iter().map(|t| t.1).collect();
             let parts = split_at_tools(&run.buf, &ats);
             let mut col = div().flex().flex_col().gap_3();
+            let mut calls: Vec<Call> = Vec::new();
+            let mut steps = run.tools.into_iter();
             for (i, part) in parts.iter().enumerate() {
                 if !part.trim().is_empty() {
+                    if !calls.is_empty() {
+                        let calls = std::mem::take(&mut calls);
+                        col = col.child(self.calls_view(calls, &theme, window, cx));
+                    }
                     col = col.child(with_code_copy(TextView::markdown(
                         ElementId::from(("stream", i)),
                         part.trim().to_string(),
                     )));
                 }
-                match run.tools.get(i) {
-                    Some((line, ..)) if is_answer(line) => {
-                        col = col.child(answer_line(line, &theme));
+                match steps.next().map(|(step, _)| step) {
+                    Some(Step::Answer(line)) => {
+                        if !calls.is_empty() {
+                            let calls = std::mem::take(&mut calls);
+                            col = col.child(self.calls_view(calls, &theme, window, cx));
+                        }
+                        col = col.child(answer_line(&line, &theme));
                     }
-                    Some((summary, ok, _)) if show_tools => {
-                        col = col.child(tool_line(summary, Some(*ok), &theme));
-                    }
+                    Some(Step::Call(call)) if show_tools => calls.push(call),
                     _ => {}
                 }
             }
-            if run.buf.trim().is_empty() && (run.tools.is_empty() || !show_tools) {
-                col = col.child(
-                    div()
-                        .text_color(theme.muted_foreground)
-                        .child(run.idle.clone()),
-                );
+            if !calls.is_empty() {
+                col = col.child(self.calls_view(calls, &theme, window, cx));
             }
+            col = col.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(div().min_w_0().truncate().child(run.status))
+                    .children(run.time.map(|t| {
+                        div()
+                            .flex_none()
+                            .opacity(0.7)
+                            .child(crate::tool_calls::seconds(t))
+                    })),
+            );
             let body: AnyElement = col.into_any_element();
             log = log.child(bubble(
                 usize::MAX,
@@ -328,6 +423,7 @@ impl Render for ChatLog {
 /// A message to draw, or the room kept for messages that are not.
 enum Shown {
     Message(Message),
+    Calls(Vec<Message>),
     Space(Pixels),
 }
 
@@ -386,13 +482,8 @@ fn message_row(
             .child(div().min_w_0().child(m.content.clone()))
             .child(div().flex_1().h(px(1.)).bg(theme.border))
             .into_any_element(),
-        // Part of the conversation, so whole and also with the tool calls hidden.
-        Role::Tool if is_answer(&m.content) => answer_line(&m.content, theme),
-        Role::Tool if !look.show_tools => div().into_any_element(),
-        Role::Tool => {
-            let failed = super::chat::tool_failed(&m.content);
-            tool_line(&m.content, failed.then_some(Some(false)), theme)
-        }
+        // Other tool calls are drawn by `calls_view`.
+        Role::Tool => answer_line(&m.content, theme),
         Role::User | Role::Assistant => {
             let assistant = m.role == Role::Assistant;
             let who = if assistant {
@@ -494,7 +585,7 @@ impl Workbench {
             run.buf.len().hash(&mut h);
             run.tools.len().hash(&mut h);
             for t in &run.tools {
-                (t.ok, t.summary.len()).hash(&mut h);
+                (t.ok, t.summary.len(), t.detail.output.len()).hash(&mut h);
             }
             (
                 run.waiting,
@@ -688,7 +779,38 @@ fn literal_markdown(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{literal_markdown, split_at_tools};
+    use super::{items, literal_markdown, split_at_tools, Item};
+    use store::{Message, Role};
+
+    #[core::prelude::v1::test]
+    fn tool_calls_in_a_row_are_one_row() {
+        let messages: Vec<Message> = [
+            (Role::User, "hi"),
+            (Role::Tool, "Read a"),
+            (Role::Tool, "Bash b"),
+            (Role::Tool, "You answered: Red? → Blue"),
+            (Role::Tool, "Read c"),
+            (Role::Assistant, "done"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (role, content))| Message {
+            id: i as i64,
+            chat_id: 1,
+            role,
+            content: content.into(),
+            account_id: None,
+            account_name: None,
+            detail: false,
+        })
+        .collect();
+        let one = Item::Message;
+        assert_eq!(
+            items(&messages, true),
+            [one(0), Item::Calls(1..3), one(3), Item::Calls(4..5), one(5)]
+        );
+        assert_eq!(items(&messages, false), [one(0), one(3), one(5)]);
+    }
 
     #[core::prelude::v1::test]
     fn splits_the_reply_at_its_tool_calls() {

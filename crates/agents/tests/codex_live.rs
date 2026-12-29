@@ -30,6 +30,7 @@ async fn replies_and_resumes() {
         effort: None,
         allowed_tools: Vec::new(),
         ask: false,
+        todos: false,
         approved_removals: Vec::new(),
         allow_shell: false,
         instructions: String::new(),

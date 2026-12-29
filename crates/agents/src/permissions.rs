@@ -31,7 +31,18 @@ pub fn free_tools(edits: bool) -> Vec<String> {
 pub fn only_reads(tool: &str) -> bool {
     matches!(
         tool,
-        "Read" | "Glob" | "Grep" | "LS" | "Ls" | "WebFetch" | "WebSearch" | "TodoWrite"
+        "Read"
+            | "Glob"
+            | "Grep"
+            | "LS"
+            | "Ls"
+            | "WebFetch"
+            | "WebSearch"
+            | "TodoWrite"
+            | "TaskCreate"
+            | "TaskUpdate"
+            | "TaskList"
+            | "TaskGet"
     )
 }
 

@@ -115,6 +115,20 @@ pub struct Message {
     pub content: String,
     pub account_id: Option<i64>,
     pub account_name: Option<String>,
+    /// For a tool call: `Db::tool_detail` has more about it.
+    pub detail: bool,
+}
+
+/// What a tool call was given and what came of it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ToolDetail {
+    /// The command or the arguments, whole.
+    pub input: String,
+    pub output: String,
+    /// The lines it changed in a file, each prefixed ' ', '+' or '-'; empty for none.
+    pub diff: String,
+    /// How long it took, in milliseconds.
+    pub ms: Option<i64>,
 }
 
 /// One task given to several accounts at once, each working in its own copy of the project.
@@ -193,6 +207,14 @@ impl Db {
                 account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
                 account_name TEXT,
                 created_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+            );
+            CREATE TABLE IF NOT EXISTS tool_details (
+                message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+                size INTEGER NOT NULL,
+                ms INTEGER,
+                input TEXT NOT NULL,
+                output TEXT NOT NULL,
+                diff TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS account_usage (
                 account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
@@ -822,13 +844,81 @@ impl Db {
             content: content.into(),
             account_id: account.map(|a| a.id),
             account_name: account.map(|a| a.name.clone()),
+            detail: false,
         })
+    }
+
+    /// Adds tool calls to a chat, in order: the line shown for each, and what to keep about it.
+    pub fn add_tool_messages(
+        &self,
+        chat_id: i64,
+        calls: &[(String, Option<ToolDetail>)],
+    ) -> Result<Vec<Message>> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut added = Vec::with_capacity(calls.len());
+        for (line, detail) in calls {
+            let mut m = self.add_message(chat_id, Role::Tool, line, None)?;
+            if let Some(d) = detail {
+                let size = d.input.len() + d.output.len() + d.diff.len();
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO tool_details (message_id, size, ms, input, output, diff)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![m.id, size as i64, d.ms, d.input, d.output, d.diff],
+                )?;
+                m.detail = true;
+            }
+            added.push(m);
+        }
+        tx.commit()?;
+        Ok(added)
+    }
+
+    /// What was kept about a tool call.
+    pub fn tool_detail(&self, message_id: i64) -> Result<Option<ToolDetail>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT input, output, diff, ms FROM tool_details WHERE message_id = ?1")?;
+        let mut rows = stmt.query(params![message_id])?;
+        Ok(match rows.next()? {
+            Some(r) => Some(ToolDetail {
+                input: r.get(0)?,
+                output: r.get(1)?,
+                diff: r.get(2)?,
+                ms: r.get(3)?,
+            }),
+            None => None,
+        })
+    }
+
+    /// Forgets what was kept about the oldest tool calls, so that at most `max` bytes stay. The
+    /// lines of those calls stay in their chats.
+    pub fn prune_tool_details(&self, max: i64) -> Result<()> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT message_id, size FROM tool_details ORDER BY message_id DESC")?;
+        let mut rows = stmt.query([])?;
+        let mut kept = 0;
+        while let Some(r) = rows.next()? {
+            kept += r.get::<_, i64>(1)?;
+            if kept > max {
+                let last: i64 = r.get(0)?;
+                drop(rows);
+                self.conn.execute(
+                    "DELETE FROM tool_details WHERE message_id <= ?1",
+                    params![last],
+                )?;
+                break;
+            }
+        }
+        Ok(())
     }
 
     pub fn messages(&self, chat_id: i64) -> Result<Vec<Message>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, chat_id, role, content, account_id, account_name
-             FROM messages WHERE chat_id = ?1 ORDER BY id",
+            "SELECT m.id, m.chat_id, m.role, m.content, m.account_id, m.account_name,
+                    d.message_id IS NOT NULL
+             FROM messages m LEFT JOIN tool_details d ON d.message_id = m.id
+             WHERE m.chat_id = ?1 ORDER BY m.id",
         )?;
         let rows = stmt.query_map(params![chat_id], |r| {
             Ok(Message {
@@ -838,6 +928,7 @@ impl Db {
                 content: r.get(3)?,
                 account_id: r.get(4)?,
                 account_name: r.get(5)?,
+                detail: r.get(6)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -1036,6 +1127,41 @@ mod tests {
         db.close_attempt_group(g.id, Some(a2.id)).unwrap();
         assert!(db.open_attempt_groups().unwrap().is_empty());
         assert_eq!(db.messages(c2.id).unwrap().len(), 0, "chats stay");
+    }
+
+    #[test]
+    fn tool_calls_keep_what_they_returned_until_there_is_too_much() {
+        let db = Db::open_in_memory().unwrap();
+        let c = db.create_chat("t").unwrap();
+        let detail = |output: &str| ToolDetail {
+            input: "make".into(),
+            output: output.into(),
+            diff: String::new(),
+            ms: Some(1200),
+        };
+        let calls = [
+            ("Bash make".to_string(), Some(detail("old, 10 b."))),
+            ("Read a".to_string(), None),
+            ("Bash make".to_string(), Some(detail("new, 10 b."))),
+        ];
+        let added = db.add_tool_messages(c.id, &calls).unwrap();
+        let kept = |db: &Db| -> Vec<bool> {
+            let all = db.messages(c.id).unwrap();
+            all.iter().map(|m| m.detail).collect()
+        };
+        assert_eq!(kept(&db), [true, false, true]);
+        assert!(added[0].detail && !added[1].detail && added[0].role == Role::Tool);
+        assert_eq!(db.tool_detail(added[0].id).unwrap(), calls[0].1);
+        assert_eq!(db.tool_detail(added[1].id).unwrap(), None);
+
+        db.prune_tool_details(28).unwrap();
+        assert_eq!(kept(&db), [true, false, true], "14 bytes each");
+        db.prune_tool_details(20).unwrap();
+        assert_eq!(kept(&db), [false, false, true]);
+
+        // Gone with their messages.
+        db.truncate_chat(c.id, added[2].id).unwrap();
+        assert_eq!(db.tool_detail(added[2].id).unwrap(), None);
     }
 
     #[test]

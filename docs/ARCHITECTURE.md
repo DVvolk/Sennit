@@ -273,6 +273,13 @@ permission, command allow-list, standing instructions) and starts the backend. E
 revert), usage. If the account differs from the last assistant reply, the prompt carries a
 transcript built by `agents::transcript` within a character budget.
 
+### Tool calls, thinking and to-dos
+`ToolUse.input` and `ToolResult.output` carry what a call was given and gave back, `Thinking` the agent's thoughts and `Todo` changes to its list. `tool_text` caps each text at 32 KB (the start and, mostly, the end) and strips terminal colors. While a reply runs they live in `ToolCard` (`workbench/tool_card.rs`); at the end `save_tools` writes the lines as messages and the rest to the table `tool_details`, which is only read when a call is opened. `keep_tool_output` off keeps the lines but not the details; at startup the oldest details above 200 MB (`MAX_KEPT`) are dropped. What the agent types or sees through screen control is never put in a detail.
+
+The log shows a run of three or more calls as one line (`tool_view.rs`, words from `tool_calls.rs`). What the user opened is remembered in `Opened`; `stored()` moves that from the running calls to the saved messages, so nothing closes when a reply ends.
+
+Claude's to-do tools are off without a terminal, so `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` is set when `agent_todos` is on. They change one item at a time (`TodoChange`); the calls themselves are not shown or saved. The timers are redrawn once a second by `tick_chat`. The CLI does not send a command's output while it still runs.
+
 ### Usage figures
 `refresh_usage` (`workbench/accounts.rs`) asks each signed-in account's own CLI, without using tokens: Claude through `claude -p /usage`, OpenAI through `codex app-server` and its `account/rateLimits/read` (`agents/src/codex/usage.rs`). Cursor's CLI has no such thing. Both give a `UsageReport`. OpenAI's windows differ per plan, so they are placed by their length, and a window the account does not have is left out instead of shown empty.
 

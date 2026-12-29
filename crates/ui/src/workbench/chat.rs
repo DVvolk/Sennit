@@ -4,7 +4,7 @@ use super::notify::News;
 use super::{ActiveRun, ChangeRow, Queued, Status, ToolCard, Workbench};
 use crate::bridge;
 use agents::transcript::{self, Speaker, Turn};
-use agents::{AgentEvent, RunRequest};
+use agents::{AgentEvent, RunRequest, TodoState};
 use gpui_kit::*;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -48,6 +48,7 @@ impl Workbench {
         self.computer.forget(id);
         self.changes.remove(&id);
         self.change_notes.remove(&id);
+        self.todos.remove(&id);
         self.watches.remove(&id);
         self.proofs.forget(id);
         self.unread.remove(&id);
@@ -711,6 +712,7 @@ impl Workbench {
             allowed_tools,
             // The assistant on screen shows only short texts and asks after the reply.
             ask: !assistant,
+            todos: !assistant && self.settings.bool("agent_todos"),
             approved_removals: grants.removals,
             allow_shell: self.settings.bool("cursor_shell"),
             instructions,
@@ -728,6 +730,11 @@ impl Workbench {
         }
         let look = self.begin_watch(chat_id, &cwd);
         let session_id = req.resume.clone();
+        // A finished list has been seen, and a new session does not know the old one.
+        let finished = |l: &Vec<agents::Todo>| l.iter().all(|t| t.state == TodoState::Done);
+        if session_id.is_none() || self.todos.get(&chat_id).is_some_and(finished) {
+            self.todos.remove(&chat_id);
+        }
         let setup = self.run_setup(chat_id, &account);
 
         let task = cx.spawn_in(window, async move |this, cx| {
@@ -785,6 +792,7 @@ impl Workbench {
             chat_id,
             ActiveRun {
                 account,
+                started: std::time::Instant::now(),
                 buf: String::new(),
                 session_id,
                 cwd,
@@ -987,13 +995,12 @@ impl Workbench {
         };
         self.end_subagents(chat_id, cx);
         self.requeue_unread(run.steered.clone());
-        self.save_tools(chat_id, &run.tools, &run.never_ran());
+        self.save_tools(chat_id, &run.tools, &run.never_ran(), cx);
         let id = run.account.id;
         let cwd = run.cwd.to_string_lossy();
         let stored = self.db.get_session(chat_id, id, &cwd).ok().flatten();
         // The CLI cannot resume a new session that was stopped before its first step.
-        let began =
-            run.context_tokens.is_some() || !run.buf.trim().is_empty() || !run.tools.is_empty();
+        let began = run.context_tokens.is_some() || !run.buf.trim().is_empty() || run.used_tools();
         let session = run.session_id.as_ref();
         let session = session.filter(|s| began || stored.as_ref() == Some(*s));
         if let Some(sid) = session {
@@ -1031,8 +1038,16 @@ impl Workbench {
         chat_id: i64,
         tools: &[ToolCard],
         denied: &[agents::Denial],
+        cx: &mut Context<Self>,
     ) {
-        for t in tools {
+        let keep = self.settings.bool("keep_tool_output");
+        // What was still thought about when the reply was stopped has no line.
+        let tools: Vec<&ToolCard> = tools
+            .iter()
+            .filter(|t| !t.summary.is_empty() && !t.is_todo() && (keep || !t.is_thought()))
+            .collect();
+        let mut calls = Vec::with_capacity(tools.len());
+        for t in &tools {
             let mark = if super::choices::is_skipped(&t.summary) {
                 ""
             } else if denied.iter().any(|d| d.tool_use_id == t.id) {
@@ -1042,10 +1057,27 @@ impl Workbench {
             } else {
                 ""
             };
-            let line = format!("{}{mark}", t.summary);
-            if let Ok(m) = self.db.add_message(chat_id, Role::Tool, &line, None) {
-                self.show_message(m);
+            let detail = (keep && t.openable()).then(|| t.detail.clone());
+            calls.push((format!("{}{mark}", t.summary), detail));
+        }
+        let added = match self.db.add_tool_messages(chat_id, &calls) {
+            Ok(added) => added,
+            Err(e) => {
+                self.chat_notice(chat_id, format!("Could not save the tool calls: {e}"));
+                return;
             }
+        };
+        if self.current == Some(chat_id) {
+            let stored: Vec<(&ToolCard, i64)> = tools
+                .iter()
+                .copied()
+                .zip(added.iter().map(|m| m.id))
+                .collect();
+            self.chat_log
+                .update(cx, |log, _| log.opened.stored(&stored));
+        }
+        for m in added {
+            self.show_message(m);
         }
     }
 
@@ -1098,10 +1130,16 @@ impl Workbench {
         let Some(run) = self.runs.get_mut(&chat_id) else {
             return;
         };
+        if ends_thought(&ev) {
+            super::tool_card::stop_thinking(&mut run.tools);
+        }
         let mut news = None;
         match ev {
             AgentEvent::Started { session_id } => {
                 run.session_id = Some(session_id);
+                if run.waiting {
+                    run.started = std::time::Instant::now();
+                }
                 run.waiting = false;
             }
             AgentEvent::SubagentStarted {
@@ -1136,7 +1174,7 @@ impl Workbench {
                 if !shown {
                     self.unread.insert(chat_id);
                 }
-                self.save_tools(chat_id, &tools, &refused);
+                self.save_tools(chat_id, &tools, &refused, cx);
                 self.reply_finished(chat_id, &content, window, cx);
                 if !content.trim().is_empty() {
                     self.save_assistant(chat_id, &account, &content, cx);
@@ -1162,16 +1200,21 @@ impl Workbench {
                 let after_tool = run.tools.last().is_some_and(|c| c.at == run.buf.len());
                 push_reply_text(&mut run.buf, after_tool, &t);
             }
-            AgentEvent::ToolUse { id, name, summary } => {
+            AgentEvent::Thinking(text) => {
+                super::tool_card::think(&mut run.tools, run.buf.len(), &text);
+            }
+            AgentEvent::Todo(change) => change.apply(self.todos.entry(chat_id).or_default()),
+            AgentEvent::ToolUse {
+                id,
+                name,
+                summary,
+                input,
+            } => {
                 let summary = mount_text(&mount_pair, &summary);
+                let input = mount_text(&mount_pair, &input);
                 if run.tools.iter().all(|t| t.id != id) {
-                    let at = run.buf.len();
-                    run.tools.push(ToolCard {
-                        id,
-                        summary,
-                        ok: None,
-                        at,
-                    });
+                    let card = ToolCard::new(id, &name, summary, input, run.buf.len());
+                    run.tools.push(card);
                 }
                 self.tool_used(chat_id, &name);
             }
@@ -1179,9 +1222,11 @@ impl Workbench {
                 id,
                 is_error,
                 change,
+                output,
             } => {
                 if let Some(t) = run.tools.iter_mut().find(|t| t.id == id) {
-                    t.ok = Some(!is_error);
+                    let diff = change.as_ref().map_or(&[][..], |c| &c.diff);
+                    t.finish(!is_error, mount_text(&mount_pair, &output), diff);
                 }
                 if let Some(change) = change {
                     self.apply_change(chat_id, change, window, cx);
@@ -1228,7 +1273,7 @@ impl Workbench {
                     let buf = std::mem::take(&mut run.buf);
                     let tools = std::mem::take(&mut run.tools);
                     let account = run.account.clone();
-                    self.save_tools(chat_id, &tools, &[]);
+                    self.save_tools(chat_id, &tools, &[], cx);
                     if !buf.trim().is_empty() {
                         self.save_assistant(chat_id, &account, &buf, cx);
                     }
@@ -1275,7 +1320,7 @@ impl Workbench {
                 self.requeue_unread(std::mem::take(&mut run.steered));
                 // A reply changes the account's usage: read the real number again.
                 self.refresh_usage(Some(run.account.id), window, cx);
-                self.save_tools(chat_id, &run.tools, &run.denied);
+                self.save_tools(chat_id, &run.tools, &run.denied, cx);
                 if is_error {
                     self.record_session_use(chat_id, &run);
                     self.save_partial(chat_id, &run.account, &run.buf, cx);
@@ -1301,8 +1346,7 @@ impl Workbench {
                         std::mem::take(&mut run.buf)
                     };
                     // Fine when the run only waited for background work already reported.
-                    let answered =
-                        run.replied || !run.tools.is_empty() || !run.subagents.is_empty();
+                    let answered = run.replied || run.used_tools() || !run.subagents.is_empty();
                     if !content.trim().is_empty() {
                         self.save_assistant(chat_id, &run.account, &content, cx);
                     } else if !answered && !self.last_prompt_is_command(chat_id) {
@@ -1340,7 +1384,7 @@ impl Workbench {
                     self.end_subagents(chat_id, cx);
                     self.record_session_use(chat_id, &run);
                     self.requeue_unread(run.steered.clone());
-                    self.save_tools(chat_id, &run.tools, &run.never_ran());
+                    self.save_tools(chat_id, &run.tools, &run.never_ran(), cx);
                     self.save_partial(chat_id, &run.account, &run.buf, cx);
                 }
                 if !shown {
@@ -1674,6 +1718,20 @@ pub(crate) fn unanswered(msgs: &[ChatMessage]) -> Option<usize> {
         .then_some(at)
 }
 
+/// Whether an event says that the model goes on from thinking to something else.
+fn ends_thought(ev: &AgentEvent) -> bool {
+    matches!(
+        ev,
+        AgentEvent::TextDelta(_)
+            | AgentEvent::ToolUse { .. }
+            | AgentEvent::InputUsed(_)
+            | AgentEvent::Asks(_)
+            | AgentEvent::TurnDone { .. }
+            | AgentEvent::Done { .. }
+            | AgentEvent::Error(_)
+    )
+}
+
 /// Adds streamed reply text. Text that resumes after a tool call starts a new paragraph, so
 /// the parts written between tool calls do not run together.
 pub(crate) fn push_reply_text(buf: &mut String, after_tool: bool, t: &str) {
@@ -1763,7 +1821,10 @@ pub(crate) fn worked_around(tools: &[ToolCard], denials: &[agents::Denial]) -> b
             tools
                 .iter()
                 .position(|t| !d.tool_use_id.is_empty() && t.id == d.tool_use_id)
-                .is_some_and(|i| tools[i + 1..].iter().any(|t| t.ok == Some(true)))
+                .is_some_and(|i| {
+                    let mut later = tools[i + 1..].iter();
+                    later.any(|t| t.ok == Some(true) && !t.is_thought())
+                })
         })
 }
 
@@ -1923,12 +1984,9 @@ mod tests {
     use super::*;
 
     fn card(id: &str, ok: Option<bool>) -> ToolCard {
-        ToolCard {
-            id: id.into(),
-            summary: String::new(),
-            ok,
-            at: 0,
-        }
+        let mut card = ToolCard::new(id.into(), "Bash", "Bash x".into(), String::new(), 0);
+        card.ok = ok;
+        card
     }
 
     fn denial(id: &str, detail: &str) -> agents::Denial {
@@ -2038,6 +2096,7 @@ mod tests {
             content: content.into(),
             account_id: None,
             account_name: None,
+            detail: false,
         }
     }
 

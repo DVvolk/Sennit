@@ -4,7 +4,7 @@
 //! in the config dir. `CURSOR_CONFIG_DIR` only isolates settings, so every
 //! Cursor account on this machine shares one login. We never read credentials.
 use crate::backend::{AgentBackend, Run};
-use crate::event::{AgentEvent, FileChange, RunRequest};
+use crate::event::{tool_text, AgentEvent, FileChange, RunRequest};
 use crate::permissions::Denial;
 use crate::process::spawn_cli;
 use serde_json::Value;
@@ -191,6 +191,11 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
             .filter(|t| !t.is_empty())
             .map(AgentEvent::TextDelta)
             .collect(),
+        Some("thinking") => str_of(&v["text"])
+            .filter(|t| !t.is_empty())
+            .map(AgentEvent::Thinking)
+            .into_iter()
+            .collect(),
         Some("tool_call") => parse_tool_call(&v),
         Some("result") => vec![AgentEvent::Done {
             text: str_of(&v["result"]).unwrap_or_default(),
@@ -219,6 +224,7 @@ fn parse_tool_call(v: &Value) -> Vec<AgentEvent> {
             id,
             name: tool_name(kind),
             summary: tool_summary(kind, &body["args"]),
+            input: tool_input(&body["args"]),
         }],
         Some("completed") => {
             let ok = body["result"].get("success").is_some();
@@ -238,6 +244,7 @@ fn parse_tool_call(v: &Value) -> Vec<AgentEvent> {
                 id,
                 is_error: !ok,
                 change,
+                output: tool_output(&body["result"]),
             };
             std::iter::once(result).chain(refused).collect()
         }
@@ -272,6 +279,27 @@ fn tool_summary(kind: &str, args: &Value) -> String {
         }
         None => name,
     }
+}
+
+/// What a tool was given: the first of its telling arguments, whole.
+fn tool_input(args: &Value) -> String {
+    let keys = ["command", "path", "pattern", "globPattern", "query", "url"];
+    let found = keys.iter().find_map(|k| args[*k].as_str());
+    tool_text(found.unwrap_or(""))
+}
+
+/// What a tool returned, or why it did not work. The keys differ per tool.
+fn tool_output(result: &Value) -> String {
+    let Some((_, r)) = result.as_object().and_then(|o| o.iter().next()) else {
+        return String::new();
+    };
+    let keys = ["content", "stdout", "stderr", "message", "error", "reason"];
+    let texts: Vec<&str> = keys
+        .iter()
+        .filter_map(|k| r[*k].as_str())
+        .filter(|t| !t.trim().is_empty())
+        .collect();
+    tool_text(&texts.join("\n"))
 }
 
 /// Builds a file change from a successful edit result.
@@ -373,6 +401,11 @@ mod tests {
             .collect();
         assert_eq!(uses[0], ("Read", "Read /work/a.txt"));
         assert_eq!(uses.len(), 3);
+        assert!(ev.iter().any(|e| matches!(e, AgentEvent::Thinking(_))));
+        assert!(ev.iter().any(|e| matches!(
+            e,
+            AgentEvent::ToolResult { output, .. } if output == "hello"
+        )));
         let changes: Vec<_> = ev
             .iter()
             .filter_map(|e| match e {
@@ -430,6 +463,7 @@ mod tests {
             effort: None,
             allowed_tools: Vec::new(),
             ask: false,
+            todos: false,
             approved_removals: Vec::new(),
             allow_shell: false,
             instructions: "Be brief".into(),
@@ -459,7 +493,7 @@ mod tests {
         assert!(parse_line("not json").is_empty());
         assert!(parse_line(r#"{"type":"something_new"}"#).is_empty());
         assert!(parse_line(r#"{"type":"tool_call","subtype":"started"}"#).is_empty());
-        assert!(parse_line(r#"{"type":"thinking","subtype":"delta","text":"x"}"#).is_empty());
+        assert!(parse_line(r#"{"type":"thinking","subtype":"completed"}"#).is_empty());
     }
 
     #[test]

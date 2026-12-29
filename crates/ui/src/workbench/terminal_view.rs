@@ -115,6 +115,10 @@ impl TerminalPane {
     }
 }
 
+/// How often, and how many times, to look whether a new shell shows its prompt.
+const PROMPT_CHECK: Duration = Duration::from_millis(150);
+const PROMPT_CHECKS: usize = 20;
+
 // ---- pure helpers (tested below) ----
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -442,6 +446,49 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         self.run_in_terminal_with_env(command, host, Vec::new(), window, cx);
+    }
+
+    /// Runs a command of the agent again, typed into a new terminal in the chat's folder.
+    pub(super) fn run_call_again(
+        &mut self,
+        command: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.remote.is_none() {
+            self.pending_cwd = Some(self.shown_chat_dir()).filter(|d| d.is_dir());
+        }
+        self.new_terminal_tab(window, cx);
+        self.pending_cwd = None;
+        let Some(id) = self.terminal.as_ref().map(|p| p.id) else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            // Typed before the shell shows its prompt, it would be there twice.
+            for _ in 0..PROMPT_CHECKS {
+                cx.background_executor().timer(PROMPT_CHECK).await;
+                let ready = this.update(cx, |this, _| {
+                    let pane = this.pane_mut(id)?;
+                    let rows = pane.term.snapshot().rows;
+                    let mut cells = rows.iter().flatten();
+                    Some(cells.any(|c| !c.text.trim().is_empty()))
+                });
+                match ready {
+                    Ok(Some(false)) => {}
+                    Ok(Some(true)) => break,
+                    _ => return,
+                }
+            }
+            cx.background_executor().timer(PROMPT_CHECK).await;
+            this.update(cx, |this, _| {
+                if let Some(pane) = this.pane_mut(id) {
+                    let typed = command.trim_end().replace('\n', "\r");
+                    pane.term.write(format!("{typed}\r").as_bytes());
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// `run_in_terminal` with extra environment variables for the command.

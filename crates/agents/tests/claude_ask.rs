@@ -35,6 +35,7 @@ fn request(dir: &Path, ask: bool, extra_args: Vec<String>) -> RunRequest {
         effort: None,
         allowed_tools: vec!["Bash".into()],
         ask,
+        todos: false,
         approved_removals: Vec::new(),
         allow_shell: false,
         instructions: String::new(),

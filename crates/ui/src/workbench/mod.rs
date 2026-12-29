@@ -7,6 +7,7 @@ use gpui_kit::*;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use store::{Account, Chat, Db, Message as ChatMessage, UsageRecord};
+pub use tool_card::ToolCard;
 
 mod accounts;
 mod agent_view;
@@ -95,6 +96,8 @@ mod symbols;
 mod tab_drag;
 mod terminal_view;
 mod toast;
+mod tool_card;
+mod tool_view;
 mod usage_card;
 mod usage_page;
 mod voice_view;
@@ -250,17 +253,6 @@ pub struct AccountRow {
     pub usage: Option<UsageRecord>,
 }
 
-/// A tool call shown as a card while the turn streams.
-pub struct ToolCard {
-    pub id: String,
-    pub summary: String,
-    /// `None` while running, then whether it succeeded.
-    pub ok: Option<bool>,
-    /// How much of the reply text there was when the tool started (where it goes in the
-    /// live view).
-    pub at: usize,
-}
-
 /// A file the agent changed during the latest turn, merged across its edits.
 pub struct ChangeRow {
     pub path: PathBuf,
@@ -377,6 +369,7 @@ pub struct RunSetup {
 /// A chat's turn while it streams. Dropping it cancels the CLI process.
 pub struct ActiveRun {
     pub account: Account,
+    pub started: std::time::Instant,
     pub buf: String,
     pub session_id: Option<String>,
     /// Working directory the CLI session ran in (sessions are tied to it).
@@ -415,6 +408,11 @@ pub struct ActiveRun {
 }
 
 impl ActiveRun {
+    /// Whether the agent did more than think and write.
+    pub fn used_tools(&self) -> bool {
+        self.tools.iter().any(|t| !t.is_thought())
+    }
+
     /// Calls that were refused, or still waited for an answer, when the run was cut off.
     pub fn never_ran(&self) -> Vec<agents::Denial> {
         let waiting = self.questions.iter().map(|q| q.call.clone());
@@ -508,6 +506,9 @@ pub struct Workbench {
     /// The message list view, shown cached (see `chat_log.rs`), and what it last showed.
     pub(crate) chat_log: Entity<chat_log::ChatLog>,
     pub(crate) chat_log_sig: u64,
+    /// The to-do list of each chat's agent, and whether it is folded (in every chat).
+    pub(crate) todos: HashMap<i64, Vec<agents::Todo>>,
+    pub(crate) todos_folded: bool,
     pub(crate) allow_edits: bool,
     /// File changes from the latest agent turn of each chat.
     pub(crate) changes: HashMap<i64, Vec<ChangeRow>>,
@@ -1131,6 +1132,8 @@ impl Workbench {
             chat_scroll,
             chat_log,
             chat_log_sig: 0,
+            todos: HashMap::new(),
+            todos_folded: false,
             allow_edits,
             changes: HashMap::new(),
             watches: HashMap::new(),
@@ -1389,12 +1392,17 @@ impl Workbench {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(1000))
                 .await;
-            if this.update(cx, |this, cx| this.expire_toasts(cx)).is_err() {
+            let alive = this.update(cx, |this, cx| {
+                this.expire_toasts(cx);
+                this.tick_chat(cx);
+            });
+            if alive.is_err() {
                 break;
             }
         })
         .detach();
         this.sync_all_skills(window, cx);
+        let _ = this.db.prune_tool_details(tool_card::MAX_KEPT);
         // Developer aid: `SENNIT_CHAT=<id>` opens that chat at startup.
         #[cfg(debug_assertions)] // developer aid: compiled out of release builds
         if let Some(id) = std::env::var("SENNIT_CHAT")

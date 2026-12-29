@@ -472,6 +472,9 @@ impl Workbench {
                 });
         // The Agent view has a pane of its own for them.
         let changes_beside = self.agent_view.active && self.agent_view.changes;
+        if let Some(t) = self.todo_bar(cx) {
+            foot = foot.child(t);
+        }
         if let Some(a) = self.approval_bar(cx) {
             foot = foot.child(a);
         }
@@ -1260,34 +1263,6 @@ impl Workbench {
         }
         Some(col.children(self.proof_section(cx)).into_any_element())
     }
-}
-
-/// One compact chip for a tool call. `state` is `Some(None)` while it runs.
-pub(super) fn tool_line(summary: &str, state: Option<Option<bool>>, theme: &Theme) -> AnyElement {
-    let (icon, color) = match state {
-        Some(None) => (IconName::LoaderCircle, theme.muted_foreground),
-        Some(Some(false)) => (IconName::X, theme.danger),
-        _ => (IconName::Check, theme.success),
-    };
-    div()
-        .flex()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .max_w_full()
-                .px_2p5()
-                .py_1()
-                .corners_md()
-                .bg(theme.muted)
-                .text_xs()
-                .font_family(theme.mono_font_family.clone())
-                .text_color(theme.muted_foreground)
-                .child(Icon::new(icon).with_size(Size::XSmall).text_color(color))
-                .child(div().min_w_0().truncate().child(summary.to_string())),
-        )
-        .into_any_element()
 }
 
 impl Workbench {

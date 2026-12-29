@@ -10,7 +10,7 @@
 //! messages arrive whole (no token deltas). File changes carry only a path and a kind,
 //! never the previous content, so only created files are reported as revertible changes.
 use crate::backend::{AgentBackend, Run};
-use crate::event::{AgentEvent, FileChange, RunRequest};
+use crate::event::{tool_text, AgentEvent, FileChange, RunRequest};
 use crate::process::spawn_cli;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -205,6 +205,7 @@ impl Parser {
                 id: id.to_owned(),
                 name,
                 summary,
+                input: tool_input(item),
             }],
             None => vec![],
         }
@@ -224,6 +225,13 @@ impl Parser {
                 self.said = true;
                 vec![AgentEvent::TextDelta(format!("{sep}{text}"))]
             }
+            Some("reasoning") => {
+                let text = item["text"].as_str().unwrap_or("").trim();
+                (!text.is_empty())
+                    .then(|| AgentEvent::Thinking(format!("{text}\n\n")))
+                    .into_iter()
+                    .collect()
+            }
             // File changes are only ever reported as completed, so they get their card here.
             Some("file_change") => {
                 let ok = item["status"] == "completed";
@@ -238,12 +246,14 @@ impl Parser {
                         id: card.clone(),
                         name: change_verb(kind).into(),
                         summary: format!("{} {}", change_verb(kind), one_line(path)),
+                        input: path.to_owned(),
                     });
                     let change = (ok && kind == "add").then(|| self.created_file(path));
                     out.push(AgentEvent::ToolResult {
                         id: card,
                         is_error: !ok,
                         change,
+                        output: String::new(),
                     });
                 }
                 out
@@ -253,11 +263,13 @@ impl Parser {
                 is_error: item["status"] != "completed"
                     || item["exit_code"].as_i64().is_some_and(|c| c != 0),
                 change: None,
+                output: tool_text(item["aggregated_output"].as_str().unwrap_or("")),
             }],
             Some("mcp_tool_call") | Some("web_search") => vec![AgentEvent::ToolResult {
                 id,
                 is_error: item["status"] == "failed" || !item["error"].is_null(),
                 change: None,
+                output: mcp_output(item),
             }],
             _ => vec![],
         }
@@ -304,6 +316,29 @@ fn tool_card(item: &Value) -> Option<(String, String)> {
         }
         _ => None,
     }
+}
+
+/// What a started item was given, whole.
+fn tool_input(item: &Value) -> String {
+    match item["type"].as_str() {
+        Some("command_execution") => {
+            tool_text(&unwrap_shell(item["command"].as_str().unwrap_or("")))
+        }
+        Some("mcp_tool_call") if !item["arguments"].is_null() => {
+            tool_text(&item["arguments"].to_string())
+        }
+        _ => tool_text(item["query"].as_str().unwrap_or("")),
+    }
+}
+
+/// The text an MCP tool returned, or why it failed.
+fn mcp_output(item: &Value) -> String {
+    if let Some(e) = item["error"]["message"].as_str() {
+        return tool_text(e);
+    }
+    let blocks = item["result"]["content"].as_array().into_iter().flatten();
+    let texts: Vec<&str> = blocks.filter_map(|b| b["text"].as_str()).collect();
+    tool_text(&texts.join("\n"))
 }
 
 fn change_verb(kind: &str) -> &'static str {
@@ -380,6 +415,7 @@ mod tests {
             effort: None,
             allowed_tools: Vec::new(),
             ask: false,
+            todos: false,
             approved_removals: Vec::new(),
             allow_shell: false,
             instructions: String::new(),
@@ -441,6 +477,16 @@ mod tests {
             })
             .collect();
         assert_eq!(results.len(), 4);
+        let said: Vec<_> = ev
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::ToolUse { input, .. } => Some(input.as_str()),
+                AgentEvent::ToolResult { output, .. } => Some(output.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said[..2], ["ls -la", "total 8\nsrc"]);
+        assert!(said[3].contains("No such file"));
         assert!(!results[0].0, "ls succeeded");
         assert!(results[1].0, "non-zero exit is an error");
         assert_eq!(results[2].1, None, "edits carry no original, so no change");
@@ -473,7 +519,9 @@ mod tests {
         assert!(p.line(r#"{"type":"something.new"}"#).is_empty());
         assert!(p.line(r#"{"type":"turn.started"}"#).is_empty());
         assert!(p
-            .line(r#"{"type":"item.completed","item":{"id":"x","type":"reasoning","text":"hm"}}"#)
+            .line(
+                r#"{"type":"item.completed","item":{"id":"x","type":"something_new","text":"hm"}}"#
+            )
             .is_empty());
         assert!(p
             .line(r#"{"type":"item.completed","item":{"type":"agent_message","text":"no id"}}"#)

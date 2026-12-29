@@ -41,6 +41,7 @@ mod terminal_command;
 mod terminal_keys;
 mod theme;
 mod themes;
+mod tool_calls;
 mod untitled;
 mod update;
 mod usage;

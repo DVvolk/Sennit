@@ -313,7 +313,7 @@ impl Bubble {
         let ask = !a.allowed;
         let step = run
             .filter(|_| working)
-            .and_then(|r| r.tools.last())
+            .and_then(|r| r.tools.iter().rfind(|t| !t.is_thought()))
             .map(|t| t.summary.clone());
         let text = match run.filter(|r| working && !r.buf.trim().is_empty()) {
             Some(run) => run.buf.clone(),

@@ -1,5 +1,6 @@
 //! Claude Code CLI helpers. Each account is an isolated `CLAUDE_CONFIG_DIR`.
 //! We only launch the CLI; credential files are never read.
+mod details;
 mod subagents;
 
 use crate::backend::{AgentBackend, Run};
@@ -377,6 +378,9 @@ impl AgentBackend for ClaudeBackend {
         if FORWARDS_SUBAGENT_TEXT.load(Ordering::Relaxed) {
             cmd.arg("--forward-subagent-text");
         }
+        if req.todos {
+            cmd.env("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1");
+        }
         let (prompt, images) = (req.prompt, req.images);
         spawn_cli_steerable(
             cmd,
@@ -480,15 +484,20 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
         Some("stream_event") if v["parent_tool_use_id"].is_string() => vec![],
         Some("stream_event") => {
             let e = &v["event"];
-            if e["type"] == "content_block_delta" && e["delta"]["type"] == "text_delta" {
-                str_of(&e["delta"]["text"])
-                    .filter(|t| !t.is_empty())
-                    .map(AgentEvent::TextDelta)
-                    .into_iter()
-                    .collect()
-            } else {
-                vec![]
+            if e["type"] != "content_block_delta" {
+                return vec![];
             }
+            let delta = &e["delta"];
+            let (text, event): (_, fn(String) -> AgentEvent) = match delta["type"].as_str() {
+                Some("text_delta") => (&delta["text"], AgentEvent::TextDelta),
+                Some("thinking_delta") => (&delta["thinking"], AgentEvent::Thinking),
+                _ => return vec![],
+            };
+            str_of(text)
+                .filter(|t| !t.is_empty())
+                .map(event)
+                .into_iter()
+                .collect()
         }
         Some("rate_limit_event") => {
             let info = &v["rate_limit_info"];
@@ -513,10 +522,16 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
                     Some(AgentEvent::ToolUse {
                         id: str_of(&b["id"])?,
                         summary: tool_summary(&name, &b["input"]),
+                        input: details::input(&name, &b["input"]),
                         name,
                     })
                 });
-            context_size(&v).into_iter().chain(tools).collect()
+            let renamed = details::renamed_todos(&v).map(AgentEvent::Todo);
+            context_size(&v)
+                .into_iter()
+                .chain(tools)
+                .chain(renamed)
+                .collect()
         }
         Some("user") if replayed_text(&v).is_some() => replayed_text(&v)
             .map(AgentEvent::InputUsed)
@@ -534,6 +549,7 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
                         id: str_of(&b["tool_use_id"])?,
                         is_error: b["is_error"].as_bool().unwrap_or(false),
                         change: None,
+                        output: details::output(&b["content"]),
                     })
                 })
                 .collect();
@@ -543,6 +559,7 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
             {
                 *slot = Some(c);
             }
+            results.extend(details::todo_change(&v["tool_use_result"]).map(AgentEvent::Todo));
             results
         }
         Some("control_request") => crate::permissions::parse_question(&v)
@@ -599,6 +616,8 @@ fn tool_summary(name: &str, input: &Value) -> String {
         "WebFetch" => field("url"),
         "WebSearch" => field("query"),
         "Agent" | "Task" => field("description"),
+        "TaskCreate" => return format!("To-do {}", field("subject").unwrap_or_default()),
+        "TaskUpdate" | "TaskList" | "TaskGet" | "TodoWrite" => return "To-do list".into(),
         crate::permissions::ASK_TOOL => {
             let question = input["questions"][0]["question"].as_str();
             return question.map_or_else(|| "Question".into(), |q| format!("Question: {q}"));
@@ -726,6 +745,7 @@ mod tests {
             effort: effort.map(str::to_owned),
             allowed_tools: Vec::new(),
             ask: false,
+            todos: false,
             approved_removals: Vec::new(),
             allow_shell: false,
             instructions: String::new(),
@@ -813,6 +833,10 @@ mod tests {
             })
             .collect();
         assert_eq!(uses.len(), 3);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::ToolResult { output, .. } if output.starts_with("1\thello world")
+        )));
         assert_eq!(uses[0], ("Read", "Read /work/a.txt"));
         let changes: Vec<_> = events
             .iter()
