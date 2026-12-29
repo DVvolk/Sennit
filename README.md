@@ -55,12 +55,12 @@ Work and personal account? Switch whenever you like and carry on in the same cha
 
 <table>
   <tr>
-    <td><img src="docs/screenshots/look-plum.png" alt="The Plum theme with a sunset behind the code"></td>
-    <td><img src="docs/screenshots/look-sand.png" alt="The light Sand theme with dunes behind the code"></td>
+    <td><img src="docs/screenshots/look-plum.jpg" alt="The Plum theme with a sunset behind the code"></td>
+    <td><img src="docs/screenshots/look-sand.jpg" alt="The light Sand theme with dunes behind the code"></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/look-forest.png" alt="The Forest theme with misty trees behind the code"></td>
-    <td><img src="docs/screenshots/look-midnight.png" alt="The Midnight theme with northern lights behind the code"></td>
+    <td><img src="docs/screenshots/look-forest.jpg" alt="The Forest theme with misty trees behind the code"></td>
+    <td><img src="docs/screenshots/look-midnight.jpg" alt="The Midnight theme with northern lights behind the code"></td>
   </tr>
 </table>
 
