@@ -1,0 +1,113 @@
+# sennit_pane
+
+Write Python programs that fill a pane in Sennit: text, buttons, sliders, tables and pictures for the user, and tools for the agent. Python 3.9 or newer on Windows, Linux and macOS, and no other packages. Pictures can come straight from matplotlib or Pillow if you have them.
+
+```python
+import sennit_pane as pane
+
+rolls = []
+
+@pane.tool
+def roll(sides: int = 6) -> int:
+    """Rolls a die. The user sees the result in the pane."""
+    import random
+    rolls.append(random.randint(1, sides))
+    show()
+    return rolls[-1]
+
+def show():
+    pane.show(
+        pane.text("Dice", "title"),
+        pane.slider("sides", 2, 20, value=6),
+        pane.button("Roll", on_click=lambda: roll(pane.value("sides"))),
+        pane.table("rolls", ["Roll", "Result"], enumerate(rolls, 1)),
+    )
+
+show()
+pane.run()
+```
+
+## Put it in Sennit
+
+Copy the folder `sennit_pane` next to your program, or run `pip install` on the folder of this file. Next to the program goes a `pane.toml`:
+
+```toml
+name = "dice"
+title = "Dice"
+
+[command]
+windows = ["python", "./dice.py"]
+linux = ["python3", "./dice.py"]
+macos = ["python3", "./dice.py"]
+```
+
+Write `./dice.py`, not `dice.py`. The program works in the folder of the open project, so `dice.py` would run a file of that project. Only what starts with `./` is looked up next to `pane.toml`.
+
+## What there is
+
+- **Widgets:** `column`, `row`, `scroll`, `text`, `button`, `checkbox`, `input`, `slider`, `select`, `table`, `progress`, `image`, `divider`. `show(...)` replaces everything shown. Call it as often as you like.
+- **What the user set** stays while the id does. `value(id)` reads it. A new `value=` in the next `show` changes it, and so does `set(id, value)`. The text of an `input` is always the user's.
+- **Pictures:** `picture(id, source)` fills `image(id)`. The source is PNG or JPEG bytes, a figure or a Pillow image. `png(width, height, rgb)` makes one from raw pixels. Clicks and hovers arrive in pixels of the picture, from its top left.
+- **For the chat:** `offer(text, image=id)` shows a card. Only the user can add it to a message. Works only right after a click, so not from a tool.
+- **The project:** `folder()`, `open_file(path, line)`, `@on("saved")`. Opening a file and `copy(text)` work only right after a click.
+- **Own files:** `data_dir()`. Two windows can run the same program, so use `with lock():` around changes.
+- **Everything else:** `send(message, data)` and `@on(kind)`.
+
+`print` goes to the program's log. After `run()` returns you have about a second to save, and only a tenth of that when Sennit itself quits.
+
+## Slow work and timers
+
+Your functions run one at a time, on the thread that called `run()`. While one runs, the pane does not react. For long work start a thread. `show`, `picture` and the other functions can be called from it.
+
+`later(function)` gets back to the thread of `run()`, so that your own data is changed in one place only. `later(function, seconds)` is a timer. It runs once; call `later` again at the end of the function to repeat it. Both return a `Future`: `cancel()` stops it, and in another thread `result()` waits for what the function returned.
+
+## Draw the pane yourself
+
+```python
+pane.send({"type": "canvas", "label": "A red square"})  # the label is for screen readers
+
+@pane.on("size")
+def draw(size):
+    w, h = size["width"], size["height"]
+    frame = {"type": "frame", "seq": 1, "format": "rgba", "width": w, "height": h}
+    pane.send(frame, b"\xff\0\0\xff" * (w * h))
+```
+
+`format` is `bgra`, `rgba`, `png` or `jpeg`. A frame is sent once Sennit has answered the one before. Of the frames that come meanwhile only the newest is kept. Each one gets an answer, `@on("drawn")` with its `seq` and whether it was `shown`, so an animation draws its next frame there.
+
+`pointer`, `wheel`, `key` and `text` arrive through `@on`. While your program is busy, mouse moves are merged into the last one and scrolling is added up, but never past a click or a key.
+
+## Tools for the agent
+
+`@tool` offers a function to the agent. The docstring says what it does, the type hints what it takes: `str`, `int`, `float`, `bool`, `list`, `dict`, `Literal`, `Optional`. `Annotated[int, "in days"]` explains one argument. Return text, a picture, a list of both, or anything that fits in JSON. An exception reaches the agent as an error it can react to.
+
+A slow tool gets `@tool(background=True)`. It runs on its own thread, so the pane stays usable, and it may run more than once at the same time:
+
+```python
+@pane.tool(background=True)
+def train(epochs: int):
+    """Trains the network and shows the result."""
+    result = slow_training(epochs)
+    return pane.later(lambda: show_result(result)).result()
+```
+
+`look` is always there. It gives the agent the text and pictures the user sees, or the last frame of a canvas. Your tools can return `look()` too.
+
+The tools listen on `127.0.0.1` only and want the token Sennit made. The helper takes care of both.
+
+## Test without Sennit
+
+```python
+from sennit_pane.testing import Sennit
+
+with Sennit("dice.py") as app:
+    app.click("Roll")
+    app.wait_for("1 | ")
+    print(app.call("roll", sides=20).text)
+```
+
+As in the app, `offer`, `open_file` and `copy` are refused when the user did nothing in the last second. What was refused is in `app.refused`.
+
+For a canvas, `app.size(width, height)` resizes the pane and `app.frames` holds what was drawn. `Sennit(..., answer_frames=False)` refuses frames; with `None` each waits until `app.drawn()`.
+
+[`examples/heatmap.py`](examples/heatmap.py) is a complete program. The tests of this package run with `python -m unittest` in this folder.
