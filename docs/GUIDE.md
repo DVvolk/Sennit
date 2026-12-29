@@ -128,11 +128,20 @@ a fresh session" (also in All commands, for every account): the agent writes a s
 only that summary. The chat itself stays whole. What you write in the meantime waits for the new session, and if you
 stop the summary, everything stays as it was.
 
+**A second opinion.** The button with two people on a reply asks another of your accounts what it thinks of that reply. You
+pick the account, and it uses that account's limits. It gets the chat up to there, may read your files but not change them, and
+answers in a chat of its own below this one in the list. "Use in main chat" puts its answer in your message box, so you can add
+to it before you send it. Also in All commands, for the last reply.
+
+**Suggested messages.** With "Suggest what to write next" on in Settings (it is off by default), up to three next messages show
+above the message box after a reply. Click one to put it there; nothing is sent by itself. This works in chats on a Claude
+account and costs that account one more small request per reply, to its Haiku model.
+
 The chat also works without a mouse. Every shortcut can be changed in Settings:
 
 - **Ctrl+J** reads the chat: Up and Down go from message to message, Enter lists everything you can do with the
   one in hand (its files and code blocks too), Escape goes back to writing. Single keys do the common things:
-  C copy, Q quote, E edit, R regenerate, B bookmark, N new chat from here, F put files back, O open tool calls,
+  C copy, Q quote, E edit, R regenerate, B bookmark, N new chat from here, S second opinion, F put files back, O open tool calls,
   Left and Right other versions.
 - **Ctrl+Shift+J** goes to another chat by name or tag.
 - **Ctrl+Shift+H** searches all chats. The arrow keys pick one, Enter opens it at what you searched for; Ctrl+J

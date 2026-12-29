@@ -324,6 +324,11 @@ impl Workbench {
                 &["context", "compact", "tokens", "full"],
                 SummarizeChat,
             ),
+            item(
+                "Second opinion on the last reply…",
+                &["another account", "review", "check", "compare"],
+                SecondOpinion,
+            ),
             item("Stop the reply", &["cancel", "abort", "agent"], StopReply),
             item(
                 "Choose the account for this chat…",

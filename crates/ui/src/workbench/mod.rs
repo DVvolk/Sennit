@@ -88,6 +88,7 @@ mod keys_view;
 mod launch_chat;
 mod mcp_view;
 mod models;
+mod next_ideas;
 mod notify;
 mod palette;
 mod pasted;
@@ -108,6 +109,8 @@ mod scm;
 mod scm_ops;
 mod scm_view;
 mod search;
+mod second_opinion;
+pub(crate) use second_opinion::SecondOpinion;
 mod search_preview;
 mod settings_view;
 mod sidebar_view;
@@ -532,6 +535,8 @@ pub struct Workbench {
     pub(crate) planning: bool,
     /// Chats whose reply is to be the summary they go on from.
     pub(crate) summarizing: HashSet<i64>,
+    /// What to write next, suggested after the last reply.
+    ideas: Option<next_ideas::Ideas>,
     /// Which chat may use the mouse and keyboard.
     pub(crate) computer: computer::Computer,
     /// The assistant that floats on the screen.
@@ -1208,6 +1213,7 @@ impl Workbench {
             chat_modes,
             planning: false,
             summarizing: HashSet::new(),
+            ideas: None,
             computer: Default::default(),
             voice: Default::default(),
             assistant: Default::default(),
@@ -1792,6 +1798,7 @@ impl Render for Workbench {
         let root = chat_keys::register(root, cx);
         let root = chat_mode::register(root, cx);
         let root = context::register(root, cx);
+        let root = second_opinion::register(root, cx);
         symbols::register(
             appearance::register(signature::register(lsp_glue::register(root, cx), cx), cx),
             cx,

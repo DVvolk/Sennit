@@ -618,6 +618,14 @@ pub static COMMANDS: &[Command] = &[
         wb::SummarizeChat
     ),
     cmd!(
+        "second_opinion",
+        "Second opinion on the last reply",
+        "Chat",
+        "",
+        false,
+        wb::SecondOpinion
+    ),
+    cmd!(
         "stop_reply",
         "Stop the reply",
         "Chat",

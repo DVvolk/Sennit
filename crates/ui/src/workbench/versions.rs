@@ -210,6 +210,9 @@ pub(super) fn buttons(
     } else {
         "New chat from before this message"
     };
+    if reply {
+        out.push(super::second_opinion::button(id, cx));
+    }
     out.push(
         icon_button(("branch", id as usize), IconName::GitBranch, tip)
             .xsmall()

@@ -316,7 +316,7 @@ impl Workbench {
                 let prompt = tokio::task::spawn_blocking(move || git::commit_message_prompt(&root))
                     .await
                     .map_err(|e| e.to_string())??;
-                agents::claude::complete(&dir, prompt)
+                agents::claude::complete(&dir, prompt, None)
                     .await
                     .map_err(|e| e.to_string())
             })

@@ -526,6 +526,14 @@ A reply's figures are stored with the message (`messages.ms`, `tokens_*`), the w
 
 "Summarize and continue" sends an ordinary message in Ask mode, with instructions the chat does not show. While it runs the chat is in `Workbench::summarizing`, and messages wait in the queue even with "send now", or they would end up in the summary. When the summary is there, the stored session is forgotten and a note (`DONE`) is added. The next message therefore starts a new session, and `to_carry_over` gives it only what comes from that summary on, for any account. If the summary fails or is stopped, the old session stays.
 
+### A second opinion
+`workbench/second_opinion.rs`. The opinion is a chat inside the main one (`create_sub_chat`, like a subagent's), with a run of its own on the other account in Ask mode. So the main chat, its session and its history are not touched, and both can work at the same time. `start_turn` gets the main chat's messages up to the judged reply as `prior`, so the account sees them as a transcript; `how_to_judge` adds the instructions, which the chat does not show. The chat works in the folder of the main chat, or of its attempt.
+
+It is told from a subagent's chat by its first message (`is_opinion`) and cannot be written to either: its own history lacks the main chat, which a new session would need. Asking again starts another one. Questions about commands show in its bar. "Use in main chat" only fills the message box there. Deleting the main chat ends the run (`forget_subagents`).
+
+### Suggested messages
+`workbench/next_ideas.rs`, setting `suggest_next`. After a reply that ended well in the chat on screen, `claude::complete` asks Haiku on the account that replied, with the last message and the reply, both cut to a limit, and no tools or session. Only Claude accounts have such a small helper; a chat on another provider is never sent to a Claude account for this. The suggestions belong to one reply (`Ideas::after`), are not stored, and show with the next steps (`Workbench::next`). If the request fails, nothing shows.
+
 ### Queue and "send now"
 
 Messages the agent has not got yet, queued or sent into the turn, are drawn at the end of the log (`ChatLog::pending_row`). Both are saved with the chat's draft.

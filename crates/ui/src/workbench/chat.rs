@@ -703,6 +703,7 @@ impl Workbench {
         };
         let text = super::file_versions::tell_agent(text, &prior);
         let text = self.how_to_summarize(chat_id, text);
+        let text = super::second_opinion::how_to_judge(text);
         let turns = turns_of(super::context::to_carry_over(&prior));
         let quick = (assistant
             && !approved
@@ -1455,6 +1456,7 @@ impl Workbench {
                     if !self.approvals.contains_key(&chat_id) {
                         self.send_next_queued(chat_id, window, cx);
                     }
+                    self.suggest_next(chat_id, cx);
                 }
                 // A queued message may have started the next run already.
                 if !self.runs.contains_key(&chat_id) {
@@ -1809,6 +1811,11 @@ pub(super) const CLOSED: &str = "\n\n[stopped: the app was closed]";
 /// Whether the user, or closing the app, ended this reply early.
 pub(crate) fn was_stopped(reply: &str) -> bool {
     reply.ends_with(STOPPED) || reply.ends_with(CLOSED)
+}
+
+/// Whether a reply ended before it was done, for any reason.
+pub(super) fn was_cut_off(reply: &str) -> bool {
+    was_stopped(reply) || reply.ends_with(CUT_SHORT)
 }
 
 /// Whether `account_id` gave the last reply, so its CLI session has the whole conversation.

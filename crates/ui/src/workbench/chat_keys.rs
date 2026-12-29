@@ -331,6 +331,9 @@ impl ChatLog {
                 "b" => wb.toggle_bookmark(id, cx),
                 "e" => wb.edit_message(id, window, cx),
                 "n" if wb.shown_parent().is_none() => wb.branch_from(id, window, cx),
+                "s" if m.role == Role::Assistant && wb.shown_parent().is_none() => {
+                    wb.ask_second_opinion(id, window, cx)
+                }
                 "f" if wb.can_put_back(&m) => wb.ask_put_back(id, window, cx),
                 "r" if redoable(&wb.messages) == Some(id) => wb.regenerate(window, cx),
                 _ => return false,
@@ -449,6 +452,13 @@ impl Workbench {
             rows.push(Pick::new(IconName::GitBranch, label, move |this, w, cx| {
                 this.branch_from(id, w, cx)
             }));
+        }
+        if main && !mine {
+            rows.push(Pick::new(
+                IconName::Users,
+                "Second opinion from another account… (S)",
+                move |this, w, cx| this.ask_second_opinion(id, w, cx),
+            ));
         }
         if idle && self.can_put_back(&m) {
             let label = if mine {

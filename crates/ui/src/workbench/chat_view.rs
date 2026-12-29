@@ -447,7 +447,8 @@ impl Workbench {
                     ),
             );
 
-        if let Some(bar) = self.subagent_bar(cx) {
+        let bar = self.opinion_bar(cx).or_else(|| self.subagent_bar(cx));
+        if let Some(bar) = bar {
             return self
                 .panel_edge(div().size_full().flex().flex_col(), Panel::Chat)
                 .border_color(theme.border)
@@ -659,7 +660,7 @@ impl Workbench {
     }
 
     /// Asks what to do with commands the agent was refused.
-    fn approval_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn approval_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if let Some(bar) = self.question_bar(cx) {
             return Some(bar);
         }

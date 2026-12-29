@@ -251,7 +251,8 @@ pub async fn fetch_usage(dir: &Path) -> Result<UsageReport, Error> {
 
 /// One plain question and answer: no tools, no saved session, run outside any project so
 /// nothing but `prompt` is sent. Used for small helpers such as writing a commit message.
-pub async fn complete(dir: &Path, prompt: String) -> Result<String, Error> {
+/// Without a `model` the CLI uses its default.
+pub async fn complete(dir: &Path, prompt: String, model: Option<&str>) -> Result<String, Error> {
     use tokio::io::AsyncWriteExt;
     let mut cmd = command(dir);
     cmd.args([
@@ -262,6 +263,7 @@ pub async fn complete(dir: &Path, prompt: String) -> Result<String, Error> {
         "--tools",
         "",
     ])
+    .args(model.map(|m| format!("--model={m}")))
     .current_dir(std::env::temp_dir())
     .stdin(std::process::Stdio::piped())
     .stdout(std::process::Stdio::piped())

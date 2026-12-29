@@ -250,6 +250,9 @@ impl Workbench {
             .collect();
         for chat in own {
             self.subs.remove(&chat);
+            // A second opinion runs by itself, not in the run of its main chat.
+            self.runs.remove(&chat);
+            self.approvals.remove(&chat);
             self.close_chat_tab(Some(chat), window, cx);
             self.parked.remove(&Some(chat));
             self.sub_parents.remove(&chat);
