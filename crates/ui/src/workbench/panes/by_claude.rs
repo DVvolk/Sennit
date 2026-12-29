@@ -19,6 +19,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 use store::Provider;
 
+/// How much of its output Claude gets when a program ended.
+const LAST_LINES: usize = 20;
 /// How often to look whether a program is ready.
 const LOOK: Duration = Duration::from_millis(100);
 
@@ -83,6 +85,16 @@ fn offered(list: &[Saved], servers: &[String]) -> Vec<PaneProgram> {
             title: s.title.clone(),
         })
         .collect()
+}
+
+/// Why a program ended, with the end of its output: often Claude can fix what is wrong.
+fn with_output<'a>(why: &str, log: impl ExactSizeIterator<Item = &'a String>) -> String {
+    if log.len() == 0 {
+        return why.to_owned();
+    }
+    let skip = log.len().saturating_sub(LAST_LINES);
+    let lines: Vec<&str> = log.skip(skip).map(String::as_str).collect();
+    format!("{why}\nThe end of its output:\n{}", lines.join("\n"))
 }
 
 impl Workbench {
@@ -256,8 +268,8 @@ impl Workbench {
         // A rule of the project can let the call through without a question.
         let agreed = run.panes.agreed.remove(&call.name);
         let agreed = agreed.unwrap_or_else(|| Err("The user was not asked about this.".into()));
-        let opened = agreed
-            .and_then(|command| self.open_for_claude(chat_id, &call.name, command, window, cx));
+        let opened =
+            agreed.and_then(|command| self.open_for_claude(chat_id, &call, command, window, cx));
         if let Err(why) = opened {
             self.answer_opening(chat_id, &call, Err(&format!("Nothing was opened. {why}")));
             return;
@@ -283,11 +295,12 @@ impl Workbench {
     fn open_for_claude(
         &mut self,
         chat_id: i64,
-        name: &str,
+        call: &PaneCall,
         command: Vec<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        let name = call.name.as_str();
         let run = self.runs.get(&chat_id).ok_or("The reply is over.")?;
         if !self.panes_fit(chat_id, run.account.provider, &run.cwd) {
             return Err("The project of this chat is not open any more.".into());
@@ -299,7 +312,7 @@ impl Workbench {
         let running = self.panes.running.as_ref();
         let same = running.is_some_and(|r| r.spec.command == command);
         self.panes.shown = true;
-        if !(same && self.program_runs(name)) {
+        if call.restart || !(same && self.program_runs(name)) {
             // A narrow window has room for one of the two, and the user is in the chat.
             let over = self.panes.area.over;
             self.panes.programs.forget_start();
@@ -328,7 +341,7 @@ impl Workbench {
             return gone("Another program was opened in the pane.");
         }
         if r.stopping || r.ended() {
-            return gone(&r.note);
+            return State::Gone(with_output(&r.note, r.log.iter()));
         }
         if !r.ready || r.program.is_none() {
             return State::Starting;
@@ -468,6 +481,16 @@ mod tests {
         assert_eq!(names(&["Pane-Lab"]), ["tutor"]);
         // A server with the name of ours would get the calls.
         assert!(names(&["sennit-panes"]).is_empty());
+    }
+
+    #[core::prelude::v1::test]
+    fn claude_sees_the_end_of_the_output() {
+        let log: Vec<String> = (0..30).map(|i| format!("line {i}")).collect();
+        let text = with_output("It ended.", log.iter());
+        assert!(text.starts_with("It ended.\n"));
+        assert!(text.contains("line 10\n") && text.ends_with("line 29"));
+        assert!(!text.contains("line 9\n"));
+        assert_eq!(with_output("It ended.", [].iter()), "It ended.");
     }
 
     #[core::prelude::v1::test]

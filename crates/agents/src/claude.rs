@@ -628,7 +628,12 @@ fn tool_summary(name: &str, input: &Value) -> String {
             return question.map_or_else(|| "Question".into(), |q| format!("Question: {q}"));
         }
         crate::open_pane::TOOL => {
-            return format!("Open {}", input["name"].as_str().unwrap_or("a pane"));
+            let what = if input["restart"] == true {
+                "Reload"
+            } else {
+                "Open"
+            };
+            return format!("{what} {}", input["name"].as_str().unwrap_or("a pane"));
         }
         _ => None,
     };

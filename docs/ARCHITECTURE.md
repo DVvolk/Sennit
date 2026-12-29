@@ -698,7 +698,8 @@ get tools later, and is ended with a click there, so that the next message start
 `sennit-panes` and is told which programs are in the list. The server is the app itself: the CLI sends the MCP messages over its stdout (`"type": "sdk"` in the config, as
 the Agent SDK does it), and the `agents` crate answers all but the call. Before the call the CLI asks for permission. The app then works out the command. If the user agreed to
 exactly that one before and nothing else runs in the pane, it says yes itself; otherwise the question is shown in the chat (`Wish`). The call starts the program and is
-answered once it is ready and the CLI has its server (`mcp_set_servers`, which takes the whole list of such servers and so has to name `sennit-panes` again).
+answered once it is ready and the CLI has its server, with a header that is new every time: the CLI keeps its connection to a server that looks the same, and
+would not see the changed tools of a program that was started again (`mcp_set_servers`, which takes the whole list of such servers and so has to name `sennit-panes` again).
 A call that came without the question, because a project's settings allow it, opens nothing (`Openings::agreed`). A program is not offered when Claude knows
 another server of its name.
 

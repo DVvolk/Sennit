@@ -1,7 +1,7 @@
 //! A tool of the app's own that opens a program in the pane during a reply. The CLI reaches it over
 //! its stdin and stdout, as it does for permission questions, so there is no port and no process.
 use crate::event::AgentEvent;
-use crate::mcp::{claude_config, McpServer};
+use crate::mcp::{claude_config, McpServer, Transport};
 use serde_json::{json, Value};
 
 /// The name of the server, which no other may have for the tool to be offered.
@@ -25,6 +25,8 @@ pub struct PaneCall {
     pub id: String,
     /// The program it wants.
     pub name: String,
+    /// It is to be started again if it runs, to load what changed.
+    pub restart: bool,
     rpc: Value,
 }
 
@@ -48,7 +50,7 @@ pub(crate) fn guidance(programs: &[PaneProgram]) -> String {
         .map(|p| format!("“{}” ({})", p.title, p.name))
         .collect();
     format!(
-        "The user has programs that show in a pane beside this chat: {}. When a request is about what one of them is for, use the tools of that program if you have them, and otherwise open it with `{TOOL}`, which gives you its tools. Work in it rather than doing the same another way, so that the user sees it. The user may be asked before it opens.",
+        "The user has programs that show in a pane beside this chat: {}. When a request is about what one of them is for, use the tools of that program if you have them, and otherwise open it with `{TOOL}`, which gives you its tools. Work in it rather than doing the same another way, so that the user sees it. Such a program loads its code only when it starts: right after you changed its files, or when the user wants it updated, call `{TOOL}` with `restart` and check the result in it. Never ask the user to close and open it. The user may be asked before it opens.",
         list.join(", ")
     )
 }
@@ -81,10 +83,12 @@ pub(crate) fn parse_request(v: &Value) -> Option<AgentEvent> {
     let method = message["method"].as_str().unwrap_or_default();
     let result = match method {
         "tools/call" if message["params"]["name"] == "open" => {
-            let name = message["params"]["arguments"]["name"].as_str();
+            let arguments = &message["params"]["arguments"];
+            let name = arguments["name"].as_str();
             return Some(AgentEvent::OpensPane(PaneCall {
                 id: id.to_owned(),
                 name: name.unwrap_or_default().to_owned(),
+                restart: arguments["restart"] == true,
                 rpc,
             }));
         }
@@ -95,11 +99,12 @@ pub(crate) fn parse_request(v: &Value) -> Option<AgentEvent> {
         }),
         "tools/list" => json!({ "tools": [{
             "name": "open",
-            "description": "Opens one of the user's programs in the pane beside the chat and gives you its tools. The user sees the program and what you do in it.",
+            "description": "Opens one of the user's programs in the pane beside the chat and gives you its tools. With `restart` it also loads its changed code, and you get its changed tools. The user sees the program and what you do in it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "name": { "type": "string", "description": "The name of the program, such as backtest-lab" },
+                    "restart": { "type": "boolean", "description": "Starts it again if it is open. For after its files were changed. What it shows and has not saved is lost." },
                 },
                 "required": ["name"],
             },
@@ -133,10 +138,17 @@ pub(crate) fn parse_response(v: &Value) -> Option<AgentEvent> {
 
 /// The stdin line that gives the CLI servers during a turn. Those it was started with stay.
 pub(crate) fn give_line(call: &PaneCall, more: &[McpServer]) -> String {
+    let mut more = more.to_vec();
+    for server in &mut more {
+        // The CLI stays connected to a server it knows, and would not see that its tools changed.
+        if let Transport::Http { headers, .. } = &mut server.transport {
+            headers.push(("Sennit-Call".into(), call.id.clone()));
+        }
+    }
     line(json!({
         "type": "control_request",
         "request_id": format!("{OURS}{}", call.id),
-        "request": { "subtype": "mcp_set_servers", "servers": servers(more) },
+        "request": { "subtype": "mcp_set_servers", "servers": servers(&more) },
     }))
 }
 
@@ -175,7 +187,7 @@ mod tests {
     }
 
     fn call() -> PaneCall {
-        let params = json!({ "name": "open", "arguments": { "name": "lab" } });
+        let params = json!({ "name": "open", "arguments": { "name": "lab", "restart": true } });
         let v = request(json!({ "id": 7, "method": "tools/call", "params": params }));
         match parse_request(&v) {
             Some(AgentEvent::OpensPane(call)) => call,
@@ -225,6 +237,7 @@ mod tests {
     fn a_call_is_answered_by_its_ids() {
         let call = call();
         assert_eq!((call.id.as_str(), call.name.as_str()), ("r1", "lab"));
+        assert!(call.restart);
         let v: Value = serde_json::from_str(&answer_line(&call, Err("no"))).unwrap();
         let message = &v["response"]["response"]["mcp_response"];
         assert_eq!(
@@ -252,6 +265,8 @@ mod tests {
         // The CLI drops what is not in the list.
         assert_eq!(servers[SERVER]["type"], "sdk");
         assert_eq!(servers["pane-lab"]["type"], "http");
+        // Another one with every call, or changed tools would not be noticed.
+        assert_eq!(servers["pane-lab"]["headers"]["Sennit-Call"], "r1");
 
         let response = |response: Value| {
             let id = &v["request_id"];
