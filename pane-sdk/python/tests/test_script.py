@@ -2,6 +2,7 @@
 import pathlib
 import tempfile
 import textwrap
+import time
 import unittest
 
 from sennit_pane import _testlog
@@ -134,6 +135,103 @@ class Script(unittest.TestCase):
         (self.folder / "test_it.py").write_text("import nothing_like_this")
         app.wait_for("ModuleNotFoundError")
 
+    def test_code_and_data_nobody_named_are_noticed(self):
+        app = self.start(
+            """
+            st.tests("python -m unittest -v")
+            @st.cache_data
+            def total():
+                return sum(map(int, open("n.txt")))
+            st.text(f"total {total()}")
+            """,
+            it="VALUE = 1",
+            test_it="""
+            import unittest, it
+            class T(unittest.TestCase):
+                def test_one(self):
+                    "Says something else"
+                    self.assertEqual(it.VALUE, 1)
+            """,
+        )
+        (self.folder / "n.txt").write_text("1\n2")
+        app.call("use", click="rerun")
+        app.wait_for("✓ 1 of 1 passed")
+        app.wait_for("total 3")
+        (self.folder / "it.py").write_text("VALUE = 22")
+        app.wait_for("✗ 1 of 1 failed")
+        (self.folder / "n.txt").write_text("1\n2\n3")
+        app.wait_for("total 6")
+        (self.folder / "test_new.py").write_text("import unittest\nclass N(unittest.TestCase):\n  def test_n(self): pass")
+        app.wait_for("✗ 1 of 2 failed")
+
+    def test_a_command_that_writes_code_comes_to_an_end(self):
+        app = self.start("""
+            st.run(["python", "-c", "import time; open('made.py', 'w').write(str(time.time())); open('runs', 'a').write('x')"])
+            st.text(open("made.py").read() and "made")
+            """)
+        app.wait_for("made")
+        (self.folder / "other.py").write_text("1")
+        time.sleep(9)
+        self.assertEqual((self.folder / "runs").read_text(), "xx")
+
+    def test_a_program_may_write_what_it_reads(self):
+        app = self.start("""
+            st.session_state.setdefault("runs", 0)
+            st.session_state.runs += 1
+            open("log.txt", "a").write("x")
+            st.text(open("log.txt").read() and f"runs {st.session_state.runs}")
+            """)
+        app.wait_for("runs 1")
+        time.sleep(2.5)
+        self.assertIn("runs 1", app.text())
+
+    def test_what_is_chosen_is_the_case_and_not_the_place(self):
+        app = self.start("""
+            up = st.checkbox("Up")
+            rows = sorted([["a", 1], ["b", 2], ["c", 3]], reverse=up)
+            if st.checkbox("Less"):
+                rows = rows[:1]
+            chosen = st.dataframe(rows, on_select="rerun").selection.rows
+            st.text(f"chosen {[rows[n][0] for n in chosen]}")
+            st.checks([(None, "x"), (None, "y")], ["Case"])
+            """)
+        app.wait_for("· 0 of 2 passed, 2 not run")
+        self.assertIn("chosen ['a']", app.call("use", click="table", row=0).text)
+        app.toggle("Up")
+        app.wait_for(lambda: app.find("table")["rows"][0][0] == "c")
+        self.assertIn("chosen ['a']", app.text())
+        app.toggle("Less")
+        app.wait_for("chosen []")
+        wrong = app.call("use", click="rows", row=0)
+        self.assertTrue(wrong.is_error)
+        self.assertIn("table, checks", wrong.text)
+
+    def test_as_in_streamlit(self):
+        app = self.start(
+            """
+            old = st.load("old.py")
+            @st.cache_data
+            def numbers(module):
+                return [module.Case(1).n]
+            got = numbers(old)
+            got.append(2)
+            with st.spinner("wait"):
+                st.text(f"inside {got}")
+            st.code("x = 1", "python")
+            st.button("Go")
+            """,
+            old="""
+            from __future__ import annotations
+            from dataclasses import dataclass
+            @dataclass
+            class Case:
+                n: int
+            """,
+        )
+        app.wait_for("inside [1, 2]")
+        self.assertIn("inside [1, 2]", app.call("use", click="Go").text + app.text())
+        self.assertNotIn("x = 1 python", app.text())
+
     def test_charts(self):
         try:
             import matplotlib  # noqa: F401
@@ -161,6 +259,31 @@ class Script(unittest.TestCase):
 
 
 class TestLog(unittest.TestCase):
+    def test_unittest_says_more_than_the_name(self):
+        text = """test_a (t.T.test_a)
+Reads days ... ok
+test_b (t.T.test_b) ... it prints
+FAIL
+test_c (t.T.test_c)
+Later ... skipped 'no'
+test_d (t.T.test_d) ... expected failure
+
+Ran 4 tests in 0.001s
+"""
+        rows = [(True, "t.T.test_a", ""), (False, "t.T.test_b", ""), (None, "t.T.test_c", ""), (True, "t.T.test_d", "")]
+        self.assertEqual(_testlog.read(text), rows)
+        self.assertEqual(_testlog.count(text), 4)
+
+    def test_counts(self):
+        for text, expected in [
+            ("===== 1 failed, 2 passed, 1 skipped in 0.03s =====", 4),
+            ("test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured\ntest result: ok. 1 passed; 0 failed", 4),
+            ("Tests:       1 failed, 2 passed, 3 total", 3),
+            ("      Tests  1 failed | 2 passed (3)", 3),
+            ("nothing", None),
+        ]:
+            self.assertEqual(_testlog.count(text), expected)
+
     def test_many_kinds(self):
         for text, expected in [
             ("test tests::adds ... ok\ntest tests::fails ... FAILED\n---- tests::fails stdout ----\n"
