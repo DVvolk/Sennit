@@ -12,6 +12,8 @@ pub enum Source {
     Folder(PathBuf),
     /// A command the user typed: the program and its arguments.
     Command(Vec<String>),
+    /// An extension brings it, in a folder with a `pane.toml`.
+    Extension { id: String, folder: String },
 }
 
 /// A program in the list.
@@ -46,6 +48,23 @@ pub fn add(list: &mut Vec<Saved>, new: Saved) -> Result<(), ManifestError> {
     }
     list.push(new);
     Ok(())
+}
+
+/// Puts in the programs that the extensions bring now. Those of an extension that is off or gone are
+/// kept, so that the user's yes counts again when it is back; [`usable`] leaves them out.
+pub fn add_found(list: &mut Vec<Saved>, found: &[Saved]) {
+    for new in found {
+        if !list.iter().any(|s| s.source == new.source) {
+            // If the name is taken, it has no place in the list.
+            let _ = add(list, new.clone());
+        }
+    }
+}
+
+/// Whether a program can be opened, given what the extensions bring now.
+pub fn usable(program: &Saved, found: &[Saved]) -> bool {
+    !matches!(program.source, Source::Extension { .. })
+        || found.iter().any(|f| f.source == program.source)
 }
 
 /// Changes a program in the list, which was `was` when the user began. Returns whether it has
@@ -108,6 +127,29 @@ mod tests {
             approved: None,
             project: None,
         }
+    }
+
+    #[test]
+    fn programs_of_extensions_come_and_go() {
+        let lab = |id: &str| {
+            let (id, folder) = (id.into(), "lab".into());
+            let new = saved("lab", Source::Extension { id, folder });
+            Saved { on: false, ..new }
+        };
+        let mut list = vec![saved("tutor", Source::Folder("panes/tutor".into()))];
+        add_found(&mut list, &[lab("acme.lab")]);
+        assert_eq!(list.len(), 2);
+        list[1].approved = Some(vec!["lab".into()]);
+        // The yes stays while it is off.
+        assert!(!usable(&list[1], &[]) && usable(&list[0], &[]));
+        let (mut list, _) = read(&write(&list, &[]).unwrap());
+        add_found(&mut list, &[lab("acme.lab")]);
+        assert!(list.len() == 2 && list[1].approved.is_some());
+        assert!(usable(&list[1], &[lab("acme.lab")]));
+        // Another extension cannot take the place of one the user knows.
+        add_found(&mut list, &[lab("other.lab")]);
+        assert_eq!(list.len(), 2);
+        assert!(!usable(&list[1], &[lab("other.lab")]));
     }
 
     #[test]

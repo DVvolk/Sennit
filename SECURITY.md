@@ -8,7 +8,7 @@ acknowledgement within a few days. Until a fix is released please keep details p
 
 ## What is security-sensitive here
 
-- **Extensions** run WebAssembly in a `wasmi` sandbox. The design: only the `ide` host
+- **Extensions** run WebAssembly in a `wasmi` sandbox (what they bring for the pane does not, see Pane programs). The design: only the `ide` host
   functions can be imported (no WASI, no network, no processes); each function needs a
   permission declared in the manifest and approved by the user, and is re-checked on every
   call (except the extension's own log and its own declared settings); every call has a fuel
@@ -27,7 +27,7 @@ acknowledgement within a few days. Until a fix is released please keep details p
   Anything that turns it on without the user, keeps it running after Stop, or goes around the system's
   permission dialogs is in scope. That a page on screen can try to mislead the model is a known risk
   of any such tool: the app warns about it and does not claim to prevent it.
-- **Pane programs** are the user's own software. They run **outside any sandbox, with all the
+- **Pane programs** are the user's own software, or come with an extension. They run **outside any sandbox, with all the
   user's rights**: files, network, other programs. Protection is the question before one runs. The
   exact command, with hidden characters written out, is shown when a program is added and again
   before a start when the command in its `pane.toml` changed. The same question comes in the chat when
@@ -36,7 +36,11 @@ acknowledgement within a few days. Until a fix is released please keep details p
   and what is written is what was shown. The files go to a folder of the app, never of the project. The
   yes also covers later changes by Claude to the files in that folder, which are not shown.
   A program whose files changed is also started again by itself. So whoever may edit its files, such as
-  Claude, can run what they wrote there. In scope: a program that starts
+  Claude, can run what they wrote there.
+  An extension can bring programs. Its review then says that it runs programs on the computer, and shows what it
+  tells Claude. The question with the exact command still comes before the first start. Only scripts and data are
+  allowed, no executables or libraries, and a program of an extension whose files changed since the install does not start.
+  In scope: an extension that gets around any of this; a program that starts
   without that yes, or with another command than the one shown; an open project that adds or
   starts one; a file of the open project that runs in the place of the program's own, except after
   `-m` and where the question says so; a removed program that starts again; one that keeps
@@ -45,7 +49,7 @@ acknowledgement within a few days. Until a fix is released please keep details p
   project brings along;
   the token of its tools on a command line, in a log or in a file that stays; an offer that gets
   into a message without the user or attaches a file; opening files outside the project.
-  **Not noticed**, and not claimed to be: changes in the program's own files, or in what a plain
+  **Not noticed**, and not claimed to be: changes in the files of a program that no extension brought, or in what a plain
   name such as `python` stands for on `PATH`. On Linux and macOS a program can leave its process
   group on purpose and is then not ended with the app. The token keeps web pages and other
   programs from using the tools, but not software that already runs as the same user: that

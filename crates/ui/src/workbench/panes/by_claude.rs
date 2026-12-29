@@ -132,12 +132,13 @@ impl Workbench {
             if !this.panes_fit(chat_id, provider, &cwd) {
                 return None;
             }
+            let found = this.ext.panes.clone();
             this.panes.programs.read(&this.db).ok()?;
             let own = this.mcp.servers.iter().map(|s| s.name.clone());
             let list = this.panes.programs.list.clone();
-            Some((list, own.collect::<Vec<_>>(), this.project()))
+            Some((list, own.collect::<Vec<_>>(), this.project(), found))
         });
-        let Some((list, mut servers, project)) = found.ok().flatten() else {
+        let Some((list, mut servers, project, extensions)) = found.ok().flatten() else {
             return;
         };
         let args = req.extra_args.clone();
@@ -145,11 +146,12 @@ impl Workbench {
             cx.background_spawn(async move { other_servers(&cwd, &args) })
                 .await,
         );
-        req.panes = offered(&list, &servers, project.as_deref());
-        let Some(programs) = &req.panes else {
+        let programs = offered(&list, &servers, project.as_deref());
+        req.panes = programs.and_then(|p| extensions.offer(p));
+        let Some(offer) = &req.panes else {
             return;
         };
-        let names: Vec<_> = programs.iter().map(|p| p.name.clone()).collect();
+        let names: Vec<_> = offer.programs.iter().map(|p| p.name.clone()).collect();
         // The yes to a program Claude wrote was also one to changing it.
         let agreed = list
             .iter()
@@ -331,9 +333,9 @@ impl Workbench {
             program.approved = Some(wish.command.clone());
             match &wish.new {
                 // Exactly what was shown.
-                Some(new) => {
-                    made::write(&program, &new.code).and_then(|()| self.keep_program(program, None))
-                }
+                Some(new) => (self.ext.panes.helper())
+                    .and_then(|helper| made::write(&program, &new.code, &helper))
+                    .and_then(|()| self.keep_program(program, None)),
                 None => self.keep_program(program, Some(&wish.program)),
             }
         } else {
@@ -527,6 +529,7 @@ impl Workbench {
             name: name.into(),
             title: String::new(),
             command,
+            of_extension: false,
         };
         self.saved_pane_rules(&spec)
     }
@@ -593,7 +596,7 @@ impl Workbench {
         let ends = ends.map(|t| format!("This ends “{t}”, which is in the pane now."));
         let details = (wish.is_new() && wish.new.is_none()).then(|| {
             let before = wish.program.approved.as_ref();
-            self.command_details(&wish.command, before, &theme)
+            self.command_details(&wish.program, &wish.command, before, &theme)
         });
         let answer = |id: &'static str, label: &'static str, choice, cx: &mut Context<Self>| {
             Button::new(id)

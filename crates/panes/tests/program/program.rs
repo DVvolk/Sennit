@@ -166,6 +166,7 @@ fn start_other(mode: &str, port: &str) {
 async fn start(mode: &str, port: &str) -> (Program, tokio::sync::mpsc::Receiver<panes::Event>) {
     let exe = std::env::current_exe().unwrap();
     let start = Start {
+        env: Vec::new(),
         command: vec![exe.to_str().unwrap().into(), mode.into(), port.into()],
         folder: std::env::temp_dir(),
         hello: ToProgram::Shown,

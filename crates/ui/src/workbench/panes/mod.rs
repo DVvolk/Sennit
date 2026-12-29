@@ -5,6 +5,7 @@ pub(super) mod by_claude;
 mod canvas;
 mod card;
 mod command;
+pub(crate) mod from_ext;
 mod log;
 mod made;
 mod offer;
@@ -36,6 +37,8 @@ pub(crate) struct Spec {
     pub name: String,
     pub title: String,
     pub command: Vec<String>,
+    /// An extension brings it.
+    pub of_extension: bool,
 }
 
 impl Spec {
@@ -53,6 +56,7 @@ impl Spec {
             name: Self::DEV.into(),
             title: "Test".into(),
             command: line.split_whitespace().map(str::to_owned).collect(),
+            of_extension: false,
         }
     }
 }

@@ -809,11 +809,18 @@ exactly that one before and nothing else runs in the pane, it says yes itself; o
 answered once it is ready and the CLI has its server, with a header that is new every time: the CLI keeps its connection to a server that looks the same, and
 would not see the changed tools of a program that was started again (`mcp_set_servers`, which takes the whole list of such servers and so has to name `sennit-panes` again).
 
-**Claude writes a program** (`made.rs`, `agents/pane_guide.md`). The same server has `guide`, answered in the `agents` crate, and `create`. The question before
+**What extensions bring** (`from_ext.rs`, `[panes]` in the manifest, API 3). `Found` holds the kit (texts for Claude and the folder of the Python
+helper), finished programs, and what other extensions tell Claude. Without a kit, `Case::fits` is false for every chat: no tools, no server, no text. The
+kit is the extension Panes in `pane-sdk`, whose files are compiled in and installed through the usual review (`review_built_in`). Programs of extensions
+are put into the list each time it is read (`saved::add_found`), as `Source::Extension`, and stored with the first change. Those of an extension that is off stay stored
+but are left out (`saved::usable`), so that the yes counts again later; removing the extension removes them. Before a start `extensions::runnable_now` checks the
+files against their hash, and Python is told to leave no files there.
+
+**Claude writes a program** (`made.rs`). The same server has `guide`, answered in the `agents` crate with the text of the kit (`PaneOffer`), and `create`. The question before
 `create` is always shown. The name, the folder `<data>/pane-programs/<name>` and the command are worked out for it, but written only after the yes (`made::write`, never
 into a folder that exists). The call that follows is matched to the answer by its whole input (`Openings::made`), so other code than the one shown finds nothing. Rules for
 `Read` and `Edit` in that folder come with the yes and with later runs in the same project (`Saved::project`). When to use the pane is said in the system prompt
-(`open_pane::guidance`) and again in the description of `create`: a resumed chat keeps its old system prompt, but gets new tools.
+(`open_pane::guidance`, with the text of the kit) and again in the description of `create`: a resumed chat keeps its old system prompt, but gets new tools.
 
 A call that came without the question, because a project's settings allow it, opens nothing (`Openings::agreed`). A program is not offered when Claude knows
 another server of its name.

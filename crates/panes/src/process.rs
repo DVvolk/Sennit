@@ -9,6 +9,7 @@ use crate::io::{read, ReadError};
 use crate::messages::{FromProgram, ToProgram};
 use queue::Queue;
 use std::collections::VecDeque;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Condvar, LazyLock, Mutex, PoisonError};
@@ -58,6 +59,8 @@ pub struct Start {
     pub command: Vec<String>,
     /// The folder it works in.
     pub folder: PathBuf,
+    /// Set for it on top of the environment of the app.
+    pub env: Vec<(String, OsString)>,
     /// Its first message.
     pub hello: ToProgram,
 }
@@ -157,6 +160,7 @@ pub fn start_with_guard(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    cmd.envs(start.env);
     for var in LOGIN_VARS {
         cmd.env_remove(var);
     }

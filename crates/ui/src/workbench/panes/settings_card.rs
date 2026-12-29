@@ -27,6 +27,7 @@ impl Workbench {
         let from = match &s.source {
             Source::Folder(folder) => format!("From {}", folder.display()),
             Source::Command(_) => "Added by hand".into(),
+            Source::Extension { id, .. } => format!("From the extension {id}"),
         };
         let line = |text: String| {
             div()
@@ -95,17 +96,20 @@ impl Workbench {
                     |this, name, window, cx| this.edit_program(&name, window, cx),
                 )),
             )
-            .child(
-                icon_button(("pane-rm", i), IconName::Trash, "Remove")
-                    .on_click(act(|this, name, _, cx| this.remove_program(&name, cx))),
-            )
+            // One of an extension goes with it, on the Extensions page.
+            .when(!matches!(s.source, Source::Extension { .. }), |d| {
+                d.child(
+                    icon_button(("pane-rm", i), IconName::Trash, "Remove")
+                        .on_click(act(|this, name, _, cx| this.remove_program(&name, cx))),
+                )
+            })
     }
 
     fn view_form(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
         let programs = &self.panes.programs;
         let form = programs.form.as_ref()?;
         let old = form.editing.as_ref();
-        let from_folder = old.is_some_and(|s| matches!(s.source, Source::Folder(_)));
+        let from_folder = old.is_some_and(|s| !matches!(s.source, Source::Command(_)));
         let heading = if old.is_some() {
             "Edit program"
         } else {
@@ -201,6 +205,22 @@ impl Workbench {
             .collect();
         let lost = programs.unread.len();
         let notice = programs.notice.clone();
+        let unknown = (!self.ext.panes.known()).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(small(
+                    "Claude does not know about the pane. For that it needs the extension Panes."
+                        .into(),
+                ))
+                .child(
+                    Button::new("pane-get-ext")
+                        .small()
+                        .label("Show extensions")
+                        .on_click(cx.listener(|this, _, _, cx| this.show_extensions(cx))),
+                )
+        });
         // One thing at a time: the question takes the place of the boxes and buttons.
         let below = self
             .view_ask(false, &theme, cx)
@@ -234,6 +254,7 @@ impl Workbench {
             ))
         })
         .children(rows)
+        .children(unknown)
         .when(lost > 0, |d| {
             d.child(small(format!(
                 "{lost} saved program(s) could not be read and are left out."

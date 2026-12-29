@@ -227,6 +227,11 @@ impl Workbench {
         let start = Start {
             command: running.spec.command.clone(),
             folder: cwd,
+            env: if running.spec.of_extension {
+                self.ext.panes.env()
+            } else {
+                Vec::new()
+            },
             hello: ToProgram::Hello {
                 protocol: PROTOCOL,
                 app: format!("{} {}", crate::brand::APP_NAME, crate::update::CURRENT),

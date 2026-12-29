@@ -8,28 +8,6 @@ use std::path::{Path, PathBuf};
 const MAIN: &str = "main.py";
 const MAX_CODE: usize = 200_000;
 
-macro_rules! helper {
-    ($($name:literal),*) => {
-        &[$(($name, include_str!(concat!("../../../../../pane-sdk/python/sennit_pane/", $name)))),*]
-    };
-}
-
-/// The Python helper, for every program a copy: it is not installed with the app.
-const HELPER: &[(&str, &str)] = helper!(
-    "__init__.py",
-    "_chart.py",
-    "_code.py",
-    "_lock.py",
-    "_mcp.py",
-    "_pane.py",
-    "_pictures.py",
-    "_script.py",
-    "_stdio.py",
-    "_testlog.py",
-    "_tools.py",
-    "_widgets.py"
-);
-
 fn root() -> PathBuf {
     super::super::data_root().join("pane-programs")
 }
@@ -119,16 +97,20 @@ pub(super) fn plan(
     Ok((program, command))
 }
 
-/// Writes the files of a program that was planned. Never into a folder that is there.
-pub(super) fn write(program: &Saved, code: &str) -> Result<(), String> {
+/// Writes the files of a program that was planned. Never into a folder that is there. `helper`: the
+/// Python package, of which every program gets a copy, so that it stays as it is.
+pub(super) fn write(program: &Saved, code: &str, helper: &Path) -> Result<(), String> {
     let folder = folder(program).ok_or("It has no folder.")?;
     let all = || -> std::io::Result<()> {
         std::fs::create_dir_all(root())?;
         std::fs::create_dir(folder)?;
-        let helper = folder.join("sennit_pane");
-        std::fs::create_dir(&helper)?;
-        for (name, text) in HELPER {
-            std::fs::write(helper.join(name), text)?;
+        let copy = folder.join(helper.file_name().unwrap_or_default());
+        std::fs::create_dir(&copy)?;
+        for file in std::fs::read_dir(helper)? {
+            let file = file?;
+            if file.file_type()?.is_file() {
+                std::fs::copy(file.path(), copy.join(file.file_name()))?;
+            }
         }
         std::fs::write(
             folder.join(manifest::FILE),
@@ -161,19 +143,6 @@ mod tests {
         }
         assert!(plan("a", "\u{200b}", "x", None).is_err());
         assert!(plan("a", "A", &"x".repeat(MAX_CODE + 1), None).is_err());
-    }
-
-    #[core::prelude::v1::test]
-    fn the_whole_helper_is_embedded() {
-        let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pane-sdk/python/sennit_pane");
-        for file in std::fs::read_dir(sdk).unwrap() {
-            let name = file.unwrap().file_name().into_string().unwrap();
-            let here = HELPER.iter().any(|(n, _)| *n == name);
-            assert!(
-                here || !name.ends_with(".py") || name == "testing.py",
-                "{name}"
-            );
-        }
     }
 
     #[core::prelude::v1::test]

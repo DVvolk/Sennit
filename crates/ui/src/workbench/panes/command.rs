@@ -1,5 +1,6 @@
 //! Commands of pane programs: reading, checking and showing them. A program works in the open
 //! project, so a command must not mean a file of that project by accident.
+use super::from_ext::folder_now;
 use ::panes::{manifest, Manifest, Source};
 use std::path::Path;
 
@@ -62,6 +63,9 @@ pub(super) fn command_now(source: &Source) -> Result<Vec<String>, String> {
     match source {
         Source::Command(command) => check_typed(command).map(|()| command.clone()),
         Source::Folder(folder) => read_manifest(folder).map(|(_, command)| command),
+        Source::Extension { id, folder } => {
+            read_manifest(&folder_now(id, folder)?).map(|(_, command)| command)
+        }
     }
 }
 

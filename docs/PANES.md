@@ -4,8 +4,11 @@ A pane is a column beside the editor or the Agent view that a program of yours f
 backtest, a tutor, the state of a training run. Sennit provides the window, and the program decides
 what is in it, what a click does, and which **tools** Claude gets. It can be written in any language.
 
-A pane program is ordinary software. It runs **with all your rights and outside the sandbox** that
+A pane program is ordinary software. It runs **with all your rights and outside the sandbox** that the modules of
 [extensions](EXTENSIONS.md) live in. Sennit shows the command and asks before it runs one.
+
+Claude knows about the pane only with the extension **Panes**, which comes with the app: install it on the
+Extensions page. To give a program to others, make it [an extension](EXTENSIONS.md#programs-for-the-pane).
 
 Used in the real app on Windows only so far. On Linux the tests pass, but nobody has used it there
 yet. On macOS it has not been run.
@@ -256,7 +259,7 @@ in the same reply. The user is asked in the chat the first time, when the comman
 program has to end for it.
 
 **Claude can also write a program.** It is told when a pane helps, reads a guide first
-(`crates/agents/src/pane_guide.md`, and `pane_drawing.md` for programs that move) and hands over a title, a sentence for the user and one Python file. The
+(`guide.md` of the extension Panes in `pane-sdk`, and `drawing.md` for programs that move) and hands over a title, a sentence for the user and one Python file. The
 question in the chat shows all three. After a yes the program is saved in `pane-programs/<name>` in Sennit's data
 folder, with a copy of the Python helper, and opened. It is in the list under Settings like any other. Claude can
 change its file and reload it without asking again, and is told about it only in the project it was written for.

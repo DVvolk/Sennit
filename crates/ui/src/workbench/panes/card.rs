@@ -45,6 +45,8 @@ pub(super) struct Form {
 #[derive(Default)]
 pub(super) struct Programs {
     pub(super) list: Vec<Saved>,
+    /// The programs that extensions bring now.
+    pub(super) found: Vec<Saved>,
     /// Entries that could not be read. They are kept as they are.
     pub(super) unread: Vec<Value>,
     /// The project that was open when this last looked. `None`: it has not looked yet.
@@ -107,10 +109,12 @@ fn open_key(project: Option<&str>) -> String {
 /// Changes the stored list, starting from what is stored now.
 fn change_list<T>(
     db: &Db,
+    found: &[Saved],
     change: impl FnOnce(&mut Vec<Saved>) -> Result<T, String>,
 ) -> Result<T, String> {
     db.update_setting(LIST_KEY, |text| {
         let (mut list, unread) = saved::read(&text.unwrap_or_default());
+        saved::add_found(&mut list, found);
         let changed = change(&mut list).and_then(|done| {
             let text = saved::write(&list, &unread).map_err(|e| e.to_string())?;
             Ok((text, done))
@@ -212,7 +216,18 @@ impl Programs {
             .get_setting(LIST_KEY)
             .map_err(|e| format!("Could not read the list of programs: {e}"))?;
         (self.list, self.unread) = saved::read(&text.unwrap_or_default());
+        saved::add_found(&mut self.list, &self.found);
+        self.list.retain(|s| saved::usable(s, &self.found));
         Ok(())
+    }
+
+    /// The names of the stored programs of an extension.
+    pub(super) fn stored_of(&self, db: &Db, ext_id: &str) -> Vec<String> {
+        let text = db.get_setting(LIST_KEY).ok().flatten().unwrap_or_default();
+        let list = saved::read(&text).0.into_iter();
+        list.filter(|s| matches!(&s.source, Source::Extension { id, .. } if id == ext_id))
+            .map(|s| s.name)
+            .collect()
     }
 }
 
@@ -221,7 +236,7 @@ impl Workbench {
         &mut self,
         change: impl FnOnce(&mut Vec<Saved>) -> Result<T, String>,
     ) -> Result<T, String> {
-        let done = change_list(&self.db, change);
+        let done = change_list(&self.db, &self.panes.programs.found, change);
         // If this fails, the next change or start says so.
         let _ = self.panes.programs.read(&self.db);
         done
@@ -459,6 +474,7 @@ impl Workbench {
             name: program.name.clone(),
             title: program.title.clone(),
             command,
+            of_extension: matches!(program.source, Source::Extension { .. }),
         };
         self.start_pane(spec, window, cx);
     }
@@ -641,7 +657,7 @@ impl Workbench {
         let (title, command) = editing.as_ref().map_or_else(Default::default, |s| {
             let command = match &s.source {
                 Source::Command(command) => join_command(command),
-                Source::Folder(_) => String::new(),
+                Source::Folder(_) | Source::Extension { .. } => String::new(),
             };
             (s.title.clone(), command)
         });
@@ -672,7 +688,7 @@ impl Workbench {
         let old = form.editing.clone();
         let new = title.and_then(|title| match old {
             // Its command is in the `pane.toml`; only the title can be changed here.
-            Some(old) if matches!(old.source, Source::Folder(_)) => {
+            Some(old) if !matches!(old.source, Source::Command(_)) => {
                 self.save_title(title, old)?;
                 Ok(None)
             }
@@ -724,6 +740,7 @@ impl Workbench {
     /// A command that waits for the user's yes, and what the yes means.
     pub(super) fn command_details(
         &self,
+        program: &Saved,
         command: &[String],
         before: Option<&Vec<String>>,
         theme: &Theme,
@@ -770,9 +787,14 @@ impl Workbench {
             .children(from_project(command).map(|t| banner(t, theme.warning)))
             .child(small(
                 "It works in the folder of the open project. From then on Claude can open and reload it and use \
-                 its tools there without asking. If this command changes, you are asked again. \
-                 Changes inside the program's own files are not noticed.",
+                 its tools there without asking. If this command changes, you are asked again.",
             ))
+            .child(small(match program.source {
+                Source::Extension { .. } => {
+                    "It comes with an extension. If its files change after the install, it does not start."
+                }
+                _ => "Changes inside the program's own files are not noticed.",
+            }))
     }
 
     /// The question with the full command, for the settings or the pane.
@@ -807,7 +829,7 @@ impl Workbench {
                         .font_weight(FontWeight::MEDIUM)
                         .child(heading),
                 )
-                .child(self.command_details(&ask.command, before, theme))
+                .child(self.command_details(&ask.program, &ask.command, before, theme))
                 .child(
                     div()
                         .flex()
@@ -1096,6 +1118,7 @@ mod tests {
             name: name.into(),
             title: "Tutor".into(),
             command: vec![command.into()],
+            of_extension: false,
         };
         let asked = spec("tutor", "tutor");
         assert_eq!(refusal(false, &asked, Some(&tutor)), None);
@@ -1123,8 +1146,9 @@ mod tests {
             Db::open(&d.join("app.db")).unwrap(),
         );
         let (mut in_a, mut in_b) = (Programs::default(), Programs::default());
-        let add =
-            |db: &Db, s: Saved| change_list(db, |l| saved::add(l, s).map_err(|e| e.to_string()));
+        let add = |db: &Db, s: Saved| {
+            change_list(db, &[], |l| saved::add(l, s).map_err(|e| e.to_string()))
+        };
         let tutor = by_hand("tutor", "tutor");
         add(&a, tutor.clone()).unwrap();
         in_b.read(&b).unwrap();
@@ -1143,23 +1167,26 @@ mod tests {
             approved: Some(command.clone()),
             ..tutor.clone()
         };
-        assert_eq!(change_list(&a, |l| saved::change(l, &tutor, new)), Ok(true));
+        assert_eq!(
+            change_list(&a, &[], |l| saved::change(l, &tutor, new)),
+            Ok(true)
+        );
         in_b.read(&b).unwrap();
         let now = in_b.find("tutor").unwrap();
         assert!(now.is_approved(&command) && !now.is_approved(&["tutor".into()]));
-        let old = change_list(&b, |l| saved::change(l, &tutor, tutor.clone()));
+        let old = change_list(&b, &[], |l| saved::change(l, &tutor, tutor.clone()));
         assert!(old.is_err());
         in_a.read(&a).unwrap();
         assert!(in_a.find("tutor").unwrap().is_approved(&command));
 
         // A removed one does not come back with a change that was begun before.
-        change_list(&a, |l| {
+        change_list(&a, &[], |l| {
             l.retain(|s| s.name != "map");
             Ok(())
         })
         .unwrap();
         let map = by_hand("map", "map");
-        assert!(change_list(&b, |l| saved::change(l, &map, map.clone())).is_err());
+        assert!(change_list(&b, &[], |l| saved::change(l, &map, map.clone())).is_err());
         in_b.read(&b).unwrap();
         assert!(in_b.find("map").is_none());
         drop((a, b));

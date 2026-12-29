@@ -74,6 +74,7 @@ impl Test {
 
 fn start(command: &[&str]) -> Result<(Program, Receiver<Event>), Error> {
     let start = Start {
+        env: Vec::new(),
         command: command.iter().map(|s| s.to_string()).collect(),
         folder: std::env::temp_dir(),
         hello: ToProgram::Shown,
@@ -153,6 +154,7 @@ async fn what_cannot_be_started_says_why() {
     let relative = start(&["./tool", &port]);
     assert!(matches!(relative, Err(Error::RelativePath(_))));
     let nowhere = Start {
+        env: Vec::new(),
         command: vec![EXE.into()],
         folder: std::env::temp_dir().join("not-a-folder-xyz"),
         hello: ToProgram::Shown,

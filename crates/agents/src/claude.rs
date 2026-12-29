@@ -344,8 +344,8 @@ impl AgentBackend for ClaudeBackend {
         let asks = asks(&req, &extra);
         let panes = req.panes.as_ref().filter(|_| asks);
         let mut instructions = req.instructions.clone();
-        if let Some(programs) = panes {
-            instructions = format!("{}\n\n{instructions}", crate::open_pane::guidance(programs));
+        if let Some(offer) = panes {
+            instructions = format!("{}\n\n{instructions}", crate::open_pane::guidance(offer));
         }
         // `=` form: text that starts with a dash is still taken as the value.
         cmd.arg(format!(
@@ -414,13 +414,14 @@ impl AgentBackend for ClaudeBackend {
         if req.todos {
             cmd.env("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1");
         }
+        let offer = panes.cloned().unwrap_or_default();
         let (prompt, images) = (req.prompt, req.images);
         spawn_cli_steerable(
             cmd,
             "claude",
             move || crate::images::claude_message(&prompt, &images),
             steer_message,
-            subagents::Tracker::default().into_parser(),
+            subagents::Tracker::new(offer).into_parser(),
         )
     }
 }
@@ -611,7 +612,6 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
         }
         Some("control_request") => crate::permissions::parse_question(&v)
             .map(AgentEvent::Asks)
-            .or_else(|| crate::open_pane::parse_request(&v))
             .into_iter()
             .collect(),
         Some("control_response") => crate::open_pane::parse_response(&v).into_iter().collect(),

@@ -398,9 +398,9 @@ pub struct RunRequest {
     pub mcp_config: Option<PathBuf>,
     /// The app's own MCP servers for this turn, on top of that file. Claude only.
     pub mcp_own: Vec<crate::mcp::McpServer>,
-    /// Programs the agent can open in the pane during the turn, beside those it writes. `None`: the
-    /// chat has no pane. Only with `ask`.
-    pub panes: Option<Vec<crate::open_pane::PaneProgram>>,
+    /// What the agent is told about the pane and can open there during the turn. `None`: the chat has
+    /// no pane. Only with `ask`.
+    pub panes: Option<crate::open_pane::PaneOffer>,
     /// Claude options the chat was started with (see `options::parse`). Claude only.
     pub extra_args: Vec<String>,
     /// Image files the model should see with this prompt (see `images::is_image`). Claude

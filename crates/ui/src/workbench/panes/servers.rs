@@ -45,6 +45,8 @@ pub(crate) fn unreserved(name: &str) -> &str {
 #[derive(Clone, Copy)]
 struct Case<'a> {
     provider: Provider,
+    /// The extension that tells Claude about the pane is there.
+    known: bool,
     /// The open project, and whether it is on a server.
     open: Option<&'a Path>,
     remote: bool,
@@ -66,7 +68,8 @@ impl Case<'_> {
         let Some(open) = self.open.filter(|_| !self.remote) else {
             return false;
         };
-        self.provider == Provider::Claude
+        self.known
+            && self.provider == Provider::Claude
             && !self.attempt
             && !self.assistant
             && self.chat == Some(project::key(open, None).as_str())
@@ -325,6 +328,7 @@ impl Workbench {
         let chat = self.db.chat_folder(chat_id).ok().flatten();
         check(Case {
             provider,
+            known: self.ext.panes.known(),
             open: self.workspace.as_deref(),
             remote: self.remote.is_some(),
             chat: chat.as_deref(),
@@ -559,6 +563,7 @@ mod tests {
     fn only_chats_working_in_the_open_project_get_tools() {
         let (a, b) = (Path::new("/work/a"), Path::new("/work/b"));
         let yes = Case {
+            known: true,
             provider: Provider::Claude,
             open: Some(a),
             remote: false,
@@ -572,6 +577,7 @@ mod tests {
         #[rustfmt::skip]
         let table = [
             ("a chat of the open project", yes, true),
+            ("without the extension Panes", Case { known: false, ..yes }, false),
             ("Codex", Case { provider: Provider::Codex, ..yes }, false),
             ("Cursor", Case { provider: Provider::Cursor, ..yes }, false),
             ("no folder is open", Case { open: None, chat: None, program: None, ..yes }, false),
@@ -702,6 +708,7 @@ mod tests {
             name: "tutor".into(),
             title: "Tutor".into(),
             command: vec![command.into()],
+            of_extension: false,
         };
         db.set_setting(settings::TOOLS_KEY, "mcp__pane-tutor")
             .unwrap();

@@ -11,10 +11,6 @@ pub const SERVER: &str = "sennit-panes";
 pub(crate) const TOOL: &str = "mcp__sennit-panes__open";
 pub(crate) const CREATE_TOOL: &str = "mcp__sennit-panes__create";
 pub(crate) const GUIDE_TOOL: &str = "mcp__sennit-panes__guide";
-/// How to write a good program for the pane.
-const GUIDE: &str = include_str!("pane_guide.md");
-/// For programs that do more than a script can.
-const DRAWING: &str = include_str!("pane_drawing.md");
 /// What the ids of our own requests to the CLI start with.
 const OURS: &str = "pane:";
 
@@ -25,6 +21,18 @@ pub struct PaneProgram {
     pub title: String,
     /// The file with its code, if the agent wrote it.
     pub code: Option<String>,
+}
+
+/// What the agent is told about the pane and can open there. The texts come from extensions.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PaneOffer {
+    /// When to use it.
+    pub instructions: String,
+    /// How to write a good program for the pane, for when it writes one.
+    pub guide: String,
+    /// The same for programs that do more than a script can.
+    pub drawing: String,
+    pub programs: Vec<PaneProgram>,
 }
 
 /// A program the agent wrote for the pane.
@@ -87,12 +95,10 @@ pub(crate) fn config() -> String {
 }
 
 /// Told to the agent with a turn that has the tools. A resumed chat keeps what it was told when it began.
-pub(crate) fn guidance(programs: &[PaneProgram]) -> String {
-    let when = format!(
-        "Beside this chat is a pane that the user sees while you work. A small program fills it: one the user has, or one you write. They will rarely ask for it, so noticing when it helps is part of your job.\n\nOnce you understand the task, ask yourself what the user would have to take your word for. Use the pane when your answer rests on many cases, on measurements, or on how something looks or behaves, and a program can show that. \"It handles every case\", \"it is faster\" and \"it looks right\" are such answers. Open it early, and before you change anything, so that you both see it go from wrong to right, and check your own work in it. The extra time is no reason to skip it.\n\nJust answer when the user can check the answer at a glance, in the diff or in a line of output, or when it is an explanation, an opinion or a text that rests on none of these. If the user does not want a pane, do not open one again in this chat.\n\nTo write a program, call `{GUIDE_TOOL}` first, then `{CREATE_TOOL}`."
-    );
+pub(crate) fn guidance(offer: &PaneOffer) -> String {
+    let (when, programs) = (offer.instructions.trim(), &offer.programs);
     if programs.is_empty() {
-        return when;
+        return when.to_owned();
     }
     let list: Vec<String> = programs
         .iter()
@@ -123,8 +129,8 @@ fn reply(id: &str, message: Value) -> String {
     }))
 }
 
-/// What to do about a `control_request` line, if it is for the server.
-pub(crate) fn parse_request(v: &Value) -> Option<AgentEvent> {
+/// What to do about a `control_request` line, if it is for the server. `offer`: what this turn has.
+pub(crate) fn parse_request(v: &Value, offer: &PaneOffer) -> Option<AgentEvent> {
     let r = &v["request"];
     if r["subtype"] != "mcp_message" || r["server_name"] != SERVER {
         return None;
@@ -148,7 +154,11 @@ pub(crate) fn parse_request(v: &Value) -> Option<AgentEvent> {
         }
         "tools/call" if tool == "guide" => {
             let drawing = message["params"]["arguments"]["drawing"] == true;
-            let text = if drawing { DRAWING } else { GUIDE };
+            let text = if drawing {
+                &offer.drawing
+            } else {
+                &offer.guide
+            };
             json!({ "content": [{ "type": "text", "text": text }] })
         }
         "initialize" => json!({
@@ -258,6 +268,34 @@ mod tests {
         })
     }
 
+    fn offer() -> PaneOffer {
+        PaneOffer {
+            instructions: "Use the pane.\n".into(),
+            guide: "how to write".into(),
+            drawing: "how to draw".into(),
+            programs: Vec::new(),
+        }
+    }
+
+    fn answer(v: Value) -> Option<AgentEvent> {
+        parse_request(&v, &offer())
+    }
+
+    #[test]
+    fn the_agent_is_told_what_the_extension_says_and_which_programs_there_are() {
+        assert_eq!(guidance(&offer()), "Use the pane.");
+        let lab = PaneProgram {
+            name: "lab".into(),
+            title: "Lab".into(),
+            code: None,
+        };
+        let told = guidance(&PaneOffer {
+            programs: vec![lab],
+            ..offer()
+        });
+        assert!(told.starts_with("Use the pane.\n\n") && told.contains("“Lab” (lab)"));
+    }
+
     fn sent(event: Option<AgentEvent>) -> Value {
         match event {
             Some(AgentEvent::Reply(line)) => {
@@ -271,7 +309,7 @@ mod tests {
     fn call() -> PaneCall {
         let params = json!({ "name": "open", "arguments": { "name": "lab", "restart": true } });
         let v = request(json!({ "id": 7, "method": "tools/call", "params": params }));
-        match parse_request(&v) {
+        match parse_request(&v, &offer()) {
             Some(AgentEvent::OpensPane(call)) => call,
             e => panic!("{e:?}"),
         }
@@ -281,37 +319,35 @@ mod tests {
     fn the_server_is_introduced_without_the_app() {
         let start =
             json!({ "id": 0, "method": "initialize", "params": { "protocolVersion": "x" } });
-        let v = sent(parse_request(&request(start)));
+        let v = sent(answer(request(start)));
         assert_eq!(v["response"]["request_id"], "r1");
         let message = &v["response"]["response"]["mcp_response"];
         assert_eq!(
             (&message["id"], &message["result"]["protocolVersion"]),
             (&json!(0), &json!("x"))
         );
-        let list = sent(parse_request(&request(
-            json!({ "id": 1, "method": "tools/list" }),
-        )));
+        let list = sent(answer(request(json!({ "id": 1, "method": "tools/list" }))));
         let tools = &list["response"]["response"]["mcp_response"]["result"]["tools"];
         assert_eq!(
             format!("mcp__{SERVER}__{}", tools[0]["name"].as_str().unwrap()),
             TOOL
         );
         assert_eq!(tools[1]["name"], "create");
-        let guide = sent(parse_request(&request(json!({
+        let guide = sent(answer(request(json!({
             "id": 3, "method": "tools/call", "params": { "name": "guide" },
         }))));
         let content = &guide["response"]["response"]["mcp_response"]["result"]["content"];
-        assert_eq!(content[0]["text"], GUIDE);
-        let drawing = sent(parse_request(&request(json!({
+        assert_eq!(content[0]["text"], "how to write");
+        let drawing = sent(answer(request(json!({
             "id": 4, "method": "tools/call", "params": { "name": "guide", "arguments": { "drawing": true } },
         }))));
         let content = &drawing["response"]["response"]["mcp_response"]["result"]["content"];
-        assert_eq!(content[0]["text"], DRAWING);
+        assert_eq!(content[0]["text"], "how to draw");
         // Every request of the CLI is answered, or it would wait.
-        sent(parse_request(&request(
+        sent(answer(request(
             json!({ "method": "notifications/initialized" }),
         )));
-        let other = sent(parse_request(&request(
+        let other = sent(answer(request(
             json!({ "id": 2, "method": "prompts/list" }),
         )));
         assert!(other["response"]["response"]["mcp_response"]["error"].is_object());
@@ -321,9 +357,9 @@ mod tests {
     fn only_requests_for_this_server_are_taken() {
         let mut v = request(json!({ "id": 1, "method": "tools/list" }));
         v["request"]["server_name"] = json!("other");
-        assert_eq!(parse_request(&v), None);
+        assert_eq!(parse_request(&v, &offer()), None);
         v["request"]["subtype"] = json!("can_use_tool");
-        assert_eq!(parse_request(&v), None);
+        assert_eq!(parse_request(&v, &offer()), None);
     }
 
     #[test]
@@ -334,7 +370,7 @@ mod tests {
         let arguments = json!({ "title": "Cases", "purpose": "p", "code": "x = 1" });
         let params = json!({ "name": "create", "arguments": arguments });
         let v = request(json!({ "id": 8, "method": "tools/call", "params": params }));
-        let Some(AgentEvent::OpensPane(made)) = parse_request(&v) else {
+        let Some(AgentEvent::OpensPane(made)) = parse_request(&v, &offer()) else {
             panic!("no call");
         };
         // The question before the call has the same input, which is how the two are matched.

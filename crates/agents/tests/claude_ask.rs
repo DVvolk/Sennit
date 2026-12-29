@@ -5,7 +5,7 @@
 
 use agents::claude::{probe, ClaudeBackend};
 use agents::mcp::{McpServer, Transport};
-use agents::{AgentBackend, AgentEvent, Answer, PaneProgram, RunRequest};
+use agents::{AgentBackend, AgentEvent, Answer, PaneOffer, PaneProgram, RunRequest};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -132,11 +132,14 @@ async fn questions_are_answered_during_the_turn_and_removals_never_slip_through(
 
 async fn a_pane_is_opened_during_the_turn(d: &Path) {
     let mut req = request(d, true, Vec::new());
-    req.panes = Some(vec![PaneProgram {
-        name: "lab".into(),
-        title: "Lab".into(),
-        code: None,
-    }]);
+    req.panes = Some(PaneOffer {
+        programs: vec![PaneProgram {
+            name: "lab".into(),
+            title: "Lab".into(),
+            code: None,
+        }],
+        ..Default::default()
+    });
     let mut run = ClaudeBackend.start(req).unwrap();
     let input = run.input().unwrap();
     let (mut call, mut reply) = (None, String::new());
