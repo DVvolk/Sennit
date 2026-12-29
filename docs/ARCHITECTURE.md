@@ -676,6 +676,8 @@ bytes; [PANES.md](PANES.md) describes them for authors. The `panes` crate runs t
   program on a project switch and on Restart.
 - **Canvas** (`canvas.rs`): every `frame` gets one `drawn`, also when it was skipped or unusable. It is sent after the window was presented, and says
   `shown: false` for a frame of another size, although that is drawn. Its key context `PaneCanvas` gives up the same shortcuts as the terminal.
+- **Changed code:** a program that says `outdated` is started again with the same command when no reply runs in the project (`reload_when_free`), or when
+  Claude opens it. This does not depend on what Claude was told: a chat that is resumed keeps the instructions and tools it began with.
 - **After input:** `offer`, `open_file` and `copy` work for 1 s after the user did something in the pane (`Panes::send` notes it).
 
 **Tools for Claude** (`servers.rs`). The program is an MCP server on `127.0.0.1` with a random token per program and window, kept in memory while the

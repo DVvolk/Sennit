@@ -95,6 +95,10 @@ def train(epochs: int):
 
 The tools listen on `127.0.0.1` only and want the token Sennit made. The helper takes care of both.
 
+## Change the program
+
+When you or the agent change its Python files, Sennit starts the program again, after the reply if one is running. A file that is not valid Python yet is waited for. The program begins anew, so keep in `data_dir()` what should stay.
+
 ## Test without Sennit
 
 ```python

@@ -43,6 +43,7 @@ _MESSAGES = {
     "open_file": ({"path": str}, {"line": int}),
     "copy": ({"text": str}, {}),
     "log": ({"text": str}, {}),
+    "outdated": ({}, {}),
 }
 _WIDGETS = {
     "column": ({"children": list}, {}),
@@ -112,6 +113,7 @@ class Sennit:
         self._last_input = None
         self.frames = []
         self.log = []
+        self.outdated = False  # whether the program said that its code was changed
         self.mcp_port = None
         self._ready = False
         self._problem = None
@@ -255,6 +257,8 @@ class Sennit:
             self.opened.append((m["path"], m.get("line")))
         elif kind == "copy":
             self.copied = m["text"]
+        elif kind == "outdated":
+            self.outdated = True
         elif kind == "log":
             self.log.append(m["text"])
 

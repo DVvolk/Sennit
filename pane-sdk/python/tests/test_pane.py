@@ -7,6 +7,7 @@ import time
 import unittest
 
 from sennit_pane import png
+from sennit_pane._pane import LOOK
 from sennit_pane.testing import Sennit
 from tests.program import ProgramTest
 
@@ -474,6 +475,40 @@ class Program(ProgramTest):
         size = lambda data: (int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big"))
         self.assertEqual(size(app.pictures["f"]), (100, 50))
         self.assertEqual(size(app.pictures["i"]), (7, 3))
+
+
+class Changed(ProgramTest):
+    CODE = """
+        pane.show(pane.text("here"))
+
+        @pane.tool
+        def number():
+            return "1"
+
+        pane.run()
+    """
+
+    def test_changed_code_is_noticed_once_it_can_be_read(self):
+        app = self.start(self.CODE)
+        app.wait_for("here")
+        self.assertEqual(app.call("number").text, "1")
+        old = app.file.read_text("utf-8")
+        app.file.write_text(old + "\ndef half(", encoding="utf-8")
+        time.sleep(3 * LOOK)
+        self.assertFalse(app.outdated)
+        app.file.write_text(old.replace('"1"', '"2"'), encoding="utf-8")
+        app.wait_for(lambda: app.outdated)
+        # The agent is told, whatever it was told before.
+        self.assertIn("changed after it started", app.call("number").text)
+
+    def test_unchanged_code_and_other_files_are_not(self):
+        app = self.start(self.CODE)
+        app.wait_for("here")
+        app.file.with_name("other.py").write_text("x = 1", encoding="utf-8")
+        app.file.touch()
+        time.sleep(4 * LOOK)
+        self.assertFalse(app.outdated)
+        self.assertEqual(app.call("number").text, "1")
 
 
 class Example(unittest.TestCase):

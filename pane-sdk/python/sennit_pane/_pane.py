@@ -12,7 +12,7 @@ import threading
 import time
 import traceback
 
-from . import _mcp, _pictures, _stdio, _widgets
+from . import _code, _mcp, _pictures, _stdio, _widgets
 from ._lock import Lock
 from ._tools import Tool, WrongArgument
 
@@ -20,6 +20,12 @@ PROTOCOL = 1
 MAX_LINE = 1024 * 1024
 MAX_PICTURE = 16 * 1024 * 1024
 MAX_BYTES = 64 * 1024 * 1024
+# How often to look whether the code was changed, in seconds.
+LOOK = 0.7
+OLD = (
+    "Note: the code of this program was changed after it started, so this comes from the old version. "
+    "Open it again with mcp__sennit-panes__open to load the new one."
+)
 # How long the program may tidy up after `bye`. Sennit ends it after 2 seconds.
 GRACE = 1.5
 EVENTS = (
@@ -49,6 +55,7 @@ class Pane:
         # The newest frame, the number of the one Sennit has not answered, and one that waits.
         self._frame = self._unanswered = self._next_frame = None
         self._timers = []
+        self._outdated = False
         self._count = itertools.count()
         look = Tool(self.look, read_only=True)
         self._tools = {look.name: look}
@@ -87,6 +94,15 @@ class Pane:
             self._write(ready)
             self._hello = hello
             threading.Thread(target=self._read, args=(lines,), daemon=True).start()
+            threading.Thread(target=self._watch, args=(_code.Code(),), daemon=True).start()
+
+    def _watch(self, code):
+        while not self._ended:
+            time.sleep(LOOK)
+            if code.changed():
+                self._outdated = True
+                self.send({"type": "outdated"})
+                return
 
     def _read(self, lines):
         for line in lines:
@@ -428,7 +444,10 @@ class Pane:
 
         def work():
             if future.set_running_or_notify_cancel():
-                future.set_result(_result(tool, arguments))
+                result = _result(tool, arguments)
+                if self._outdated:
+                    result["content"].append({"type": "text", "text": OLD})
+                future.set_result(result)
 
         if tool.function == self.look:
             work()  # also while the program is busy

@@ -69,6 +69,8 @@ pub enum FromProgram {
     Log {
         text: String,
     },
+    /// Its code was changed since it was started.
+    Outdated,
     #[serde(other)]
     Unknown,
 }
@@ -345,6 +347,7 @@ mod tests {
 
     #[test]
     fn what_a_newer_program_adds_is_ignored() {
+        assert_eq!(from(json!({"type":"outdated"})), FromProgram::Outdated);
         assert_eq!(from(json!({"type":"hologram","x":1})), FromProgram::Unknown);
         let m = from(
             json!({"type":"view","root":{"type":"column","gap":3,"children":[

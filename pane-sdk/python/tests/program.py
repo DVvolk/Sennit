@@ -14,5 +14,6 @@ class ProgramTest(unittest.TestCase):
         file = pathlib.Path(folder.name) / "program.py"
         file.write_text("import sennit_pane as pane\n" + textwrap.dedent(code), encoding="utf-8")
         app = Sennit(file, **options)
+        app.file = file
         self.addCleanup(app.close)
         return app
