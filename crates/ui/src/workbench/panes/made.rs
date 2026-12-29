@@ -23,7 +23,9 @@ const HELPER: &[(&str, &str)] = helper!(
     "_mcp.py",
     "_pane.py",
     "_pictures.py",
+    "_script.py",
     "_stdio.py",
+    "_testlog.py",
     "_tools.py",
     "_widgets.py"
 );

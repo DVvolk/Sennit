@@ -13,6 +13,8 @@ pub(crate) const CREATE_TOOL: &str = "mcp__sennit-panes__create";
 pub(crate) const GUIDE_TOOL: &str = "mcp__sennit-panes__guide";
 /// How to write a good program for the pane.
 const GUIDE: &str = include_str!("pane_guide.md");
+/// For programs that do more than a script can.
+const DRAWING: &str = include_str!("pane_drawing.md");
 /// What the ids of our own requests to the CLI start with.
 const OURS: &str = "pane:";
 
@@ -145,7 +147,9 @@ pub(crate) fn parse_request(v: &Value) -> Option<AgentEvent> {
             }));
         }
         "tools/call" if tool == "guide" => {
-            json!({ "content": [{ "type": "text", "text": GUIDE }] })
+            let drawing = message["params"]["arguments"]["drawing"] == true;
+            let text = if drawing { DRAWING } else { GUIDE };
+            json!({ "content": [{ "type": "text", "text": text }] })
         }
         "initialize" => json!({
             "protocolVersion": message["params"]["protocolVersion"],
@@ -167,7 +171,7 @@ pub(crate) fn parse_request(v: &Value) -> Option<AgentEvent> {
             "_meta": { "anthropic/alwaysLoad": true },
         }, {
             "name": "create",
-            "description": "Puts a program you wrote in the pane beside the chat and gives you its tools. The user sees the pane while you work and will rarely ask for it. It is for what they would otherwise have to take your word for: where much is behind an answer such as \"it all passes\" or \"it looks right\", show it, best before you change anything; not when the whole answer is one fact they can check at a glance. Read `guide` first. The user is shown the code and asked once. To change the program later, edit its file and call `open` with `restart`; do not create it again.",
+            "description": "Puts a program you wrote in the pane beside the chat and gives you its tools. The user sees the pane while you work and will rarely ask for it. It is for what they would otherwise have to take your word for: where much is behind an answer such as \"it all passes\" or \"it looks right\", show it, best before you change anything; not when the whole answer is one fact they can check at a glance. Read `guide` first. The user is shown the code and asked once. To change the program later, edit its file; do not create it again.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -181,7 +185,12 @@ pub(crate) fn parse_request(v: &Value) -> Option<AgentEvent> {
         }, {
             "name": "guide",
             "description": "How to decide what a program for the pane shows, and how to write one. Read it once before your first `create`.",
-            "inputSchema": { "type": "object", "properties": {} },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "drawing": { "type": "boolean", "description": "The second part, only for programs that move, play or are drawn in with the mouse" },
+                },
+            },
             "_meta": { "anthropic/alwaysLoad": true },
         }] }),
         // Notifications want no answer, but the CLI waits for one to its own request.
@@ -293,6 +302,11 @@ mod tests {
         }))));
         let content = &guide["response"]["response"]["mcp_response"]["result"]["content"];
         assert_eq!(content[0]["text"], GUIDE);
+        let drawing = sent(parse_request(&request(json!({
+            "id": 4, "method": "tools/call", "params": { "name": "guide", "arguments": { "drawing": true } },
+        }))));
+        let content = &drawing["response"]["response"]["mcp_response"]["result"]["content"];
+        assert_eq!(content[0]["text"], DRAWING);
         // Every request of the CLI is answered, or it would wait.
         sent(parse_request(&request(
             json!({ "method": "notifications/initialized" }),

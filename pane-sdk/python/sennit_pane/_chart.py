@@ -35,6 +35,10 @@ def figure(theme, width, height, scale):
     # For everything made from now on, as axes and lines are added to the figure later.
     matplotlib.rcParams.update(
         {
+            # For `pyplot.subplots()` without a size.
+            "figure.figsize": (width / 96, height / 96),
+            "figure.dpi": 96 * scale,
+            "figure.constrained_layout.use": True,
             "figure.facecolor": back,
             "figure.edgecolor": back,
             "savefig.facecolor": back,

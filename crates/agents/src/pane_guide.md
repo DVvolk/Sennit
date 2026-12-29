@@ -41,62 +41,34 @@ The user will believe what the pane shows.
 
 ## Write it
 
-One Python file, using only the module `sennit_pane`, which comes with it. The packages of the user may be missing: check before you use one, and do not install any without asking. The program works in the folder of the project. After `create`, change its `main.py` and call `open` with `restart`.
+A program is a Python script with the functions of **Streamlit**, under `st`. It runs from top to bottom, and again by itself when the user changes something or a file changes. So there is no state to keep, no threads and no callbacks. Write only what is special about this task: everything that is ready-made below also takes care of running, waiting, errors, what is out of date, and the look.
 
 ```python
-import subprocess, threading
-import sennit_pane as pane
+from sennit_pane import st
+import prices                                   # a module of the project: loaded again when it changes
 
-cases = []          # what is shown: (name, state, detail)
-busy = False
+@st.cache_data                                  # for what is slow; forgotten when a file changes
+def total(rate, size):
+    return prices.total("orders.csv", rate, size)
 
-def show():
-    marks = {"passed": "✓ passed", "failed": "✗ failed", "running": "… running", "waiting": "· not run"}
-    order = ["failed", "running", "waiting", "passed"]
-    rows = [(marks[s], n, d) for n, s, d in sorted(cases, key=lambda c: order.index(c[1]))]
-    pane.show(
-        pane.text("What this answers, in a few words", "title"),
-        pane.text(f"{len(cases)} cases", "muted"),
-        pane.button("Run again", on_click=start, disabled=busy),
-        pane.table("cases", ["", "Case", "Why"], rows),
-    )
-
-def work():
-    """The slow part, on a thread of its own. Changes what is shown only through `later`."""
-    done = subprocess.run(["some", "command"], capture_output=True, text=True)
-    pane.later(lambda: finish(done)).result()
-
-def finish(done):
-    global busy
-    busy = False
-    cases[:] = []   # read from `done`
-    show()
-
-def start():
-    global busy
-    if not busy:
-        busy = True
-        show()
-        threading.Thread(target=work, daemon=True).start()
-
-@pane.tool(background=True)
-def run() -> str:
-    """Runs it again and waits for the result."""
-    pane.later(start).result()
-    while busy:
-        threading.Event().wait(0.1)
-    return "2 failed: ..."
-
-show()
-start()
-pane.run()
+st.title("Does the discount pay for itself?")
+a, b = st.columns(2)
+rate = a.slider("Rate", 0.0, 0.5, 0.1, 0.05)
+size = b.selectbox("Orders", ["all", "large"])
+st.line_chart({"with": total(rate, size), "without": total(0, size)}, title="Total by day")
 ```
 
-- Widgets: `text(text, style)` with title, body, muted, code or markdown, `button(label, on_click)`, `checkbox(label, on, on_change)`, `input(id, value, placeholder, on_change, on_submit)`, `slider(id, min, max, value, step, on_change, on_submit)`, `select(id, options, value, on_change)`, `table(id, columns, rows, on_click)` (a cell that starts with ✓ is green, with ✗ red), `progress(0 to 1)`, `image(id, on_click, on_hover)`, `divider()`, and `row(...)`, `column(...)`, `scroll(...)` around them. `show(...)` replaces everything; `value(id)` reads what the user set. Sliders: calculate in `on_submit`, not at every step.
-- Pictures: `picture(id, source)` fills `image(id)`, with PNG or JPEG bytes, a matplotlib figure, a Pillow image, or `png(width, height, rgb_bytes)`. The pane is about 500 to 900 pixels wide.
-- Charts: `fig = figure(height)` is a matplotlib figure as wide as the pane, already in the colors and font of the app; then `ax = fig.subplots()` and so on (not `pyplot`). Leave its background, text and grid as they are. The first line or bar color is that of the app: use it for what matters and gray (`theme()["colors"]["muted"]`) for what it is compared with. Two maps come with it: the usual one from low to high, and `cmap="pane_diverging"` for worse and better than a middle. Say in the title what is seen, name lines at their end or in a legend, and look whether a label covers something.
-- `@tool` lets you call a function; its docstring and type hints tell you how. Anything slow needs `background=True`. Return short text, a picture, or a list of both, and plain Python numbers. `look` is always there.
-- `offer(text, image=id)`, only right after a click, lets the user put something into the chat.
-- Heavy work belongs after the first `show()`, or the pane stays empty. What has to survive a restart goes in `data_dir()`.
-- `sys.executable` is the Python of the pane. The tests of a project run with the project's own command.
-- What you run in the shell does not show up by itself: run it from the program.
+From Streamlit: `title header caption text markdown code write success warning error metric divider`, `slider selectbox radio select_slider checkbox toggle text_input number_input button`, `columns container empty expander progress spinner`, `dataframe` (data frame, dict, list of dicts or of rows with `columns=`; with `on_select="rerun"` the chosen row is in `.selection.rows`), `line_chart area_chart bar_chart scatter_chart` (with `title x_label y_label height`), `pyplot image json`, `cache_data session_state rerun stop`. There are no others.
+
+Only here:
+- `st.tests("python -m unittest -v", watch=["test_x.py"])` runs the tests of the project and shows each, failed first, with the reason. Reads the output of unittest and pytest (`-v`), Rust, Go (`-v`), TAP, Jest and Vitest.
+- `st.checks([(passed, cell, cell, ...)], columns=[...])`: your own cases in the same way; `passed` is True, False or None for not run. Returns the row that was clicked.
+- `st.load("old.py")`: another version of a file as a module, to compare with. `st.run(command)`: as `subprocess.run`, remembered until a file changes. `st.watch(paths)`: for files that are not modules.
+- `st.heatmap(rows, x, y, mark=(row, column), middle=0)`, `st.hist_chart(values, mark={"yours": 110})`, `st.image(list, captions, columns=6, on_select="rerun")` gives the number of the clicked one, for a single picture the place.
+- `st.figure(height)`: an empty matplotlib figure in the colors of the app, for `st.pyplot`. `pyplot` has them too. Leave background, text and grid as they are. The first color is for what matters, gray for what it is compared with.
+
+You get two tools: `look(pictures)` for what the user sees, and `use(values, click, row)` to set and click as the user can; it tells only what is new. Both wait until everything has run. Look with pictures only for what has to be judged by eye.
+
+The pane is 500 to 900 pixels wide. Packages of the user may be missing: check, and do not install any without asking. After `create`, just edit the `main.py`: it runs again by itself. Keep it short, and do not calculate anything twice that a module of the project can tell you.
+
+For something that moves, plays or is drawn with the mouse, and only then, call `guide` with `drawing`.

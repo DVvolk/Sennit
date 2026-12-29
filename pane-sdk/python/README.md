@@ -27,6 +27,21 @@ show()
 pane.run()
 ```
 
+## The short way: a script
+
+```python
+from sennit_pane import st
+import prices  # a module of the project
+
+rate = st.slider("Rate", 0.0, 0.5, 0.1, 0.05)
+st.line_chart(prices.by_day(rate), title="Total by day")
+st.tests("python -m unittest -v")
+```
+
+The script runs from top to bottom, and again when the user changes something or when a file of the project changes. The functions are named as in Streamlit and take the same arguments, but this is not Streamlit: only a part of it is there, and nothing has to be installed. A wrong name tells which ones there are. New are `tests`, `checks`, `load`, `run`, `watch`, `heatmap`, `hist_chart` and `figure`. Charts need matplotlib.
+
+The agent gets two tools without any work: `look`, and `use` to set and click what the user can. Take the long way, as in the rest of this file, for what moves, is drawn with the mouse, or needs tools of its own.
+
 ## Put it in Sennit
 
 Copy the folder `sennit_pane` next to your program, or run `pip install` on the folder of this file. Next to the program goes a `pane.toml`:
