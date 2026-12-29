@@ -81,7 +81,9 @@ mod remote_ai;
 mod remote_dialog;
 mod remote_trash;
 mod reply_acts;
+mod reply_copies;
 mod restore;
+mod reveal;
 pub(crate) use restore::saved_window_bounds;
 mod blame;
 mod save_as;
@@ -416,6 +418,11 @@ impl ActiveRun {
         self.tools.iter().any(|t| !t.is_thought())
     }
 
+    /// Whether the CLI did a first step. It cannot resume a session stopped before that.
+    pub fn began(&self) -> bool {
+        self.context_tokens.is_some() || !self.buf.trim().is_empty() || self.used_tools()
+    }
+
     /// Calls that were refused, or still waited for an answer, when the run was cut off.
     pub fn never_ran(&self) -> Vec<agents::Denial> {
         let waiting = self.questions.iter().map(|q| q.call.clone());
@@ -509,6 +516,7 @@ pub struct Workbench {
     /// The message list view, shown cached (see `chat_log.rs`), and what it last showed.
     pub(crate) chat_log: Entity<chat_log::ChatLog>,
     pub(crate) chat_log_sig: u64,
+    pub(crate) reply_copies: reply_copies::ReplyCopies,
     /// The to-do list of each chat's agent, and whether it is folded (in every chat).
     pub(crate) todos: HashMap<i64, Vec<agents::Todo>>,
     pub(crate) todos_folded: bool,
@@ -1138,6 +1146,7 @@ impl Workbench {
             chat_scroll,
             chat_log,
             chat_log_sig: 0,
+            reply_copies: Default::default(),
             todos: HashMap::new(),
             todos_folded: false,
             allow_edits,
@@ -1402,6 +1411,7 @@ impl Workbench {
             let alive = this.update(cx, |this, cx| {
                 this.expire_toasts(cx);
                 this.tick_chat(cx);
+                this.keep_replies(cx);
             });
             if alive.is_err() {
                 break;

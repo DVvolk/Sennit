@@ -80,13 +80,6 @@ impl Workbench {
     pub(crate) fn shown_parent(&self) -> Option<i64> {
         self.sub_parents.get(&self.current?).copied()
     }
-
-    /// The chat on screen is a working subagent of `chat_id`.
-    pub(crate) fn shows_subagent_of(&self, chat_id: i64) -> bool {
-        let sub = self.current.and_then(|id| self.subs.get(&id));
-        sub.is_some_and(|s| s.parent == chat_id)
-    }
-
     pub(crate) fn working_subagents(&self, chat: Option<i64>) -> usize {
         let of = |s: &&SubRun| Some(s.parent) == chat;
         self.subs.values().filter(of).count()

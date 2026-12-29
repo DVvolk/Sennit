@@ -913,6 +913,16 @@ impl Db {
         Ok(())
     }
 
+    /// The id of a chat's newest message, 0 without any.
+    pub fn last_message_id(&self, chat_id: i64) -> Result<i64> {
+        let id = self.conn.query_row(
+            "SELECT coalesce(max(id), 0) FROM messages WHERE chat_id = ?1",
+            params![chat_id],
+            |r| r.get(0),
+        )?;
+        Ok(id)
+    }
+
     pub fn messages(&self, chat_id: i64) -> Result<Vec<Message>> {
         let mut stmt = self.conn.prepare(
             "SELECT m.id, m.chat_id, m.role, m.content, m.account_id, m.account_name,

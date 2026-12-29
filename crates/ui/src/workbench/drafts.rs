@@ -60,7 +60,12 @@ impl Workbench {
                 (p.text.clone(), p.files.clone(), p.editing)
             })
         };
+        // What was sent into a reply but not read yet goes back to the queue if the app is gone
+        // before the agent gets to it.
+        let run = id.and_then(|id| self.runs.get(&id));
+        let steered = run.into_iter().flat_map(|r| &r.steered);
         let queued = self.queued.iter().filter(|q| Some(q.chat_id) == id);
+        let queued = steered.chain(queued);
         Draft {
             text,
             files,
@@ -101,6 +106,7 @@ impl Workbench {
         let mut ids: HashSet<Option<i64>> = self.parked.keys().copied().collect();
         ids.insert(self.current);
         ids.extend(self.queued.iter().map(|q| Some(q.chat_id)));
+        ids.extend(self.runs.keys().map(|id| Some(*id)));
         // Also those sent or cleared since.
         ids.extend(self.drafts_saved.keys());
         for id in ids {

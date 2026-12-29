@@ -539,96 +539,29 @@ impl Workbench {
             .child(foot)
     }
 
-    /// Messages written during a reply: sent into it and not read yet, then the queue.
+    /// While a reply runs and a message is being written: what Enter does with it. The messages
+    /// that wait are at the end of the log (`ChatLog::pending_row`).
     fn queue_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let current = self.current?;
-        let steered: Vec<&super::Queued> = self
-            .run_here()
-            .iter()
-            .flat_map(|r| r.steered.iter())
-            .collect();
-        let queued: Vec<(usize, &super::Queued)> = self
-            .queued
-            .iter()
-            .enumerate()
-            .filter(|(_, q)| q.chat_id == current)
-            .collect();
-        let busy = self.run_here().is_some();
-        let typing = busy && !self.chat_input.read(cx).value().trim().is_empty();
-        if steered.is_empty() && queued.is_empty() && !typing {
+        self.run_here()?;
+        if self.chat_input.read(cx).value().trim().is_empty() {
             return None;
         }
-        let theme = cx.theme().clone();
-        let line = |text: &str| {
-            let first = text.lines().next().unwrap_or("").to_string();
-            div().flex_1().min_w_0().truncate().child(first)
+        let hint = if self.run_outdated(current) {
+            "Enter sends it with your new settings and ends what runs in the background"
+        } else if self.run_here().is_some_and(|r| r.waiting) {
+            "Enter sends it now, what runs in the background goes on"
+        } else {
+            "Enter queues a message for after this reply · Ctrl+Enter sends it now"
         };
-        let mut list = div().flex().flex_col().gap_1().text_xs();
-        for q in steered {
-            list = list.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_color(theme.muted_foreground)
-                    .child(Icon::new(IconName::LoaderCircle).with_size(Size::XSmall))
-                    .child(line(&q.text))
-                    .child(div().flex_none().child("waiting for the agent to read it")),
-            );
-        }
-        for (i, q) in queued {
-            let now_tip = if busy { "Send now" } else { "Send" };
-            list = list.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(theme.muted_foreground)
-                            .child("Queued"),
-                    )
-                    .child(line(&q.text))
-                    .child(
-                        icon_button(("queued-send", i), IconName::ArrowUp, now_tip).on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                if i < this.queued.len() {
-                                    let q = this.queued.remove(i);
-                                    this.steer(q, window, cx);
-                                    cx.notify();
-                                }
-                            }),
-                        ),
-                    )
-                    .child(
-                        icon_button(("queued-edit", i), IconName::Pencil, "Edit").on_click(
-                            cx.listener(move |this, _, window, cx| this.edit_queued(i, window, cx)),
-                        ),
-                    )
-                    .child(
-                        icon_button(("queued-x", i), IconName::X, "Remove").on_click(cx.listener(
-                            move |this, _, _w, cx| {
-                                if i < this.queued.len() {
-                                    this.queued.remove(i);
-                                }
-                                cx.notify();
-                            },
-                        )),
-                    ),
-            );
-        }
-        if busy {
-            let hint = if self.run_outdated(current) {
-                "Enter sends it with your new settings and ends what runs in the background"
-            } else if self.run_here().is_some_and(|r| r.waiting) {
-                "Enter sends it now, what runs in the background goes on"
-            } else {
-                "Enter queues a message for after this reply · Ctrl+Enter sends it now"
-            };
-            list = list.child(div().text_color(theme.muted_foreground).child(hint));
-        }
-        Some(list.into_any_element())
+        let muted = cx.theme().muted_foreground;
+        Some(
+            div()
+                .text_xs()
+                .text_color(muted)
+                .child(hint)
+                .into_any_element(),
+        )
     }
 
     /// Asks for the call the agent waits with right now.

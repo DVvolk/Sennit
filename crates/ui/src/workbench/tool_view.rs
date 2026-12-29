@@ -123,12 +123,11 @@ impl Call {
 }
 
 impl ChatLog {
-    fn toggle_call(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(key, Key::Live(_)) {
-            // At the end of a running reply, the end stays in view.
-            if let Some(wb) = self.wb.upgrade().filter(|wb| wb.read(cx).near_bottom()) {
-                wb.read(cx).scroll_chat_to_end(window);
-            }
+    fn toggle_call(&mut self, key: Key, cx: &mut Context<Self>) {
+        // While a reply runs the end stays in view, otherwise what is opened here.
+        let wb = self.wb.upgrade();
+        if wb.is_some_and(|wb| wb.read(cx).run_here().is_none()) {
+            self.follow.on = false;
         }
         if let Key::Stored(id) = key {
             let detail = self
@@ -211,8 +210,8 @@ impl ChatLog {
                 d.cursor_pointer()
                     .hover(|d| d.text_color(theme.foreground))
                     .child(Icon::new(chevron(open)).with_size(Size::XSmall))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.toggle_call(key.clone(), window, cx);
+                    .on_click(cx.listener(move |this, _, _w, cx| {
+                        this.toggle_call(key.clone(), cx);
                     }))
             });
         let detail = open.then(|| {

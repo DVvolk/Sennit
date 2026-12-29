@@ -9,6 +9,7 @@ use super::chat::CHAT_WINDOW;
 use super::chat_rows::{heights_between, Look, Part, Rows};
 use super::choices::is_answer;
 use super::reply_acts::reply_text;
+use super::reveal::{Follow, Reveal, TICK};
 use super::tool_view::{Call, Opened};
 use super::Workbench;
 use crate::account_colors::avatar;
@@ -17,14 +18,15 @@ use crate::shape::Corners as _;
 use crate::widgets::icon_button;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
-use gpui_kit::component::text::TextView;
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarAxis, ScrollbarMode};
+use gpui_kit::component::text::{TextView, TextViewMotion};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use store::{Message, Role};
 
 /// Which messages are in a bubble.
@@ -62,6 +64,10 @@ pub struct ChatLog {
     pub(super) opened: Opened,
     /// The chat `opened` is about.
     chat: Option<i64>,
+    reveal: Reveal,
+    pub(super) follow: Follow,
+    /// Shows more of the reply in a moment.
+    tick: Option<Task<()>>,
 }
 
 impl ChatLog {
@@ -72,14 +78,47 @@ impl ChatLog {
             rows: Rows::default(),
             opened: Opened::default(),
             chat: None,
+            reveal: Reveal::default(),
+            follow: Follow::default(),
+            tick: None,
         }
     }
+
+    /// Goes to the end of the chat, and stays there while it grows.
+    pub(super) fn go_to_end(&mut self, cx: &mut Context<Self>) {
+        self.follow.on = true;
+        cx.notify();
+    }
+
+    /// Draws the log again shortly, for the rest of the text that arrived.
+    fn show_more_soon(&mut self, cx: &mut Context<Self>) {
+        if self.tick.is_some() {
+            return;
+        }
+        self.tick = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TICK).await;
+            this.update(cx, |this, cx| {
+                this.tick = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+}
+
+/// A message the agent has not got yet.
+struct Pending {
+    text: String,
+    /// Its place in the queue; `None` once it is on its way into the running reply.
+    queued: Option<usize>,
 }
 
 /// The reply being streamed, copied out of the workbench for one render.
 struct Streaming {
     account: String,
+    /// As much of the reply as is shown by now, and whether there is more.
     buf: String,
+    more: bool,
     /// The steps so far, and where in `buf` each happened.
     tools: Vec<(Step, usize)>,
     /// What it does now, and for how long the reply has been going.
@@ -166,8 +205,23 @@ impl Render for ChatLog {
         let Some(wb) = self.wb.upgrade() else {
             return div().into_any_element();
         };
+        let top = -self.scroll.offset().y.as_f32();
+        if self.follow.moved(top, self.scroll.max_offset().y.as_f32()) {
+            self.scroll.scroll_to_bottom();
+        }
         // Copy what is needed so the workbench is not borrowed while building elements.
-        let (messages, first, streaming, show_tools, chat_font, idle, last_reply, width, look) = {
+        let (
+            messages,
+            first,
+            streaming,
+            show_tools,
+            chat_font,
+            idle,
+            last_reply,
+            width,
+            look,
+            pending,
+        ) = {
             let wb = wb.read(cx);
             if self.chat != wb.current {
                 self.chat = wb.current;
@@ -199,12 +253,20 @@ impl Render for ChatLog {
                 colors: colors.collect(),
             };
             let chat_font = px(wb.settings.int("chat_font_size") as f32);
+            let shown_to = wb.current.zip(wb.run_here()).map_or(0, |(chat, r)| {
+                let at_once = cx.reduce_motion();
+                self.reveal
+                    .advance(chat, r.started, &r.buf, Instant::now(), at_once)
+            });
+            let pending = wb.waiting_messages();
             let streaming = wb.run_here().map(|r| Streaming {
+                more: shown_to < r.buf.len(),
                 account: r.account.name.clone(),
-                buf: r.buf.clone(),
+                buf: r.buf[..shown_to].to_string(),
                 tools: r
                     .tools
                     .iter()
+                    .filter(|t| t.at <= shown_to)
                     .map(|t| (Step::of(t, &self.opened), t.at))
                     .collect(),
                 time: Some(r.started.elapsed()),
@@ -220,6 +282,7 @@ impl Render for ChatLog {
                 let sub = wb.subs.get(&wb.current?)?;
                 Some(Streaming {
                     account: sub.account.name.clone(),
+                    more: false,
                     buf: String::new(),
                     tools: sub
                         .tools
@@ -252,7 +315,6 @@ impl Render for ChatLog {
                 },
                 &ids,
             );
-            let top = -self.scroll.offset().y.as_f32();
             let screen = self.scroll.bounds().size.height.as_f32();
             // Only what is drawn is copied.
             let messages: Vec<Shown> = self
@@ -269,6 +331,7 @@ impl Render for ChatLog {
                 .collect();
             (
                 messages, first, streaming, show_tools, chat_font, idle, last_reply, width, shared,
+                pending,
             )
         };
 
@@ -326,7 +389,11 @@ impl Render for ChatLog {
             children.push(Some(m.id));
             log = log.child(message_row(m, acts, &look, &mut self.rows, &self.wb, cx));
         }
+        let running = streaming.is_some();
         if let Some(run) = streaming {
+            if run.more {
+                self.show_more_soon(cx);
+            }
             // Text and tool calls in the order they happened, each part its own paragraph.
             let ats: Vec<usize> = run.tools.iter().map(|t| t.1).collect();
             let parts = split_at_tools(&run.buf, &ats);
@@ -339,11 +406,12 @@ impl Render for ChatLog {
                         let calls = std::mem::take(&mut calls);
                         col = col.child(self.calls_view(calls, &theme, window, cx));
                     }
-                    col = col.child(reply_text(
-                        TextView::markdown(ElementId::from(("stream", i)), linkify(part.trim())),
-                        None,
-                        &self.wb,
-                    ));
+                    let text = linkify(part.trim());
+                    let text = TextView::markdown(ElementId::from(("stream", i)), text);
+                    let fade = TextViewMotion::default()
+                        .with_stream_fade(Duration::from_millis(180))
+                        .with_stream_fade_stagger(Duration::from_millis(12));
+                    col = col.child(reply_text(text.motion(fade), None, &self.wb));
                 }
                 match steps.next().map(|(step, _)| step) {
                     Some(Step::Answer(line)) => {
@@ -389,6 +457,9 @@ impl Render for ChatLog {
                 cx,
             ));
         }
+        for (n, p) in pending.into_iter().enumerate() {
+            log = log.child(self.pending_row(n, p, running, &theme, cx));
+        }
         let me = cx.weak_entity();
         let log = log.on_children_prepainted(move |bounds, _window, cx| {
             let Some(width) = bounds.first().map(|b| b.size.width) else {
@@ -402,7 +473,10 @@ impl Render for ChatLog {
                 .filter_map(|(id, h)| Some(((*id)?, h)))
                 .collect();
             let again = me
-                .update(cx, |this, _| this.rows.measured(width, &drawn, all))
+                .update(cx, |this, _| {
+                    this.follow.laid_out(-this.scroll.offset().y.as_f32());
+                    this.rows.measured(width, &drawn, all)
+                })
                 .unwrap_or(false);
             if again {
                 let me = me.clone();
@@ -425,6 +499,15 @@ impl Render for ChatLog {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .child(log),
+            )
+            .child(
+                div().absolute().inset_0().child(
+                    Scrollbar::new(&self.scroll)
+                        .id("chat-log-bar")
+                        .axis(ScrollbarAxis::Vertical)
+                        .mode(ScrollbarMode::Always)
+                        .viewport_from_layout(),
+                ),
             )
             .children(bar)
             .into_any_element()
@@ -547,7 +630,105 @@ fn message_row(
     }
 }
 
+impl ChatLog {
+    /// A message that is written but not with the agent yet, below everything else.
+    fn pending_row(
+        &self,
+        n: usize,
+        p: Pending,
+        running: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let state = match p.queued {
+            None => "Sent, the agent reads it at its next step",
+            Some(_) if running => "Queued for after this reply",
+            Some(_) => "Not sent yet",
+        };
+        let mut foot = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(state);
+        if let Some(i) = p.queued {
+            let button = |name: &'static str, icon, tip: &'static str| {
+                icon_button((name, i), icon, tip).xsmall()
+            };
+            let send = if running { "Send now" } else { "Send" };
+            foot = foot
+                .child(
+                    button("queued-send", IconName::ArrowUp, send).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            this.wb
+                                .update(cx, |wb, cx| wb.steer_queued(i, window, cx))
+                                .ok();
+                        },
+                    )),
+                )
+                .child(
+                    button("queued-edit", IconName::Pencil, "Edit").on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            this.wb
+                                .update(cx, |wb, cx| wb.edit_queued(i, window, cx))
+                                .ok();
+                        },
+                    )),
+                )
+                .child(
+                    button("queued-x", IconName::X, "Remove").on_click(cx.listener(
+                        move |this, _, _w, cx| {
+                            this.wb.update(cx, |wb, cx| wb.drop_queued(i, cx)).ok();
+                        },
+                    )),
+                );
+        }
+        let text = TextView::markdown(("pending", n), literal_markdown(&p.text));
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap_1()
+            .child(
+                div()
+                    .max_w(relative(0.88))
+                    .px_3()
+                    .py_2()
+                    .corners_xl()
+                    .bg(theme.primary.opacity(0.07))
+                    .border_1()
+                    .border_dashed()
+                    .border_color(theme.primary.opacity(0.28))
+                    .child(text),
+            )
+            .child(foot)
+            .into_any_element()
+    }
+}
+
 impl Workbench {
+    /// The messages of the chat on screen that the agent has not got yet, oldest first.
+    fn waiting_messages(&self) -> Vec<Pending> {
+        let steered = self.run_here().into_iter().flat_map(|r| &r.steered);
+        let queued = self.queued.iter().enumerate();
+        steered
+            .map(|q| Pending {
+                text: q.content(),
+                queued: None,
+            })
+            .chain(
+                queued
+                    .filter(|(_, q)| Some(q.chat_id) == self.current)
+                    .map(|(i, q)| Pending {
+                        text: q.content(),
+                        queued: Some(i),
+                    }),
+            )
+            .collect()
+    }
+
     /// A fingerprint of everything the chat log shows. When it changes, the cached log view
     /// is told to render again; otherwise it is reused as it was.
     fn chat_log_fingerprint(&self, cx: &App) -> u64 {
@@ -556,6 +737,9 @@ impl Workbench {
         self.messages.len().hash(&mut h);
         if let Some(last) = self.messages.last() {
             (last.id, last.content.len()).hash(&mut h);
+        }
+        for p in self.waiting_messages() {
+            (p.text, p.queued).hash(&mut h);
         }
         self.chat_visible.hash(&mut h);
         self.agent_view.active.hash(&mut h);

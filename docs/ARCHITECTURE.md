@@ -94,6 +94,11 @@ tabs are deleted. Each running app holds a file lock in its folder; at startup t
 holds (their app crashed) are taken over and their copies come back as unsaved tabs, those of files
 on a server once it is connected. Quitting after the unsaved-changes warning deletes them.
 
+Replies that are still being written lie in the same folder (`workbench/reply_copies.rs`), copied once a second when they changed:
+the text, the lines of the tool calls (not their output) and the CLI's session. When a reply is stored its copy is deleted; the next start
+puts what a crashed app left into its chat, as `cut_off` would have. A copy names the last message stored before it, so a reply that got
+into the history after all is not added twice. Subagents' own chats are not copied.
+
 ### Starting with files and folders
 
 Starting with paths (`launch.rs`): the first app to start holds `<data>/instance.lock`. A later start
@@ -300,6 +305,11 @@ The chat log is a cached view (`workbench/chat_log.rs`): it renders again only w
 
 The parsed text of each message is kept by the log, since gpui forgets the state of what is not drawn. Messages holding a selection or the focus are always drawn, or copying after scrolling away would find nothing. Something new that changes how high a message is belongs in `Look`.
 
+### Smooth replies
+Text arrives in bursts, so the log shows it at an even pace, about a quarter of a second behind and in whole words (`Reveal` in `workbench/reveal.rs`), drawing itself every 33 ms while there is more; the text view fades new words in. A tool call shows once the text before it does. With the system's reduced motion everything shows at once.
+
+`Follow` keeps the end in view: the log scrolls down in the same frame it grows in. It lets go as soon as the user moves up by any amount and takes hold again at the end. `scroll_chat_to_end` switches it on; opening a saved tool call switches it off, so that call stays in view.
+
 ### Colors of accounts
 `account_colors.rs` keeps a color name per account id in the setting `account_colors`; the theme says what the name looks like. Messages only hold the account's name, so the log looks colors up by name, and a removed account's replies get the accent color. Removing an account also removes its color, because SQLite may give the next account the same id.
 
@@ -466,6 +476,8 @@ above the composer; allowing one resumes the session in a new run with the extra
   trying, and a note in the chat names the setting, once per chat (`explain_refused_commands`).
 
 ### Queue and "send now"
+
+Messages the agent has not got yet, queued or sent into the turn, are drawn at the end of the log (`ChatLog::pending_row`). Both are saved with the chat's draft.
 
 Messages written while a reply runs: Enter queues them (`Workbench::queued`, per chat); a chat's next one is sent when its reply finishes normally, also in the background (not after an
 error, a stop, or while a refused command waits for an answer). Ctrl+Enter ("send now") hands

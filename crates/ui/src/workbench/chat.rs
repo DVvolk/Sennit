@@ -196,10 +196,10 @@ impl Workbench {
     }
 
     pub(crate) fn scroll_chat_to_end(&self, window: &mut Window) {
-        let handle = self.chat_scroll.clone();
-        window.on_next_frame(move |window, _| {
-            handle.scroll_to_bottom();
-            window.on_next_frame(move |_, _| handle.scroll_to_bottom());
+        // Later, as the log itself may be what asks for it.
+        let log = self.chat_log.downgrade();
+        window.on_next_frame(move |_, cx| {
+            log.update(cx, |log, cx| log.go_to_end(cx)).ok();
         });
     }
 
@@ -282,7 +282,24 @@ impl Workbench {
         } else {
             self.queued.push(q);
         }
+        self.scroll_chat_to_end(window);
         cx.notify();
+    }
+
+    /// Sends a queued message without waiting for its turn.
+    pub(crate) fn steer_queued(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if i < self.queued.len() {
+            let q = self.queued.remove(i);
+            self.steer(q, window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn drop_queued(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i < self.queued.len() {
+            self.queued.remove(i);
+            cx.notify();
+        }
     }
 
     /// Gets `q` to the agent now: into the running turn when the CLI takes messages (Claude),
@@ -741,8 +758,9 @@ impl Workbench {
             if let Some(look) = look {
                 Self::take_baseline(&this, chat_id, look, cx).await;
             }
-            let started = {
-                let _guard = bridge::enter();
+            // Not on this thread: starting a program can take a while on some systems, and the
+            // message just sent would not be drawn until it is done.
+            let started = bridge::run(async move {
                 match quick {
                     Some((pilot, message, prior, server, about, model, memory)) => {
                         Ok(pilot.start(agents::pilot::Request {
@@ -757,7 +775,9 @@ impl Workbench {
                     }
                     None => crate::provider::start(provider, req),
                 }
-            };
+            })
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)));
             match started {
                 Ok(mut run) => {
                     let input = run.input();
@@ -999,8 +1019,7 @@ impl Workbench {
         let id = run.account.id;
         let cwd = run.cwd.to_string_lossy();
         let stored = self.db.get_session(chat_id, id, &cwd).ok().flatten();
-        // The CLI cannot resume a new session that was stopped before its first step.
-        let began = run.context_tokens.is_some() || !run.buf.trim().is_empty() || run.used_tools();
+        let began = run.began();
         let session = run.session_id.as_ref();
         let session = session.filter(|s| began || stored.as_ref() == Some(*s));
         if let Some(sid) = session {
@@ -1041,25 +1060,13 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let keep = self.settings.bool("keep_tool_output");
-        // What was still thought about when the reply was stopped has no line.
-        let tools: Vec<&ToolCard> = tools
-            .iter()
-            .filter(|t| !t.summary.is_empty() && !t.is_todo() && (keep || !t.is_thought()))
-            .collect();
-        let mut calls = Vec::with_capacity(tools.len());
-        for t in &tools {
-            let mark = if super::choices::is_skipped(&t.summary) {
-                ""
-            } else if denied.iter().any(|d| d.tool_use_id == t.id) {
-                REFUSED
-            } else if t.ok == Some(false) {
-                FAILED
-            } else {
-                ""
-            };
-            let detail = (keep && t.openable()).then(|| t.detail.clone());
-            calls.push((format!("{}{mark}", t.summary), detail));
-        }
+        let (tools, calls): (Vec<&ToolCard>, Vec<_>) = tool_lines(tools, denied, keep)
+            .into_iter()
+            .map(|(t, line)| {
+                let detail = (keep && t.openable()).then(|| t.detail.clone());
+                (t, (line, detail))
+            })
+            .unzip();
         let added = match self.db.add_tool_messages(chat_id, &calls) {
             Ok(added) => added,
             Err(e) => {
@@ -1116,7 +1123,6 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let shown = self.current == Some(chat_id);
-        let follow = (shown || self.shows_subagent_of(chat_id)) && self.near_bottom();
         // Text streaming into a chat that is not on screen changes nothing there.
         let redraw = shown
             || self.assistant.chat == Some(chat_id)
@@ -1404,9 +1410,6 @@ impl Workbench {
         if let Some(news) = news {
             self.notify_away(chat_id, news, window, cx);
         }
-        if follow {
-            self.scroll_chat_to_end(window);
-        }
         if redraw {
             cx.notify();
         }
@@ -1679,6 +1682,31 @@ pub(super) fn changed_elsewhere(
         .any(|(_, rows)| rows.iter().any(|c| c.path == path && !c.reverted))
 }
 
+/// The calls that go into the history, each with its line there. `keep`: the thoughts too.
+pub(super) fn tool_lines<'a>(
+    tools: &'a [ToolCard],
+    denied: &[agents::Denial],
+    keep: bool,
+) -> Vec<(&'a ToolCard, String)> {
+    tools
+        .iter()
+        // What was still thought about when the reply was stopped has no line.
+        .filter(|t| !t.summary.is_empty() && !t.is_todo() && (keep || !t.is_thought()))
+        .map(|t| {
+            let mark = if super::choices::is_skipped(&t.summary) {
+                ""
+            } else if denied.iter().any(|d| d.tool_use_id == t.id) {
+                REFUSED
+            } else if t.ok == Some(false) {
+                FAILED
+            } else {
+                ""
+            };
+            (t, format!("{}{mark}", t.summary))
+        })
+        .collect()
+}
+
 /// Puts `first` in front of `queue`, keeping both orders.
 pub(crate) fn put_first(queue: &mut Vec<Queued>, first: Vec<Queued>) {
     queue.splice(0..0, first);
@@ -1694,7 +1722,7 @@ const NO_REPLY: &str = "The assistant ended without a reply";
 const STOPPED: &str = "\n\n[stopped]";
 
 /// Ends a reply that the app was closed on.
-const CLOSED: &str = "\n\n[stopped: the app was closed]";
+pub(super) const CLOSED: &str = "\n\n[stopped: the app was closed]";
 
 /// Whether the user, or closing the app, ended this reply early.
 pub(crate) fn was_stopped(reply: &str) -> bool {
