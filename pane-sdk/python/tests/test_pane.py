@@ -495,6 +495,32 @@ class Program(ProgramTest):
         self.assertEqual(size(app.pictures["i"]), (7, 3))
 
 
+class Figures(ProgramTest):
+    def test_a_figure_looks_like_sennit(self):
+        try:
+            import matplotlib  # noqa: F401
+        except ImportError:
+            self.skipTest("matplotlib is not installed")
+        app = self.start("""
+            def draw():
+                fig = pane.figure(200)
+                ax = fig.subplots()
+                ax.plot([1, 2])
+                print("back", ax.get_facecolor() == fig.get_facecolor())
+                pane.picture("f", fig)
+                pane.show(pane.button("draw", on_click=draw), "drawn")
+            pane.show(pane.button("draw", on_click=draw))
+            pane.run()
+            """)
+        app.wait_for("draw")
+        app.size(1048, 900, 2.0)
+        app.click("draw")
+        app.wait_for("drawn")
+        data = app.pictures["f"]
+        self.assertEqual((int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")), (1000, 400))
+        self.assertIn("back True", "\n".join(app.log))
+
+
 class Changed(ProgramTest):
     CODE = """
         pane.show(pane.text("here"))

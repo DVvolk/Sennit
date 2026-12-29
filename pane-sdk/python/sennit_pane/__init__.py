@@ -36,6 +36,7 @@ from ._widgets import (  # noqa: E402
 _pane = _Pane()
 copy = _pane.copy
 data_dir = _pane.data_dir
+figure = _pane.figure
 folder = _pane.folder
 later = _pane.later
 lock = _pane.lock
