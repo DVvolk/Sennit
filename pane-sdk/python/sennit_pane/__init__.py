@@ -53,3 +53,26 @@ theme = _pane.theme
 title = _pane.title
 tool = _pane.tool
 value = _pane.value
+
+_app = None
+
+
+def __getattr__(name):
+    """`from sennit_pane import st` turns the program into a script that Sennit runs again and again.
+    The first time it does not return: from there on the script is run by `_script`."""
+    global _app
+    if name != "st":
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    if _app is None:
+        import os
+        import sys
+
+        from ._script import App
+
+        try:
+            _app = App(_pane, os.path.abspath(sys.modules["__main__"].__file__))
+            _app.start()
+        except AttributeError as e:  # would look as if there were no `st`
+            raise RuntimeError(e) from e
+        os._exit(0)
+    return _app.api

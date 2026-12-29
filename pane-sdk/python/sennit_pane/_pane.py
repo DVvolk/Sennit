@@ -57,6 +57,8 @@ class Pane:
         self._frame = self._unanswered = self._next_frame = None
         self._timers = []
         self._outdated = False
+        # A script notices changed files itself, and runs again.
+        self._own_watch = False
         # What went wrong since the agent last looked.
         self._errors = collections.deque(maxlen=3)
         self._count = itertools.count()
@@ -98,7 +100,8 @@ class Pane:
             self._write(ready)
             self._hello = hello
             threading.Thread(target=self._read, args=(lines,), daemon=True).start()
-            threading.Thread(target=self._watch, args=(_code.Code(),), daemon=True).start()
+            if not self._own_watch:
+                threading.Thread(target=self._watch, args=(_code.Code(),), daemon=True).start()
 
     def _watch(self, code):
         while not self._ended:

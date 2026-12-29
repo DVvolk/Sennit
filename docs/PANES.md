@@ -256,7 +256,7 @@ in the same reply. The user is asked in the chat the first time, when the comman
 program has to end for it.
 
 **Claude can also write a program.** It is told when a pane helps, reads a guide first
-(`crates/agents/src/pane_guide.md`) and hands over a title, a sentence for the user and one Python file. The
+(`crates/agents/src/pane_guide.md`, and `pane_drawing.md` for programs that move) and hands over a title, a sentence for the user and one Python file. The
 question in the chat shows all three. After a yes the program is saved in `pane-programs/<name>` in Sennit's data
 folder, with a copy of the Python helper, and opened. It is in the list under Settings like any other. Claude can
 change its file and reload it without asking again, and is told about it only in the project it was written for.

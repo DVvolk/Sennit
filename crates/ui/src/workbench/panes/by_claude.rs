@@ -509,7 +509,7 @@ impl Workbench {
         // Also when it did not start: then it is there to be fixed.
         let more = |text: &str| {
             format!(
-                "{text}\nIts name is {}. You wrote its code: {}. After a change to that file, call `open` with this name and `restart`.",
+                "{text}\nIts name is {}. You wrote its code: {}. A program that uses `st` loads changes of that file by itself; for others call `open` with this name and `restart`.",
                 call.name,
                 made::main_file(folder)
             )
