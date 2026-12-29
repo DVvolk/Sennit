@@ -8018,6 +8018,7 @@ dependencies = [
  "image",
  "lsp",
  "lsp-types",
+ "panes",
  "regex",
  "remote",
  "serde_json",

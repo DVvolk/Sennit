@@ -1,6 +1,7 @@
 //! Chat logic: sending, resuming vs. replaying, agent events, retry.
 use super::choices::ChoiceForm;
 use super::notify::News;
+use super::panes::servers::is_pane_rule;
 use super::{ActiveRun, ChangeRow, Queued, Status, ToolCard, Workbench};
 use crate::bridge;
 use agents::transcript::{self, Speaker, Turn};
@@ -734,6 +735,9 @@ impl Workbench {
             if let Some(look) = look {
                 Self::take_baseline(&this, chat_id, look, cx).await;
             }
+            let mut req = req;
+            // Removed when the run is over.
+            let _pane_tools = Self::add_pane_tools(&this, chat_id, provider, &mut req, cx).await;
             let started = {
                 let _guard = bridge::enter();
                 match quick {
@@ -817,6 +821,7 @@ impl Workbench {
     /// Saves what the user allowed from now on. Returns the rules for it.
     fn remember_choice(
         &mut self,
+        chat_id: i64,
         choice: Approval,
         calls: &[agents::Denial],
         account_id: i64,
@@ -835,10 +840,10 @@ impl Workbench {
             }
             rules.extend(calls.iter().filter_map(|d| d.everything_rule()));
         }
-        for rule in &rules {
+        for rule in rules.iter().filter(|r| !is_pane_rule(r)) {
             let _ = self.settings.add_tool(rule);
         }
-        self.settings.save_tools(&self.db);
+        self.keep_pane_rules(chat_id, &rules);
         self.apply_settings(window, cx);
         if choice == Approval::Everything {
             rules.extend(agents::free_tools(self.allow_edits));
@@ -875,7 +880,7 @@ impl Workbench {
             agents::Answer::Deny
         } else {
             let calls = std::slice::from_ref(&q.call);
-            let rules = self.remember_choice(choice, calls, account.id, window, cx);
+            let rules = self.remember_choice(chat_id, choice, calls, account.id, window, cx);
             agents::Answer::Allow { rules }
         };
         let mut sent = input.as_ref().is_some_and(|i| i.answer(&q, &answer));
@@ -936,7 +941,8 @@ impl Workbench {
                 rules.push(d.once_rule());
             }
         }
-        self.remember_choice(choice, &p.denials, p.account.id, window, cx);
+        rules.retain(|r| !is_pane_rule(r) || self.is_rule_of_given(chat_id, r));
+        self.remember_choice(chat_id, choice, &p.denials, p.account.id, window, cx);
         if p.worked_around && choice != Approval::Once {
             // Already done another way: only remember the answer for next time.
             self.send_next_queued(chat_id, window, cx);
@@ -1701,6 +1707,11 @@ pub(crate) fn with_attachments(text: &str, files: &[String]) -> String {
 }
 
 const ATTACHED_NOTE: &str = "\n\nAttached files (read them if they matter): ";
+
+/// Text from a program, made unable to attach files by itself.
+pub(crate) fn without_attached_note(text: &str) -> String {
+    text.replace(ATTACHED_NOTE.trim(), "Attached files:")
+}
 
 /// The attached files named in a message's closing note (see `with_attachments`).
 fn attached_files(text: &str) -> Vec<&str> {

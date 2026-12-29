@@ -9,11 +9,14 @@
 //! used while nothing else has those keys; what the user sets counts like any other change.
 use crate::workbench as wb;
 use gpui_kit::{
-    Action, App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, NoAction,
+    actions, Action, App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, NoAction,
     OperatingSystem,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
+
+/// Where the shortcuts of extensions work.
+const EXTENSION_KEYS: &str = "Workbench && !Terminal && !PaneCanvas";
 
 /// The settings key the user's changes are saved under.
 pub const SETTING: &str = "keybindings";
@@ -477,6 +480,14 @@ pub static COMMANDS: &[Command] = &[
         wb::ToggleZen
     ),
     cmd!(
+        "toggle_pane",
+        "Show or hide the program pane",
+        "View",
+        "",
+        false,
+        wb::TogglePane
+    ),
+    cmd!(
         "toggle_agent_view",
         "Switch between editor and agent view",
         "View",
@@ -594,6 +605,9 @@ pub static COMMANDS: &[Command] = &[
 pub fn command(id: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|c| c.id == id)
 }
+
+// Moves the keyboard from a canvas back to where it was. Fixed, so that there is always a way out.
+actions!(panes, [LeaveCanvas]);
 
 /// Runs an extension's command (`<extension id>.<name>`).
 #[derive(Debug, Clone, PartialEq, Action)]
@@ -814,6 +828,10 @@ impl Keymap {
         let terminal = KeyBindingContextPredicate::parse("Terminal")
             .ok()
             .map(Rc::new);
+        // A pane that a program draws itself.
+        let canvas = KeyBindingContextPredicate::parse("PaneCanvas")
+            .ok()
+            .map(Rc::new);
         // Editor commands work only while a code editor has the focus (so Ctrl+D still
         // reaches a shell, and the chat box keeps its own keys).
         let editor = KeyBindingContextPredicate::parse("Input && mode == editor")
@@ -838,10 +856,11 @@ impl Keymap {
             // The shell gets Ctrl+key itself (Cmd shortcuts on macOS do not collide).
             if c.terminal_passthrough && resolve(&keys).starts_with("ctrl-") {
                 out.extend(load(&keys, Box::new(NoAction), &terminal));
+                out.extend(load(&keys, Box::new(NoAction), &canvas));
             }
         }
-        // In a terminal every key an extension wants goes to the shell.
-        let outside_terminal = KeyBindingContextPredicate::parse("Workbench && !Terminal")
+        // In a terminal every key an extension wants goes to the shell, in a canvas to its program.
+        let outside_terminal = KeyBindingContextPredicate::parse(EXTENSION_KEYS)
             .ok()
             .map(Rc::new);
         for (id, s) in self.ext_shortcuts() {
@@ -852,7 +871,11 @@ impl Keymap {
         }
         for keys in ["tab", "shift-tab"] {
             out.extend(load(keys, Box::new(NoAction), &terminal));
+            out.extend(load(keys, Box::new(NoAction), &canvas));
         }
+        // The library copies selected text with it wherever the focus is.
+        out.extend(load(&resolve("secondary-c"), Box::new(NoAction), &canvas));
+        out.extend(load("shift-escape", Box::new(LeaveCanvas), &canvas));
         out
     }
 }
@@ -1193,12 +1216,18 @@ mod tests {
     }
 
     #[core::prelude::v1::test]
-    fn extension_shortcuts_leave_the_terminal_alone() {
-        let p = KeyBindingContextPredicate::parse("Workbench && !Terminal").unwrap();
+    fn extension_shortcuts_leave_the_terminal_and_a_canvas_alone() {
+        let p = KeyBindingContextPredicate::parse(EXTENSION_KEYS).unwrap();
         let ctx = |s: &str| gpui_kit::KeyContext::parse(s).unwrap();
         let editor = [ctx("Workbench"), ctx("Input mode=editor")];
         assert!(p.depth_of(&editor).is_some());
         assert!(p.depth_of(&[ctx("Workbench"), ctx("Terminal")]).is_none());
+        assert!(p.depth_of(&[ctx("Workbench"), ctx("PaneCanvas")]).is_none());
+    }
+
+    #[core::prelude::v1::test]
+    fn no_command_can_take_the_way_out_of_a_canvas() {
+        assert!(validate("shift-escape").is_err());
     }
 
     #[core::prelude::v1::test]

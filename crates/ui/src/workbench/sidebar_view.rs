@@ -907,7 +907,7 @@ impl Workbench {
     /// `TitleBar`.
     pub(crate) fn view_titlebar(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -921,6 +921,7 @@ impl Workbench {
             })
             .unwrap_or_else(|| "No folder open".into());
         let terminal_on = self.show_terminal && self.terminal.is_some();
+        let pane_on = self.pane_visible(window);
         let side_open = if self.agent_view.active {
             self.agent_view.changes
         } else {
@@ -1023,6 +1024,11 @@ impl Workbench {
                 icon_button("toggle-terminal", IconName::SquareTerminal, "Terminal")
                     .selected(terminal_on)
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx))),
+            )
+            .child(
+                icon_button("toggle-pane", IconName::Frame, "Toggle the program pane")
+                    .selected(pane_on)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_pane(window, cx))),
             )
             .child(
                 icon_button(

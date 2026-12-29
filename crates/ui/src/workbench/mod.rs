@@ -44,6 +44,7 @@ mod appearance;
 mod signature;
 pub(crate) use appearance::ResetAppearance;
 pub(crate) use blame::ToggleBlame;
+pub(crate) use panes::TogglePane;
 pub(crate) use save_as::{NewUntitledFile, SaveAs};
 pub(crate) use side_pane::SidePane;
 pub(crate) use signature::ParameterHints;
@@ -69,6 +70,7 @@ mod mcp_view;
 mod models;
 mod notify;
 mod palette;
+mod panes;
 mod pasted;
 mod project;
 mod proof_view;
@@ -786,6 +788,7 @@ pub struct Workbench {
     /// The side bar was closed with its bar's close button.
     pub(crate) sidebar_closed: bool,
     pub(crate) zen: Option<zen::Zen>,
+    pub(crate) panes: panes::Panes,
     pub(crate) bars: bars_view::Bars,
     pub(crate) looks: looks_view::Looks,
     pub(crate) project_look: looks_view::ProjectLook,
@@ -1310,6 +1313,7 @@ impl Workbench {
             sidebar_wanted: false,
             sidebar_closed: false,
             zen: None,
+            panes: panes::Panes::new(cx),
             bars,
             looks,
             project_look: Default::default(),
@@ -1456,6 +1460,11 @@ impl Workbench {
                 window,
                 cx,
             );
+        }
+        // Developer aid: `SENNIT_PANE="python demo.py"` starts that program in the pane.
+        #[cfg(debug_assertions)] // developer aid: compiled out of release builds
+        if let Ok(command) = std::env::var("SENNIT_PANE") {
+            this.start_pane(panes::Spec::from_line(&command), window, cx);
         }
         this.system_appearance(window.appearance(), cx);
         cx.observe_window_appearance(window, |this, window, cx| {
@@ -1655,6 +1664,7 @@ impl Render for Workbench {
         };
 
         let zen = self.zen_shown();
+        let main = self.beside_pane(main, window, cx);
         let rail = (!zen).then(|| self.view_rail(cx).into_any_element());
         // Without its title bar a window can only be left this way when it fills the screen.
         let titlebar = (!zen || !window.is_fullscreen())
@@ -1667,6 +1677,7 @@ impl Render for Workbench {
         let root = save_as::register(root, cx);
         let root = blame::register(root, cx);
         let root = zen::register(root, cx);
+        let root = panes::register(root, cx);
         symbols::register(
             appearance::register(signature::register(lsp_glue::register(root, cx), cx), cx),
             cx,
