@@ -88,7 +88,7 @@ mod keys_view;
 mod launch_chat;
 mod mcp_view;
 mod models;
-mod next_ideas;
+mod next_idea;
 mod notify;
 mod palette;
 mod pasted;
@@ -536,7 +536,9 @@ pub struct Workbench {
     /// Chats whose reply is to be the summary they go on from.
     pub(crate) summarizing: HashSet<i64>,
     /// What to write next, suggested after the last reply.
-    ideas: Option<next_ideas::Ideas>,
+    idea: Option<next_idea::Idea>,
+    /// The suggestion the message box shows now.
+    idea_shown: Option<String>,
     /// Which chat may use the mouse and keyboard.
     pub(crate) computer: computer::Computer,
     /// The assistant that floats on the screen.
@@ -983,7 +985,7 @@ impl Workbench {
             TextareaState::new(window, cx)
                 .auto_grow(2, 10)
                 .submit_on_enter(true)
-                .placeholder("Message…   Enter to send, Shift+Enter for a new line")
+                .placeholder(next_idea::PLACEHOLDER)
         });
         let scm_prompt_a = cx.new(|cx| InputState::new(window, cx));
         let scm_prompt_b = cx.new(|cx| InputState::new(window, cx));
@@ -1213,7 +1215,8 @@ impl Workbench {
             chat_modes,
             planning: false,
             summarizing: HashSet::new(),
-            ideas: None,
+            idea: None,
+            idea_shown: None,
             computer: Default::default(),
             voice: Default::default(),
             assistant: Default::default(),

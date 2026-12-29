@@ -531,8 +531,8 @@ A reply's figures are stored with the message (`messages.ms`, `tokens_*`), the w
 
 It is told from a subagent's chat by its first message (`is_opinion`) and cannot be written to either: its own history lacks the main chat, which a new session would need. Asking again starts another one. Questions about commands show in its bar. "Use in main chat" only fills the message box there. Deleting the main chat ends the run (`forget_subagents`).
 
-### Suggested messages
-`workbench/next_ideas.rs`, setting `suggest_next`. After a reply that ended well in the chat on screen, `claude::complete` asks Haiku on the account that replied, with the last message and the reply, both cut to a limit, and no tools or session. Only Claude accounts have such a small helper; a chat on another provider is never sent to a Claude account for this. The suggestions belong to one reply (`Ideas::after`), are not stored, and show with the next steps (`Workbench::next`). If the request fails, nothing shows.
+### The suggested message
+`workbench/next_idea.rs`, setting `suggest_next`. After a reply that ended well in the chat on screen, `claude::complete` asks Haiku on the account that replied, with the last message and the reply, both cut to a limit, and no tools or session. Only Claude accounts have such a small helper; a chat on another provider is never sent to a Claude account for this. The suggestion belongs to one reply (`Idea::after`) and is not stored. It is shown as the placeholder of the message box, which `show_idea` keeps up to date on every render, and Tab takes it (`take_idea`, after the list for `@` and `/`). If the request fails, the box looks as always.
 
 ### Queue and "send now"
 

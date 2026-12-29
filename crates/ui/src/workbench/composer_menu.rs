@@ -896,6 +896,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.show_idea(window, cx);
         let list = self
             .composer_menu(window, cx)
             .map(|menu| self.menu_view(menu, cx));
@@ -917,7 +918,7 @@ impl Workbench {
                 }
             }))
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
-                if this.composer_pick(true, window, cx) {
+                if this.composer_pick(true, window, cx) || this.take_idea(window, cx) {
                     cx.stop_propagation();
                 }
             }))

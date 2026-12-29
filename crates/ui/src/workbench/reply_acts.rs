@@ -37,8 +37,6 @@ struct Next {
     changed: bool,
     /// The command that runs the tests.
     test: Option<String>,
-    /// Suggested messages.
-    ideas: Vec<String>,
 }
 
 /// A code block about to change a file, shown for the user to agree to.
@@ -735,8 +733,7 @@ impl Workbench {
         let stopped = super::chat::was_stopped(&last.content);
         let changed = self.shown_changes().iter().any(|c| !c.reverted);
         let plan = self.waiting_plan().is_some();
-        let ideas = self.ideas_after(last.id).to_vec();
-        if !stopped && !changed && !plan && ideas.is_empty() {
+        if !stopped && !changed && !plan {
             return None;
         }
         Some(Next {
@@ -744,7 +741,6 @@ impl Workbench {
             plan,
             changed,
             test: changed.then(|| self.test_command(window, cx)).flatten(),
-            ideas,
         })
     }
 
@@ -795,12 +791,6 @@ impl Workbench {
                 ));
             }
         }
-        for idea in next.ideas {
-            let label = format!("Write: {idea}");
-            rows.push(Pick::new(IconName::Sparkles, label, move |this, w, cx| {
-                this.use_idea(&idea, w, cx)
-            }));
-        }
         rows
     }
 
@@ -815,7 +805,6 @@ impl Workbench {
             plan,
             changed,
             test,
-            ideas,
         } = self.next(window, cx)?;
         let step = |id: &'static str, icon: IconName, label: &'static str| {
             Button::new(id)
@@ -866,7 +855,6 @@ impl Workbench {
                 );
             }
         }
-        row = row.children(super::next_ideas::buttons(ideas, cx));
         Some(row.into_any_element())
     }
 

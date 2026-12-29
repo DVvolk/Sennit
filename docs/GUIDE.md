@@ -133,9 +133,9 @@ pick the account, and it uses that account's limits. It gets the chat up to ther
 answers in a chat of its own below this one in the list. "Use in main chat" puts its answer in your message box, so you can add
 to it before you send it. Also in All commands, for the last reply.
 
-**Suggested messages.** With "Suggest what to write next" on in Settings (it is off by default), up to three next messages show
-above the message box after a reply. Click one to put it there; nothing is sent by itself. This works in chats on a Claude
-account and costs that account one more small request per reply, to its Haiku model.
+**A suggested message.** With "Suggest what to write next" on in Settings (it is off by default), the empty message box shows
+a next message in grey after a reply. Tab takes it, so you can change it or press Enter to send it; just start typing to
+ignore it. This works in chats on a Claude account and costs that account one more small request per reply, to its Haiku model.
 
 The chat also works without a mouse. Every shortcut can be changed in Settings:
 
