@@ -736,6 +736,10 @@ impl Workbench {
                 Self::take_baseline(&this, chat_id, look, cx).await;
             }
             let mut req = req;
+            if provider == Provider::Claude {
+                // Without it Claude would be refused things instead of waiting for the user.
+                let _ = bridge::run(agents::claude::probe()).await;
+            }
             // Removed when the run is over.
             let _pane_tools = Self::add_pane_tools(&this, chat_id, provider, &mut req, cx).await;
             let started = {
