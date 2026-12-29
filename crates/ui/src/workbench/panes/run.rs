@@ -115,6 +115,9 @@ impl Workbench {
         self.panes.shown = true;
         self.panes.area.over = true;
         cx.notify();
+        if self.refuse_remote() {
+            return;
+        }
         if self.panes.running.as_ref().is_some_and(|r| !r.ended()) {
             // It may hold on to its files until it is gone.
             self.stop_pane(cx);
@@ -158,6 +161,7 @@ impl Workbench {
         let mut running = Running {
             title: spec.title.clone(),
             folder: folder.clone(),
+            project: self.project(),
             program: None,
             ready: false,
             stuck: false,
@@ -350,7 +354,12 @@ impl Workbench {
                         }
                     }
                 }
-                FromProgram::Title { title } => r.title = title,
+                FromProgram::Title { title } => {
+                    r.title = ::panes::manifest::clean_title(&title);
+                    if r.title.is_empty() {
+                        r.title.clone_from(&r.spec.title);
+                    }
+                }
                 FromProgram::View { root } => {
                     r.kept.new_view(&root);
                     r.view = Some(root);
@@ -384,6 +393,10 @@ impl Workbench {
             },
             Event::Unusable { why, line, seq } => {
                 r.log(&format!("{why}: {line}"));
+                if r.view.is_none() && r.canvas.is_none() {
+                    r.note.clone_from(&why);
+                    cx.notify();
+                }
                 self.panes.send(ToProgram::Error { text: why });
                 if let Some(seq) = seq {
                     self.panes.send(ToProgram::Drawn { seq, shown: false });
@@ -402,12 +415,20 @@ impl Workbench {
                 r.starting = false;
                 // Why the app ended it says more.
                 if !std::mem::take(&mut r.stopping) {
-                    r.note = why;
+                    // Often what went wrong, such as the end of a Python traceback.
+                    r.note = match r.log.back() {
+                        Some(line) => {
+                            let line: String = line.trim().chars().take(300).collect();
+                            format!("{why}\n{line}")
+                        }
+                        None => why,
+                    };
                 }
-                if let Some(next) = self.panes.next.take() {
-                    self.start_pane_now(next, window, cx);
-                } else if r.folder != self.workspace {
-                    self.panes.running = None;
+                match self.panes.next.take() {
+                    Some(next) if self.may_still_start(&next) => {
+                        self.start_pane_now(next, window, cx)
+                    }
+                    _ => self.clear_ended_pane(),
                 }
             }
         }

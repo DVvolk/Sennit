@@ -17,13 +17,10 @@ pub(super) struct Offer {
     picture: Option<Arc<RenderImage>>,
 }
 
-/// Characters that nobody sees but Claude would read, or that turn the direction of text. The two
-/// joiners stay: some languages and emoji need them.
+/// What does not go into a message: nobody sees it, but Claude would read it. The two joiners stay:
+/// some languages and emoji need them.
 fn hidden(c: char) -> bool {
-    (c.is_control() && c != '\n' && c != '\t')
-        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
-            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
-            | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
+    ::panes::manifest::hidden(c) && !matches!(c, '\n' | '\t' | '\u{200c}' | '\u{200d}')
 }
 
 /// The text as it may go into a message.

@@ -667,9 +667,12 @@ bytes; [PANES.md](PANES.md) describes them for authors. The `panes` crate runs t
   it waits for the app's process. Elsewhere it leads a process group and checks twice a second whether the app is still its parent; stop the **group**, never
   the guard alone. How the program ended comes back as a marked line on stderr. It is started from `current_exe()`, not from the AppImage file.
 - **Stopping:** `bye`, then 2 s. On quit all programs together get 150 ms (`end_all`), as gpui allows quit handlers only 200 ms; the guards end the rest.
-- **What may start** (`card.rs`): the list is the setting `pane_programs`, with the command the user agreed to (`Saved::approved`). The command is worked out
+- **What may start** (`card.rs`, `command.rs`): the list is the setting `pane_programs`, with the command the user agreed to (`Saved::approved`). The command is worked out
   again before every start and compared; another one brings the question back. Exactly the command that was shown is saved and started.
   `pane_open:<project>` remembers the last program of a project. Nothing is read from the project itself.
+  Another window is another process, so the list is read from the database before every change and start, and one entry is changed in one transaction
+  (`Db::update_setting`, `saved::change`). A command may not name a file that would be looked up in the open project. `Shown` decides what happens to the
+  program on a project switch and on Restart.
 - **Canvas** (`canvas.rs`): every `frame` gets one `drawn`, also when it was skipped or unusable. It is sent after the window was presented, and says
   `shown: false` for a frame of another size, although that is drawn. Its key context `PaneCanvas` gives up the same shortcuts as the terminal.
 - **After input:** `offer`, `open_file` and `copy` work for 1 s after the user did something in the pane (`Panes::send` notes it).
@@ -679,8 +682,16 @@ app runs and replaced when the command changes. `Case::gets_tools` decides who g
 not the assistant, while the program that was started for this project is ready. Such a run gets a config file of its own with the user's MCP servers and
 `pane-<name>`, written just before the CLI starts to `<data>/mcp/runs/<random>/<random>.json` (mode 0600 on Linux and macOS) and passed with `--mcp-config`. So the token is never on a
 command line. The file is removed when the run ends and the folder when the app quits; a lock file in it tells the next start which folders were left by a crash.
-Names that start with `pane-` are reserved. If a server with the pane's name exists anyway, also in the project's `.mcp.json`, the run goes without the tools and the chat
-says so, because permissions go by name. They are taken back when the command changes or the program is removed (`forget_pane_permission`).
+Names that start with `pane-` are reserved. If a server with the pane's name exists anyway, also in a `.mcp.json` of the project or the folders above it or in the chat's own `--mcp-config`, the run goes without the tools and the chat
+says so.
+
+Permissions go by name, and any project can bring a server with the name of a pane. So every run starts without rules for `mcp__pane-*`
+(`take_pane_rules`), and only one that really got the pane's server gets the rules for it back. Saved ones count only if the database still has them and
+the program runs with the command in the list. "Always allow" is saved only when the question came from a run that had the pane's server; otherwise it holds
+for that run alone. The rules are taken back in the database when the command changes or the program is removed (`forget_pane_permission`). Every window has
+its own copy of the list of rules, so it is saved as changes to what is stored (`Settings::change_tools`), not as a whole.
+`Panes::given` remembers the server each chat's last run got. The mark in the header (`tools_mark`) comes from it: a run kept alive for background work does not
+get tools later, and is ended with a click there, so that the next message starts one that has them.
 
 Debug builds start a program in the pane with `SENNIT_PANE="python demo.py"`, without asking.
 

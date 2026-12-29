@@ -75,8 +75,11 @@ start. If the command changed, the user is asked again.
 writes out the full path of what belongs to the program:
 
 - the program itself, if it is a relative path or a file in the folder. Any other name is looked up on `PATH`;
-- arguments that start with `./` (on Windows also `.\`). So write `./counter.py`: plain `counter.py`
-  would be a file of the open project.
+- arguments that start with `./` (on Windows also `.\`). So write `./counter.py`. Plain `counter.py` would be
+  a file of the open project, so it is refused if the folder has something of that name.
+
+`python -m name` looks in the open project first. It works, but the question warns that a project could bring its
+own `name`. Prefer a file with `./`.
 
 Neither may lead out of the folder with `..`. There is no shell: no `&&`, no `~`, no variables.
 
@@ -91,6 +94,7 @@ Neither may lead out of the folder with `..`. There is no shell: no `&&`, no `~`
 - **Hidden** is not stopped. After `hidden` there is no need to draw; `shown` tells when to go on.
 - **Start again** (the arrow in the pane) is a new process: send everything again. The token and,
   if it is still free, the port of its tools stay the same.
+- **A project on a server** (SSH): no program starts there.
 - **Another project:** the program is stopped. The new project gets the program that was last used
   there, at once if "Start with project" is on, otherwise when the user opens the pane.
 - **Two windows** can run the same program at the same time, with the same `data_dir`.
@@ -243,7 +247,7 @@ The helper adds a tool `look`, which gives Claude what the user sees. In another
 - Never log the token or pass it on.
 
 Claude knows the server as `pane-<name>`, and asks before it uses the tools unless the user allowed
-them. That permission ends when the command changes or the program is removed.
+them. That permission is for this program only and ends when the command changes or the program is removed.
 
 **Who gets them:** chats with Claude that belong to the open project and work in its folder. Not: Cursor
 and OpenAI, attempts, the assistant on screen, chats of other projects, folders on a server. The
@@ -308,7 +312,8 @@ stdin. With `"bytes": N` in a message from the program, exactly N raw bytes foll
 | | |
 |---|---|
 | A line | 1 MB |
-| A view | 2,000 widgets, 32 deep |
+| A view | 2,000 widgets, 16 deep |
+| All Markdown in a view | 1,000 lines, 100,000 bytes, lists and quotes 50 deep |
 | A table | 5,000 rows |
 | A slider | `min` below `max`, `step` above 0 |
 | A picture or frame | 1 to 4096 pixels on each side; PNG and JPEG 16 MB |

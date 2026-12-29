@@ -3,13 +3,17 @@
 mod area;
 mod canvas;
 mod card;
+mod command;
+mod log;
 mod offer;
 mod run;
 pub(super) mod servers;
+mod settings_card;
 mod widgets;
 
 use super::Workbench;
 use ::panes::{Format, PointerKind, Program, ToProgram, Widget};
+use agents::mcp::McpServer;
 use gpui_kit::*;
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
@@ -33,10 +37,18 @@ pub(crate) struct Spec {
 }
 
 impl Spec {
+    /// The name of the program of `SENNIT_PANE`, which none in the list can have.
+    const DEV: &str = "-test";
+
+    /// Whether it is that one: it is not in the list and starts without asking.
+    fn is_dev(&self) -> bool {
+        cfg!(debug_assertions) && self.name == Self::DEV
+    }
+
     #[cfg(debug_assertions)] // developer aid: compiled out of release builds
     pub(crate) fn from_line(line: &str) -> Self {
         Self {
-            name: "test".into(),
+            name: Self::DEV.into(),
             title: "Test".into(),
             command: line.split_whitespace().map(str::to_owned).collect(),
         }
@@ -61,6 +73,8 @@ struct Running {
     spec: Spec,
     /// The project it was started for.
     folder: Option<PathBuf>,
+    /// The same as `Workbench::project` names it, with the server it is on.
+    project: Option<String>,
     program: Option<Program>,
     /// It said so with its first message.
     ready: bool,
@@ -108,6 +122,8 @@ pub(crate) struct Panes {
     access: HashMap<String, Access>,
     programs: card::Programs,
     files: servers::RunFiles,
+    /// The server that the last run of a chat got.
+    given: HashMap<i64, McpServer>,
     /// When the user last did something in the pane.
     input: Cell<Option<Instant>>,
 }
@@ -131,6 +147,7 @@ impl Panes {
             access: HashMap::new(),
             programs: Default::default(),
             files,
+            given: HashMap::new(),
             input: Cell::new(None),
         }
     }

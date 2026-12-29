@@ -1,16 +1,22 @@
 //! The tools of the program in the pane, for the chats that work in the open project: an MCP
 //! server that only its own runs of Claude are told about, each through a file of its own.
 use super::super::{project, Workbench};
-use super::Panes;
+use super::card::LIST_KEY;
+use super::{Panes, Spec};
+use crate::settings;
+use crate::widgets::icon_button;
 use ::panes::manifest::server_name;
+use ::panes::saved;
 use agents::mcp::{self, McpServer, Transport};
 use agents::RunRequest;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::*;
 use gpui_kit::*;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use store::Provider;
+use store::{Db, Provider};
 
 /// What the names of the panes' servers start with. No other server may take one.
 const RESERVED: &str = "pane-";
@@ -83,15 +89,15 @@ fn server(name: &str, port: u16, token: &str) -> McpServer {
 }
 
 /// The user's servers and the pane's. An error if the user has one of that name, also when it is
-/// off: what was allowed for that one would count for the pane. `project`: those of the project's
-/// own `.mcp.json`, which Claude reads itself.
+/// off: what was allowed for that one would count for the pane. `others`: the names of those Claude
+/// finds elsewhere.
 fn with_pane(
     mut servers: Vec<McpServer>,
-    project: &[McpServer],
+    others: &[String],
     pane: McpServer,
 ) -> Result<Vec<McpServer>, String> {
-    let taken = |s: &McpServer| s.name.eq_ignore_ascii_case(&pane.name);
-    if servers.iter().chain(project).any(taken) {
+    let mut names = servers.iter().map(|s| &s.name).chain(others);
+    if names.any(|name| name.eq_ignore_ascii_case(&pane.name)) {
         return Err(format!("there is another MCP server named {}", pane.name));
     }
     servers.push(pane);
@@ -198,11 +204,32 @@ impl Drop for RunFile {
     }
 }
 
-/// The servers a project brings along for Claude.
-fn servers_of_project(folder: &Path) -> Vec<McpServer> {
-    fs::read_to_string(folder.join(".mcp.json"))
-        .map(|text| mcp::discover::parse_servers(&text, "mcpServers"))
+/// The names of the servers in a config for Claude.
+fn names_in(config: &str) -> Vec<String> {
+    serde_json::from_str::<serde_json::Value>(config)
+        .ok()
+        .and_then(|c| Some(c["mcpServers"].as_object()?.keys().cloned().collect()))
         .unwrap_or_default()
+}
+
+/// The names of the servers that Claude gets from the project (`.mcp.json`, also of the folders
+/// above) and from the options the chat was started with.
+fn other_servers(cwd: &Path, args: &[String]) -> Vec<String> {
+    let read = |path: PathBuf| fs::read_to_string(path).unwrap_or_default();
+    let project = cwd.ancestors().map(|d| read(d.join(".mcp.json")));
+    let options = args.iter().filter_map(|a| a.strip_prefix("--mcp-config="));
+    let options = options.map(|c| match c.trim_start().starts_with('{') {
+        true => c.to_string(),
+        false => read(cwd.join(c)),
+    });
+    project.chain(options).flat_map(|c| names_in(&c)).collect()
+}
+
+/// Whether a rule allows tools of a program in the pane, whichever.
+pub(crate) fn is_pane_rule(rule: &str) -> bool {
+    const TOOLS: &str = "mcp__";
+    let start = rule.get(..TOOLS.len());
+    start.is_some_and(|s| s.eq_ignore_ascii_case(TOOLS)) && is_reserved(&rule[TOOLS.len()..])
 }
 
 /// Whether a rule allows tools of this program.
@@ -210,6 +237,46 @@ fn is_rule_for(rule: &str, name: &str) -> bool {
     rule.strip_prefix("mcp__")
         .and_then(|r| r.strip_prefix(server_name(name).as_str()))
         .is_some_and(|rest| rest.is_empty() || rest.starts_with("__"))
+}
+
+/// Takes the permissions for panes out of a request. They go by name, and any project can bring a
+/// server with the name of a pane.
+fn take_pane_rules(req: &mut RunRequest) -> Vec<String> {
+    req.extra_args.retain(|a| {
+        let a = a.to_ascii_lowercase();
+        !(a.starts_with("--allowedtools=") && a.contains(&format!("mcp__{RESERVED}")))
+    });
+    let (taken, rest) = std::mem::take(&mut req.allowed_tools)
+        .into_iter()
+        .partition(|r| is_pane_rule(r));
+    req.allowed_tools = rest;
+    taken
+}
+
+/// Those of the taken rules that a run with this program gets back. `ours` are the saved ones as
+/// this window knows them, `stored` as they are now, which is what counts. The others were allowed
+/// for this run only.
+fn rules_back(taken: Vec<String>, name: &str, ours: &[String], stored: &[String]) -> Vec<String> {
+    taken
+        .into_iter()
+        .filter(|r| is_rule_for(r, name) && (stored.contains(r) || !ours.contains(r)))
+        .collect()
+}
+
+/// Whether the program in the list is still this one. Another window may have changed it.
+fn is_agreed(db: &Db, spec: &Spec) -> bool {
+    let list = db.get_setting(LIST_KEY).ok().flatten();
+    let (list, _) = saved::read(&list.unwrap_or_default());
+    let entry = list.iter().find(|s| s.name == spec.name);
+    entry.is_some_and(|s| s.is_approved(&spec.command))
+}
+
+/// The saved rules, if they are for this program.
+fn stored_rules(db: &Db, spec: &Spec) -> Vec<String> {
+    if !is_agreed(db, spec) {
+        return Vec::new();
+    }
+    settings::tool_list(db.get_setting(settings::TOOLS_KEY).ok().flatten())
 }
 
 impl Panes {
@@ -240,8 +307,9 @@ impl Workbench {
         case.gets_tools().then(|| self.panes.server()).flatten()
     }
 
-    /// Call right before a run starts: gives it the tools of the pane, if they are for its chat.
-    /// Keep the result until the run is over.
+    /// Call right before a run starts, whatever its chat: gives it the tools of the pane, if they
+    /// are for that chat, and what the user allowed for them only then. Keep the result until the
+    /// run is over.
     pub(crate) async fn add_pane_tools(
         this: &WeakEntity<Self>,
         chat_id: i64,
@@ -249,45 +317,142 @@ impl Workbench {
         req: &mut RunRequest,
         cx: &mut AsyncWindowContext,
     ) -> Option<RunFile> {
+        // First, so that no way out of here leaves them in.
+        let taken = take_pane_rules(req);
         let cwd = req.cwd.clone()?;
         let (pane, servers, files) = this
             .update(cx, |this, _| {
+                this.panes.given.remove(&chat_id);
                 let pane = this.pane_server_for(chat_id, provider, &cwd)?;
                 Some((pane, this.mcp.servers.clone(), this.panes.files.clone()))
             })
             .ok()
             .flatten()?;
+        let (folder, args, new) = (cwd.clone(), req.extra_args.clone(), pane.clone());
         let written = cx
             .background_spawn(async move {
-                let servers = with_pane(servers, &servers_of_project(&cwd), pane)?;
+                let servers = with_pane(servers, &other_servers(&folder, &args), new)?;
                 files.write(&servers).map_err(|e| e.to_string())
             })
             .await;
-        match written {
-            Ok(file) => {
-                file.give_to(req);
-                Some(file)
-            }
-            Err(why) => {
-                this.update(cx, |this, cx| {
+        this.update(cx, |this, cx| {
+            cx.notify();
+            match written {
+                Ok(file) => {
+                    // It may have been stopped or changed meanwhile.
+                    if this.pane_server_for(chat_id, provider, &cwd).as_ref() != Some(&pane) {
+                        return None;
+                    }
+                    let spec = &this.panes.running.as_ref()?.spec;
+                    let ours = &this.settings.allowed_tools;
+                    let stored = stored_rules(&this.db, spec);
+                    let back = rules_back(taken, &spec.name, ours, &stored);
+                    req.allowed_tools.extend(back);
+                    file.give_to(req);
+                    this.panes.given.insert(chat_id, pane);
+                    Some(file)
+                }
+                Err(why) => {
                     let text = format!("Claude does not have the tools of the pane: {why}.");
                     this.chat_notice(chat_id, text);
-                    cx.notify();
-                })
-                .ok();
-                None
+                    None
+                }
             }
-        }
+        })
+        .ok()
+        .flatten()
     }
 
-    /// Takes back what the user allowed for the tools of a program. For when it is removed or its
-    /// command changes: the yes was for the program before.
-    pub(super) fn forget_pane_permission(&mut self, name: &str) {
-        self.settings
-            .allowed_tools
-            .retain(|rule| !is_rule_for(rule, name));
-        self.settings.save_tools(&self.db);
+    /// Whether a rule from the last run of a chat is for the program that is in the pane now. If
+    /// not, it was for another server of that name.
+    pub(crate) fn is_rule_of_given(&self, chat_id: i64, rule: &str) -> bool {
+        let Some(r) = &self.panes.running else {
+            return false;
+        };
+        let given = self.panes.given.get(&chat_id);
+        given.is_some() && given == self.panes.server().as_ref() && is_rule_for(rule, &r.spec.name)
     }
+
+    /// Saves the rules for tools of the pane, and what else changed in the list of rules.
+    pub(crate) fn keep_pane_rules(&mut self, chat_id: i64, rules: &[String]) {
+        let mut rules = rules.to_vec();
+        rules.retain(|r| self.is_rule_of_given(chat_id, r));
+        let spec = self.panes.running.as_ref().map(|r| &r.spec);
+        self.settings.change_tools(&self.db, |list| {
+            if spec.is_some_and(|spec| is_agreed(&self.db, spec)) {
+                let new = rules.iter().filter(|r| !list.contains(r)).cloned();
+                let new: Vec<String> = new.collect();
+                list.extend(new);
+            }
+        });
+    }
+
+    /// Takes back what the user allowed for the tools of a program, in every window. For when it is
+    /// removed or its command changes: the yes was for the program before.
+    pub(super) fn forget_pane_permission(&mut self, name: &str) {
+        self.settings.change_tools(&self.db, |list| {
+            list.retain(|rule| !is_rule_for(rule, name))
+        });
+    }
+
+    /// Whether the Claude at work in the chat on screen has the tools.
+    fn tools_mark(&self) -> Option<Mark> {
+        let chat = self.current?;
+        let run = self.runs.get(&chat)?;
+        let pane = self.pane_server_for(chat, run.account.provider, &run.cwd)?;
+        Some(if self.panes.given.get(&chat) == Some(&pane) {
+            Mark::Has
+        } else if run.waiting {
+            Mark::Restart
+        } else {
+            Mark::Later
+        })
+    }
+
+    /// The mark in the header of the pane.
+    pub(super) fn view_tools_mark(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let mark = match self.tools_mark()? {
+            Mark::Has => icon_button(
+                "pane-tools",
+                IconName::Bot,
+                "Claude in this chat has the tools of this program",
+            )
+            .text_color(theme.success),
+            Mark::Later => icon_button(
+                "pane-tools",
+                IconName::Unplug,
+                "Claude began this reply without the tools of this program",
+            )
+            .text_color(theme.muted_foreground),
+            Mark::Restart => icon_button(
+                "pane-tools",
+                IconName::Unplug,
+                "Claude does not have the tools of this program. Click to end its background work: \
+                 it starts again with them at your next message",
+            )
+            .text_color(theme.warning)
+            .on_click(cx.listener(|this, _, _, cx| {
+                // What is on screen may have changed since it was drawn.
+                if let (Some(Mark::Restart), Some(chat)) = (this.tools_mark(), this.current) {
+                    this.stop_chat(chat, cx);
+                }
+            })),
+        };
+        Some(mark.into_any_element())
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Mark {
+    Has,
+    /// A reply is being written without them.
+    Later,
+    /// Only background work goes on, without them.
+    Restart,
 }
 
 #[cfg(test)]
@@ -306,6 +471,27 @@ mod tests {
             },
             enabled,
             trusted: true,
+        }
+    }
+
+    fn request(allowed: &[&str]) -> RunRequest {
+        RunRequest {
+            config_dir: PathBuf::new(),
+            prompt: "hi".into(),
+            resume: None,
+            cwd: None,
+            allow_edits: false,
+            model: None,
+            effort: None,
+            allowed_tools: allowed.iter().map(|r| r.to_string()).collect(),
+            ask: true,
+            approved_removals: vec![],
+            allow_shell: false,
+            instructions: String::new(),
+            mcp_config: None,
+            mcp_own: vec![],
+            extra_args: vec![],
+            images: vec![],
         }
     }
 
@@ -380,21 +566,105 @@ mod tests {
                 let mine = vec![own(name, on)];
                 assert!(with_pane(mine, &[], server("tutor", 1, TOKEN)).is_err());
             }
-            let project = [own(name, true)];
-            assert!(with_pane(vec![], &project, server("tutor", 1, TOKEN)).is_err());
+            assert!(with_pane(vec![], &[name.into()], server("tutor", 1, TOKEN)).is_err());
         }
         let near = vec![own("tutor", true), own("pane-tutor2", true)];
         assert!(with_pane(near, &[], server("tutor", 1, TOKEN)).is_ok());
     }
 
     #[core::prelude::v1::test]
-    fn servers_of_the_project_are_read() {
+    fn servers_from_elsewhere_are_known_by_name() {
         let d = scratch("pane-project-servers");
-        assert!(servers_of_project(&d).is_empty());
-        let text = r#"{"mcpServers":{"pane-tutor":{"command":"x"}}}"#;
-        fs::write(d.join(".mcp.json"), text).unwrap();
-        assert_eq!(servers_of_project(&d)[0].name, "pane-tutor");
+        let inner = d.join("a").join("b");
+        fs::create_dir_all(&inner).unwrap();
+        let config = |name: &str| format!(r#"{{"mcpServers":{{"{name}":{{}}}}}}"#);
+        let found = |args: &[String]| other_servers(&inner, args);
+        assert!(found(&["--mcp-config=missing.json".into()]).is_empty());
+        fs::write(d.join(".mcp.json"), config("pane-above")).unwrap();
+        fs::write(inner.join(".mcp.json"), config("pane-here")).unwrap();
+        fs::write(inner.join("x.json"), config("pane-file")).unwrap();
+        let args = [
+            "--mcp-config=x.json".into(),
+            format!("--mcp-config={}", config("pane-text")),
+        ];
+        let all = ["pane-here", "pane-above", "pane-file", "pane-text"];
+        assert_eq!(found(&args), all);
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[core::prelude::v1::test]
+    fn no_run_starts_with_permission_for_a_pane() {
+        #[rustfmt::skip]
+        let table = [
+            ("mcp__pane-tutor", true),
+            ("mcp__pane-tutor__run", true),
+            ("mcp__pane-tutor__run(x)", true),
+            ("MCP__Pane-Tutor__run", true),
+            ("mcp__pane-", true),
+            ("mcp__panel__run", false),
+            ("mcp__github__pane-tutor", false),
+            ("mcp__github", false),
+            ("Bash(ls:*)", false),
+            ("Read", false),
+        ];
+        for (rule, pane) in table {
+            let mut req = request(&[rule]);
+            assert_eq!(take_pane_rules(&mut req).len(), pane as usize, "{rule}");
+            assert_eq!(req.allowed_tools.is_empty(), pane, "{rule}");
+        }
+        let mut req = request(&[]);
+        req.extra_args = vec![
+            "--allowedTools=Edit".into(),
+            "--allowedTools=Edit,mcp__pane-tutor".into(),
+        ];
+        take_pane_rules(&mut req);
+        assert_eq!(req.extra_args, ["--allowedTools=Edit"]);
+    }
+
+    #[core::prelude::v1::test]
+    fn a_run_gets_back_only_what_counts_for_its_pane() {
+        let (whole, tool) = ("mcp__pane-tutor", "mcp__pane-tutor__run");
+        #[rustfmt::skip]
+        let table = [
+            // rule, in this window's copy, still stored, given back
+            ("saved", whole, true, true, true),
+            ("saved for one tool", tool, true, true, true),
+            ("taken back in another window", tool, true, false, false),
+            ("allowed for this run only", tool, false, false, true),
+            ("another program", "mcp__pane-tutor2__run", true, true, false),
+            ("another program, this run only", "mcp__pane-map", false, false, false),
+            ("other letters", "mcp__pane-Tutor", true, true, false),
+        ];
+        for (what, rule, ours, stored, back) in table {
+            let list = |on: bool| if on { vec![rule.to_string()] } else { vec![] };
+            let got = rules_back(vec![rule.into()], "tutor", &list(ours), &list(stored));
+            assert_eq!(!got.is_empty(), back, "{what}");
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn stored_rules_are_for_the_command_the_user_agreed_to() {
+        let db = Db::open_in_memory().unwrap();
+        let spec = |command: &str| Spec {
+            name: "tutor".into(),
+            title: "Tutor".into(),
+            command: vec![command.into()],
+        };
+        db.set_setting(settings::TOOLS_KEY, "mcp__pane-tutor")
+            .unwrap();
+        // Not in the list, or removed in another window.
+        assert!(stored_rules(&db, &spec("a")).is_empty());
+        let program = ::panes::Saved {
+            name: "tutor".into(),
+            title: "Tutor".into(),
+            source: ::panes::Source::Command(vec!["a".into()]),
+            on: true,
+            approved: Some(vec!["a".into()]),
+        };
+        let list = saved::write(&[program], &[]).unwrap();
+        db.set_setting(LIST_KEY, &list).unwrap();
+        assert_eq!(stored_rules(&db, &spec("a")), ["mcp__pane-tutor"]);
+        assert!(stored_rules(&db, &spec("b")).is_empty());
     }
 
     #[core::prelude::v1::test]
@@ -439,24 +709,7 @@ mod tests {
         let files = RunFiles::new(&d);
         let all = with_pane(vec![own("github", true)], &[], server("tutor", 4711, TOKEN)).unwrap();
         let file = files.write(&all).unwrap();
-        let mut req = RunRequest {
-            config_dir: d.clone(),
-            prompt: "hi".into(),
-            resume: None,
-            cwd: None,
-            allow_edits: false,
-            model: None,
-            effort: None,
-            allowed_tools: vec![],
-            ask: true,
-            approved_removals: vec![],
-            allow_shell: false,
-            instructions: String::new(),
-            mcp_config: None,
-            mcp_own: vec![],
-            extra_args: vec![],
-            images: vec![],
-        };
+        let mut req = request(&[]);
         file.give_to(&mut req);
         assert_eq!(req.mcp_config.as_ref(), Some(&file.0));
         // The command line is made of nothing else.

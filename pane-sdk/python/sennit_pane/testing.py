@@ -435,7 +435,7 @@ def _check_widgets(root):
         nonlocal count
         count += 1
         assert count <= 2000, "more than 2,000 widgets"
-        assert depth <= 32, "widgets nested deeper than 32"
+        assert depth <= 16, "widgets nested deeper than 16"
         assert isinstance(w, dict), f"not a widget: {w!r}"
         _check(w, _WIDGETS)
         assert w.get("style", "body") in _widgets.STYLES, f"no such style: {w.get('style')}"
