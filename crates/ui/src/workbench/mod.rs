@@ -177,6 +177,7 @@ actions!(
         DisconnectRemote,
         ToggleTerminal,
         NewTerminal,
+        PasteInTerminal,
         ZoomIn,
         ZoomOut,
         ZoomReset,

@@ -44,6 +44,9 @@ macro_rules! cmd {
     };
 }
 
+/// Commands that work only while a terminal has the focus. They may share a shortcut with others.
+const TERMINAL: &str = "Terminal";
+
 /// Categories in the order the settings page shows them.
 pub const CATEGORIES: &[&str] = &[
     "General",
@@ -51,6 +54,7 @@ pub const CATEGORIES: &[&str] = &[
     "Search",
     "Editor",
     "View",
+    TERMINAL,
     "Chat",
     "Git and remote",
 ];
@@ -469,6 +473,14 @@ pub static COMMANDS: &[Command] = &[
         wb::NewTerminal
     ),
     cmd!(
+        "terminal_paste",
+        "Paste in terminal",
+        "Terminal",
+        "secondary-v",
+        false,
+        wb::PasteInTerminal
+    ),
+    cmd!(
         "toggle_zen",
         "Toggle Zen mode",
         "View",
@@ -710,6 +722,7 @@ impl Keymap {
     pub fn ext_shortcuts(&self) -> HashMap<String, ExtShortcut> {
         let mut used: Vec<(Vec<String>, String)> = COMMANDS
             .iter()
+            .filter(|c| c.category != TERMINAL)
             .map(|c| (steps(&self.get(c.id)), c.title.to_string()))
             .filter(|(s, _)| !s.is_empty())
             .collect();
@@ -762,7 +775,7 @@ impl Keymap {
     }
 
     /// Gives `id` the shortcut `keys` ("" removes it). Any other command that had the same
-    /// shortcut loses it, so one key never means two things; their titles are returned.
+    /// shortcut loses it, so one key never means two things in one place; their titles are returned.
     pub fn set(&mut self, id: &str, keys: &str) -> Result<Vec<String>, String> {
         if self.default_of(id).is_none() {
             return Err("Unknown command.".into());
@@ -773,15 +786,20 @@ impl Keymap {
         }
         let mut taken_from = Vec::new();
         let live = self.ext_shortcuts();
+        let in_terminal = |id: &str| command(id).is_some_and(|c| c.category == TERMINAL);
+        let mine = in_terminal(id);
         if !keys.is_empty() {
-            for c in COMMANDS.iter().filter(|c| c.id != id) {
+            let rivals = COMMANDS
+                .iter()
+                .filter(|c| c.id != id && in_terminal(c.id) == mine);
+            for c in rivals {
                 if same_keys(&self.get(c.id), &keys) {
                     self.store(c.id, String::new());
                     taken_from.push(c.title.to_string());
                 }
             }
             // A suggestion loses the keys by itself; only a shortcut the user set is cleared.
-            for c in self.ext.clone().iter().filter(|c| c.id != id) {
+            for c in self.ext.clone().iter().filter(|c| c.id != id && !mine) {
                 if same_keys(&self.get(&c.id), &keys) {
                     if !self.is_default(&c.id) {
                         self.store(&c.id, String::new());
@@ -826,7 +844,7 @@ impl Keymap {
         let mut out = Vec::new();
         for c in COMMANDS {
             let keys = self.get(c.id);
-            if keys.is_empty() {
+            if keys.is_empty() || c.category == TERMINAL {
                 continue;
             }
             let ctx = if c.category == "Editor" && c.id != "go_to_line" {
@@ -835,10 +853,13 @@ impl Keymap {
                 &workbench
             };
             out.extend(load(&keys, (c.action)(), ctx));
-            // The shell gets Ctrl+key itself (Cmd shortcuts on macOS do not collide).
-            if c.terminal_passthrough && resolve(&keys).starts_with("ctrl-") {
-                out.extend(load(&keys, Box::new(NoAction), &terminal));
-            }
+        }
+        for keys in self.kept_for_terminal() {
+            out.extend(load(&keys, Box::new(NoAction), &terminal));
+        }
+        // After the ones above, because the last binding for a key wins.
+        for c in COMMANDS.iter().filter(|c| c.category == TERMINAL) {
+            out.extend(load(&self.get(c.id), (c.action)(), &terminal));
         }
         // In a terminal every key an extension wants goes to the shell.
         let outside_terminal = KeyBindingContextPredicate::parse("Workbench && !Terminal")
@@ -850,12 +871,39 @@ impl Keymap {
                 out.extend(load(&s.keys, run, &outside_terminal));
             }
         }
-        for keys in ["tab", "shift-tab"] {
-            out.extend(load(keys, Box::new(NoAction), &terminal));
-        }
         out
     }
+
+    /// Keys that run none of our commands while a terminal has the focus.
+    fn kept_for_terminal(&self) -> Vec<String> {
+        // The shell gets Ctrl+key itself (Cmd shortcuts on macOS do not collide).
+        let for_shell = COMMANDS
+            .iter()
+            .filter(|c| c.terminal_passthrough)
+            .map(|c| self.get(c.id))
+            .filter(|keys| resolve(keys).starts_with("ctrl-"));
+        for_shell
+            .chain(TERMINAL_KEYS.iter().map(|k| k.to_string()))
+            .collect()
+    }
 }
+
+/// What the terminal does itself (`on_terminal_key`), whatever else these keys are for.
+const TERMINAL_KEYS: &[&str] = &[
+    "tab",
+    "shift-tab",
+    "ctrl-shift-c",
+    "ctrl-shift-v",
+    "ctrl-insert",
+    "shift-insert",
+    "ctrl-shift-f",
+    "ctrl-shift-t",
+    "ctrl-shift-w",
+    "ctrl-pageup",
+    "ctrl-pagedown",
+    #[cfg(target_os = "macos")]
+    "cmd-c",
+];
 
 /// The library's own bindings (editor, inputs, lists), captured before ours are added, so a
 /// change can rebuild the keymap without losing them.
@@ -1199,6 +1247,29 @@ mod tests {
         let editor = [ctx("Workbench"), ctx("Input mode=editor")];
         assert!(p.depth_of(&editor).is_some());
         assert!(p.depth_of(&[ctx("Workbench"), ctx("Terminal")]).is_none());
+    }
+
+    /// Ctrl+Shift+V opened the Markdown preview instead of pasting.
+    #[core::prelude::v1::test]
+    fn the_terminal_keeps_its_keys_whatever_they_are_bound_to() {
+        let mut k = Keymap::default();
+        k.set("markdown_preview", "ctrl-shift-v").unwrap();
+        k.set("reopen_closed_tab", "ctrl-shift-t").unwrap();
+        let kept: Vec<_> = k.kept_for_terminal().iter().map(|k| resolve(k)).collect();
+        for id in ["markdown_preview", "reopen_closed_tab"] {
+            assert!(kept.contains(&resolve(&k.get(id))), "{id}");
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn pasting_in_the_terminal_shares_keys_with_what_works_elsewhere() {
+        let mut k = Keymap::default();
+        assert_eq!(k.get("terminal_paste"), "secondary-v");
+        let moved = k.set("terminal_paste", "secondary-shift-v").unwrap();
+        assert!(moved.is_empty());
+        assert_eq!(k.get("markdown_preview"), "secondary-shift-v");
+        assert!(k.set("save", "secondary-shift-v").unwrap() == ["Markdown preview"]);
+        assert_eq!(k.get("terminal_paste"), "secondary-shift-v");
     }
 
     #[core::prelude::v1::test]

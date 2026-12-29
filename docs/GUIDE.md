@@ -15,7 +15,7 @@ Everything Sennit does, in detail. New here? Start with the [README](../README.m
 
 Tree-sitter highlighting for ~20 languages, tabs, find, file tree with a
 right-click menu, project search, command palette, integrated terminal (tabs, up to six
-side by side with the split button or by dragging a tab onto the terminal, search, mouse support), an extensive settings page, and keyboard shortcuts you can change there.
+side by side with the split button or by dragging a tab onto the terminal, search, mouse support, paste with Ctrl+V, or another key you choose in Settings > Keyboard, copy with Ctrl+Shift+C; on macOS Cmd+V and Cmd+C. Ctrl+Shift+V and Shift+Insert always paste too), an extensive settings page, and keyboard shortcuts you can change there.
 Language servers (rust-analyzer, clangd, pyright, typescript-language-server,
 gopls, intelephense or phpactor for PHP, and others) give problems, completion, hover, go to definition, find references, rename,
 quick fixes (Ctrl+.), parameter hints while you type a call, an outline of the file (Ctrl+Shift+O)
