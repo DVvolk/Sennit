@@ -255,7 +255,9 @@ says what the program is for ("Backtest lab" rather than "Lab"). Asked about a b
 in the same reply. The user is asked in the chat the first time, when the command changed, and when another
 program has to end for it.
 
-**After a change to its code**, Claude starts the program again itself (`restart`) and gets its changed
+**After a change to its code** the program is started again by itself: when the reply is over, or at once
+if none is running. The Python helper notices changes to the Python files that were loaded, as soon as they
+can be read as Python; other programs send `outdated`. During a reply, Claude starts the program again itself (`restart`) and gets its changed
 tools in the same reply. If it ends right away, Claude gets the last lines of its output, so write errors to
 stderr. Keep what should survive this in `data_dir`.
 
@@ -283,6 +285,7 @@ stdin. With `"bytes": N` in a message from the program, exactly N raw bytes foll
 | `open_file` | `path`, *`line`* from 1 | the path may be relative to the project |
 | `copy` | `text` | to the clipboard |
 | `log` | `text` | to the program's log |
+| `outdated` | | its code was changed, start it again. The Python helper sends this itself |
 
 ### To the program
 

@@ -1,6 +1,6 @@
 //! Runs the program in the pane: starts and stops it, follows the project and the look of the app,
 //! and takes in what it sends.
-use super::super::{data_root, Workbench};
+use super::super::{data_root, ActiveRun, Workbench};
 use super::canvas::{decode_frame, Canvas, Place};
 use super::widgets::children;
 use super::{decode, Picture, Running, Spec};
@@ -16,6 +16,8 @@ use std::time::Duration;
 
 /// How long a program gets for its first message. The first start with `npx` or `uv` downloads.
 const READY_TIME: Duration = Duration::from_secs(120);
+/// How often to look whether a reply is over.
+const FREE_TIME: Duration = Duration::from_millis(300);
 /// How many lines of the log are kept, and how much of each.
 const LOG_LINES: usize = 500;
 const LOG_LINE: usize = 1000;
@@ -133,6 +135,36 @@ impl Workbench {
         }
     }
 
+    /// The code of the program was changed. Starts it again as soon as no reply is running: the agent
+    /// may not be done, and uses its tools.
+    fn reload_when_free(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let task = cx.spawn_in(window, async move |this, cx| loop {
+            let done = this.update_in(cx, |this, window, cx| {
+                let Some(r) = &this.panes.running else {
+                    return true;
+                };
+                let busy = |run: &ActiveRun| !run.waiting && Some(&run.cwd) == r.folder.as_ref();
+                if this.runs.values().any(busy) {
+                    return false;
+                }
+                if !r.ended() && !r.stopping {
+                    // Nobody asked for the pane to come to the front.
+                    let (shown, over) = (this.panes.shown, this.panes.area.over);
+                    this.restart_pane(window, cx);
+                    (this.panes.shown, this.panes.area.over) = (shown, over);
+                }
+                true
+            });
+            if !matches!(done, Ok(false)) {
+                return;
+            }
+            cx.background_executor().timer(FREE_TIME).await;
+        });
+        if let Some(r) = &mut self.panes.running {
+            r.reload = Some(task);
+        }
+    }
+
     pub(super) fn stop_pane(&mut self, cx: &mut Context<Self>) {
         self.panes.next = None;
         self.end_pane("You stopped the program.".into());
@@ -179,6 +211,7 @@ impl Workbench {
             note: "Starting…".into(),
             _events: Task::ready(()),
             _ready: Task::ready(()),
+            reload: None,
             spec,
         };
         let cwd = self.agent_cwd();
@@ -383,6 +416,10 @@ impl Workbench {
                 | FromProgram::Offer { .. } => self.panes.send(ToProgram::Error {
                     text: "This works only right after the user clicked in the pane.".into(),
                 }),
+                FromProgram::Outdated => {
+                    self.reload_when_free(window, cx);
+                    return;
+                }
                 FromProgram::Log { text } => {
                     r.log(&text);
                     if !self.panes.programs.log {

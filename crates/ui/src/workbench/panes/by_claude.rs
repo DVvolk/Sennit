@@ -310,7 +310,8 @@ impl Workbench {
         let program = program.filter(|s| s.is_approved(&command));
         let program = program.ok_or_else(|| changed_elsewhere(name))?;
         let running = self.panes.running.as_ref();
-        let same = running.is_some_and(|r| r.spec.command == command);
+        // An old chat does not know `restart`: Claude keeps the tools as they were when it began.
+        let same = running.is_some_and(|r| r.spec.command == command && r.reload.is_none());
         self.panes.shown = true;
         if call.restart || !(same && self.program_runs(name)) {
             // A narrow window has room for one of the two, and the user is in the chat.

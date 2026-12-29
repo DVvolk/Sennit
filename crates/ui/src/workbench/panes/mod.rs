@@ -105,6 +105,8 @@ struct Running {
     _events: Task<()>,
     /// Ends it when it does not get ready.
     _ready: Task<()>,
+    /// Its code was changed, and it is started again when no reply is running.
+    reload: Option<Task<()>>,
 }
 
 impl Running {
