@@ -181,12 +181,12 @@ impl Workbench {
                 exts,
                 &theme,
                 cx.listener(|this, _, _w, cx| {
-                    this.screen = if this.screen == Screen::Extensions {
-                        Screen::Workbench
+                    if this.screen == Screen::Extensions {
+                        this.screen = Screen::Workbench;
+                        cx.notify();
                     } else {
-                        Screen::Extensions
-                    };
-                    cx.notify();
+                        this.show_extensions(cx);
+                    }
                 }),
             )
             .into_any_element(),
@@ -1227,12 +1227,25 @@ impl Workbench {
                 })
             })
             .children(self.lsp_status().filter(|_| bar.shows("lsp")).map(|(text, bad)| {
-                div()
-                    .px_2()
+                let text = SharedString::from(text);
+                item("status-lsp")
                     .max_w(px(360.))
-                    .truncate()
                     .when(bad, |d| d.text_color(theme.warning))
-                    .child(text)
+                    .tooltip({
+                        let text = text.clone();
+                        move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(text.clone())
+                                .build(window, cx)
+                        }
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let Some(t) = this.tabs.get(this.active) else {
+                            return;
+                        };
+                        let lang = crate::workspace::language_name(&t.path);
+                        this.show_server_for(lang, window, cx)
+                    }))
+                    .child(div().min_w_0().truncate().child(text))
             }))
             .children(indent.filter(|_| bar.shows("indent")))
             .children(encoding.map(|label| {

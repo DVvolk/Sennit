@@ -1,5 +1,5 @@
 //! Language servers in the workbench: one server per language family for the open local
-//! folder, started when a file of that language is opened (only if installed). Feeds the
+//! folder, started when a file of that language is opened (if there is one, see `market.rs`). Feeds the
 //! editors' hooks, keeps the server's copy of open files current, and collects problems.
 use super::edit_ops;
 use super::files::file_name;
@@ -11,6 +11,7 @@ use crate::shape::Corners as _;
 use gpui_kit::component::input::{EditorState, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, RopeExt};
 use gpui_kit::*;
+use lsp::catalog::Entry;
 use lsp_types::{Diagnostic, DiagnosticSeverity, DocumentChanges, TextEdit, WorkspaceEdit};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -26,7 +27,9 @@ actions!(
 pub(crate) enum Slot {
     Starting,
     Ready(Arc<lsp::Server>),
-    /// Not installed, failed to start, or stopped; the text says which.
+    /// There is no server for this language on this computer.
+    Missing,
+    /// Failed to start, or stopped; the text says which.
     Failed(String),
 }
 
@@ -154,6 +157,51 @@ impl Workbench {
         }
     }
 
+    /// The keys of the running (or failed) servers for the languages of a catalog entry.
+    fn keys_of<'a>(&'a self, entry: &'a Entry) -> impl Iterator<Item = (&'a String, &'a Slot)> {
+        self.lsp
+            .servers
+            .iter()
+            .filter(|(key, _)| lsp::catalog::for_language(key).is_some_and(|e| e.id == entry.id))
+    }
+
+    /// Why the server for an entry's languages does not run, if it failed.
+    pub(crate) fn server_failure(&self, entry: &Entry) -> Option<String> {
+        self.keys_of(entry).find_map(|(_, slot)| match slot {
+            Slot::Failed(why) => Some(why.clone()),
+            _ => None,
+        })
+    }
+
+    /// Stops the servers if one of them is this entry's.
+    pub(crate) fn stop_servers_of(&mut self, entry: &Entry, cx: &mut Context<Self>) {
+        if self
+            .keys_of(entry)
+            .any(|(_, slot)| matches!(slot, Slot::Ready(_)))
+        {
+            self.lsp_reset(cx);
+        }
+    }
+
+    /// Looks for an entry's server again and starts it if a file needs it.
+    pub(crate) fn restart_servers_of(
+        &mut self,
+        entry: &Entry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.stop_servers_of(entry, cx);
+        let failed: Vec<String> = self
+            .keys_of(entry)
+            .filter(|(_, slot)| !matches!(slot, Slot::Starting))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in failed {
+            self.lsp.servers.remove(&key);
+        }
+        self.lsp_sync(window, cx);
+    }
+
     fn start_server(
         &mut self,
         key: String,
@@ -169,23 +217,23 @@ impl Workbench {
             .or_else(|| path.parent().map(Path::to_path_buf))
             .unwrap_or_default();
         self.lsp.servers.insert(key.clone(), Slot::Starting);
-        let names: Vec<&str> = lsp::servers::candidates(lang).iter().map(|c| c.0).collect();
         let want_root = self.lsp.root.clone();
         cx.spawn_in(window, async move |this, cx| {
             let started = bridge::run(async move {
-                let Some(spec) = lsp::servers::find(lang) else {
-                    return Err(format!(
-                        "No language server ({} not installed)",
-                        names.join(" or ")
-                    ));
-                };
+                let at = root.clone();
+                let spec = tokio::task::spawn_blocking(move || {
+                    lsp::servers::find_for(lang, &super::market::servers_dir(), &at)
+                })
+                .await
+                .map_err(|e| Slot::Failed(e.to_string()))?
+                .ok_or(Slot::Missing)?;
                 let name = spec.name;
                 lsp::Server::start(&spec, &root)
                     .await
-                    .map_err(|e| format!("{name}: {e}"))
+                    .map_err(|e| Slot::Failed(format!("{name}: {e}")))
             })
             .await
-            .and_then(|r| r);
+            .unwrap_or_else(|e| Err(Slot::Failed(e)));
             this.update_in(cx, |this, window, cx| {
                 // The folder changed meanwhile: this server is for the old one.
                 if this.lsp.root != want_root || !this.lsp_enabled() {
@@ -210,8 +258,8 @@ impl Workbench {
                         this.lsp._events.push(task);
                         this.lsp_sync(window, cx);
                     }
-                    Err(e) => {
-                        this.lsp.servers.insert(key, Slot::Failed(e));
+                    Err(slot) => {
+                        this.lsp.servers.insert(key, slot);
                     }
                 }
                 cx.notify();
@@ -482,6 +530,7 @@ impl Workbench {
                 Some(t) => (format!("{}: {t}…", s.name), false),
                 None => (s.name.to_string(), false),
             },
+            Slot::Missing => ("No language server · Get one…".into(), true),
             Slot::Failed(e) => (e.clone(), true),
         })
     }

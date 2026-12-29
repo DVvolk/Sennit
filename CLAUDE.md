@@ -41,7 +41,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 - **UI:** **gpui** via the `gpui-kit` crate (gpui + gpui-component: editor, markdown, tabs, resizable panes). Depend on `gpui-kit` only, never on `gpui` directly. Do not switch UI frameworks without asking.
 - **Async/process:** `tokio`, `tokio::process` for subprocess streams.
 - **Storage:** `rusqlite` (bundled SQLite), single DB file in the platform data dir (`directories` crate).
-- **Terminal:** `portable-pty` + `vt100`. **LSP:** `lsp-types`; only servers already installed are started, never downloaded.
+- **Terminal:** `portable-pty` + `vt100`. **LSP:** `lsp-types`; servers are started from the app's own folder (installed on the Extensions page) or from `PATH`; none is ever installed without the user pressing Install.
 - **Errors:** `thiserror` in the library crates; `Result<_, String>` with a message for the user in `ui` (`anyhow` only where a gpui-component trait asks for it).
 - **Logging:** there is no logging crate. What the user should know goes into the UI (toast, note in the chat); `eprintln!` is for developers.
 
@@ -79,6 +79,7 @@ Nearly every module starts with a `//!` line saying what it is for: `git grep -n
 | Model and effort lists | `agents/src/models.rs` (written by hand from the vendors' pages; goes stale) |
 | A provider's CLI | Its module in `agents/src/`, routed in `ui/src/provider.rs` |
 | Default colors | `ui/assets/theme.json`; the other themes: `ui/assets/themes.json`, for code only: `ui/assets/code_themes.json`; what the user can pick by name: `ENTRIES` in `ui/src/colors.rs` |
+| A language server | `candidates` in `lsp/src/servers.rs` (which program runs) and its entry in `lsp/src/catalog.rs` (how it is installed: exact version, size and SHA-256 per system). To bump a version, change the entry and run `cargo test -p lsp --test install_live -- --ignored` |
 | Shared small widgets | `ui/src/widgets.rs` |
 | Something new in the chat log | `workbench/chat_log.rs`: it is a cached view, so also add it to the fingerprint or it will not redraw |
 | How a part works | The matching section of `docs/ARCHITECTURE.md` |
@@ -131,7 +132,7 @@ After an update the app shows a small "What's new" pop-up once (`ui/src/whats_ne
 ## Privacy / safety
 
 - Treat users' emails, account names, and chat contents as private. Never put them in logs at info level or above, test fixtures, commit messages, or network requests.
-- The app makes no network calls of its own. Only the vendor CLIs (and `ssh`/`git` when used) talk to the network, plus whatever the user's own installed language servers and formatters do (for example rust-analyzer running cargo, which may fetch crates). There are two exceptions. The first is the speech model for the microphone button (`voice::model`): one fixed file per model (Parakeet, or Whisper for languages it does not know; pinned revision and SHA-256) from huggingface.co through system `curl`, only after the user presses Download on a question that names the size and the host; never in the background, never again once it is there. The second is the opt-in update check in `ui/src/update.rs` (off by default, one anonymous request for the latest *release*, via system `curl`, never downloads or installs on its own). Installing happens only when the user presses "Check for updates" or "Update now" in Settings, and only after the signature and checksum verify. Do not add automatic (startup or background) downloading or installing of updates, and never update from a branch or commit.
+- The app makes no network calls of its own. Only the vendor CLIs (and `ssh`/`git` when used) talk to the network, plus whatever the user's own installed language servers and formatters do (for example rust-analyzer running cargo, which may fetch crates). There are three exceptions. The first is the speech model for the microphone button (`voice::model`): one fixed file per model (Parakeet, or Whisper for languages it does not know; pinned revision and SHA-256) from huggingface.co through system `curl`, only after the user presses Download on a question that names the size and the host; never in the background, never again once it is there. The second is the opt-in update check in `ui/src/update.rs` (off by default, one anonymous request for the latest *release*, via system `curl`, never downloads or installs on its own). Installing an update happens only when the user presses "Check for updates" or "Update now" in Settings, and only after the signature and checksum verify. Do not add automatic (startup or background) downloading or installing of updates, and never update from a branch or commit. The third is installing a language server (`lsp::install`): only when the user presses Install or Update on its card on the Extensions page, which names the source; exact versions from a list built into the app (`lsp::catalog`), either one file through system `curl` checked against its SHA-256, or the user's own `npm` (install scripts off) or `go`. The list itself is never fetched, and nothing checks for newer versions online.
 
 ## gpui skills
 

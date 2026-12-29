@@ -16,10 +16,11 @@ Everything Sennit does, in detail. New here? Start with the [README](../README.m
 Tree-sitter highlighting for ~20 languages, tabs, find, file tree with a
 right-click menu, project search, command palette, integrated terminal (tabs, up to six
 side by side with the split button or by dragging a tab onto the terminal, search, mouse support), an extensive settings page, and keyboard shortcuts you can change there.
-Language servers you have installed (rust-analyzer, clangd, pyright, typescript-language-server,
+Language servers (rust-analyzer, clangd, pyright, typescript-language-server,
 gopls, intelephense or phpactor for PHP, and others) give problems, completion, hover, go to definition, find references, rename,
 quick fixes (Ctrl+.), parameter hints while you type a call, an outline of the file (Ctrl+Shift+O)
-and a search for any function or type in the project (Ctrl+T). Also: split editor (Ctrl+\: the file shows in both halves, each with its own cursor and scroll position; click another tab for another file on the left), Markdown preview, format document (rustfmt, prettier, ruff, Pint or Mago for PHP...),
+and a search for any function or type in the project (Ctrl+T). Install them on the Extensions page, or click the server's name
+in the status bar; one that is on your `PATH` already works by itself. Also: split editor (Ctrl+\: the file shows in both halves, each with its own cursor and scroll position; click another tab for another file on the left), Markdown preview, format document (rustfmt, prettier, ruff, Pint or Mago for PHP...),
 multiple cursors with Ctrl+D, go to line, toggle comment, and move, duplicate or delete lines.
 Early support for [Rattle](https://github.com/anthropics/rattle), Anthropic's verified language: `.rt` files and
 their AnTT proofs (`.antt`) are highlighted, and with `antt` on your `PATH` its language server shows problems,
@@ -194,6 +195,11 @@ color has a reset arrow, and "Reset all colors and the background" in the comman
 
 ### Extensions
 
+The Extensions page lists language servers to install (rust-analyzer, TypeScript, Pyright, clangd, gopls, HTML/CSS/JSON,
+Intelephense, Bash, YAML, Taplo and Marksman), with a search box. The list comes with Sennit, so looking at it connects to nothing. Install puts
+a server in Sennit's own folder, where Remove deletes it again; new versions come with Sennit's updates and wait for you to
+press Update. Some need Node.js or Go. If a server fails, its card says why.
+
 Themes, snippets with tab stops, code completion, hover text, go to definition
 and commands (with their own settings and shortcuts, which never take one you already use),
 written by anyone as a folder (optionally with sandboxed WebAssembly code), checked before installing and limited to
@@ -202,10 +208,11 @@ the permissions you approve. See [docs/EXTENSIONS.md](EXTENSIONS.md).
 ## Privacy and safety
 
 - The app makes **no network connections of its own** and has no telemetry. Only the CLIs you
-  installed (and `ssh`/`git` when you use those features) touch the network. There are two exceptions: the
+  installed (and `ssh`/`git` when you use those features) touch the network. There are three exceptions: the
   **speech model**, downloaded once from huggingface.co if you say yes when you first use the microphone
-  (a second one if you pick a language the first does not know) and checked against a built-in hash, and
-  an **optional update check** (Settings, off by default): one anonymous request to GitHub for
+  (a second one if you pick a language the first does not know) and checked against a built-in hash;
+  a **language server**, when you press Install on its card on the Extensions page (from github.com, or through your own
+  npm or Go; the list itself is part of the app); and an **optional update check** (Settings, off by default): one anonymous request to GitHub for
   the latest *release*, through the system `curl`. It only tells you a newer version exists.
   A release is downloaded and installed only when you press "Check for updates" in Settings, and
   only if its signature and checksum verify.

@@ -213,7 +213,7 @@ pub const DEFS: &[Def] = &[
     b("code_folding", "Editor", "Code folding", "Let blocks be collapsed from the gutter.", true),
     b("auto_close_brackets", "Editor", "Close brackets and quotes automatically", "Typing ( [ { or a quote also inserts its partner.", true),
     b("smart_indent", "Editor", "Smart indent", "Keep the indentation of the previous line, and indent after an opening bracket.", true),
-    b("lsp_enabled", "Editor", "Language servers", "Use the language servers installed on this computer (rust-analyzer, clangd, pyright, typescript-language-server, gopls and others) for problems, completion, hover, go to definition, references, rename, quick fixes and parameter hints. Local folders only; nothing is installed for you.", true),
+    b("lsp_enabled", "Editor", "Language servers", "Use language servers (rust-analyzer, clangd, pyright, typescript-language-server, gopls and others), installed on the Extensions page or found on this computer, for problems, completion, hover, go to definition, references, rename, quick fixes and parameter hints. Local folders only.", true),
     b("parameter_hints", "Editor", "Parameter hints while typing", "Show what a function takes when you type its opening bracket (needs a language server). When off, Ctrl+Shift+Space still shows them.", true),
     b("git_blame", "Editor", "Git blame", "Show in the status bar who last changed the line the cursor is on, and in which commit; click it to see the commit. Files on this computer only.", false),
     b("format_on_save", "Editor", "Format on save", "When you save with Ctrl+S, run the file's formatter first (rustfmt, ruff or black, prettier, gofmt, clang-format, shfmt or taplo), if it is installed.", false),

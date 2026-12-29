@@ -26,6 +26,10 @@ Working notes on where the project is going. Not a promise.
 
 ## Known limits
 
+- Language servers installed on the Extensions page: Java and C# still have to be installed by hand, there is no clangd for Linux on ARM, and
+  servers from npm need Node.js on the `PATH` the app was started with (on Linux, one set up only in `.bashrc`, like nvm's, is
+  not seen when Sennit is started from the menu).
+- TypeScript 7's own language server (`tsc --lsp`) is not used: it only answers when asked for problems, which Sennit does not do yet. Such projects are checked with TypeScript 5.9.
 - Changes an agent makes with shell commands are found by comparing the folder before and after a reply. That needs a local git
   folder, and ignored files are left out. What you or another program change outside Sennit during a reply looks the same.
 - Cursor allows one login per machine (it keeps it in the system keyring), so one Cursor account.

@@ -29,7 +29,7 @@
 | `extensions` | manifest, install-time checks, SHA-256 integrity, `wasmi` sandbox runtime | wasmi |
 | `desktop` | screen control: an MCP server over stdio with screenshot, mouse and keyboard tools | ashpd, enigo, xcap |
 | `voice` | microphone, speech recognition (whisper.cpp), model download | whisper-rs, cc (build), cpal |
-| `lsp` | language server client: finds installed servers, JSON-RPC over stdio, document sync, typed requests | tokio, lsp-types |
+| `lsp` | language server client: catalog and installer of servers, finds installed ones, JSON-RPC over stdio, document sync, typed requests | tokio, lsp-types, sha2, flate2, zip |
 | `ui` | the gpui application; `workbench/` holds the views and state | all of the above |
 
 `agents`, `store`, `skills`, `terminal`, `remote`, `extensions`, `desktop`, `voice` and `lsp` never depend on gpui.
@@ -229,13 +229,23 @@ the Rust grammar under another name plus its own keywords, until it has a gramma
 ### Language servers
 
 Language servers (`workbench/lsp_glue.rs`): one per language family (`lsp::servers::server_key`),
-started for the open local folder when a file of that language opens, and only if it is installed
-(nothing is downloaded; remote folders get none). Each open file is synced with full-text changes
+started for the open local folder when a file of that language opens, if there is one
+(remote folders get none). Each open file is synced with full-text changes
 (debounced, and again before every request, so answers match the editor). The editor's own hooks
 (`lsp_providers.rs`) provide completion, hover and go to definition, merged with what extensions
 answer (see Extensions); problems go into the editor and the status bar, and the palette lists references and
 problems. Rename opens affected files as tabs and edits them there unsaved, so nothing on disk
 changes until the user saves (or auto save does).
+
+Which one: `servers::find_for` takes the one the user installed through the app, else the first on `PATH`. It passes
+over the `rust-analyzer` rustup leaves there when the real one was never added (`is_placeholder`).
+
+Installing (`lsp::catalog`, `lsp::install`, `workbench/market.rs`): the Extensions page lists a catalog that is compiled in,
+so opening it makes no connection. An entry is a file per system with its SHA-256 (fetched with `curl`), npm packages with exact versions
+(install scripts off) or a Go program (built with `GOBIN` in our folder); entries that cannot be installed say how to. Everything goes
+into `<data>/servers/<id>`: filled in a hidden folder next to it and renamed when complete, with the version in `sennit-version`
+(without that file it does not count as installed). A different version in the catalog shows as an update; nothing is
+updated by itself. The status bar's server entry opens the page at the right card, which shows the full error of a server that failed.
 
 Quick fixes use the editor component's own menu (Ctrl+.); `LspCodeActions` fills it and
 `Workbench::run_code_action` does the picked one: resolve it, make its edit, run its command.

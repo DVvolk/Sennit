@@ -26,7 +26,7 @@ esac
 # Variables to forward when set in the sandbox.
 for var in CLAUDE_CONFIG_DIR CURSOR_CONFIG_DIR CODEX_HOME \
   GIT_TERMINAL_PROMPT GIT_ASKPASS GIT_EDITOR GIT_PAGER GIT_CONFIG_NOSYSTEM \
-  SSH_ASKPASS SSH_ASKPASS_REQUIRE TERM COLORTERM NO_COLOR LANG LC_ALL; do
+  SSH_ASKPASS SSH_ASKPASS_REQUIRE GOBIN TERM COLORTERM NO_COLOR LANG LC_ALL; do
   eval "value=\${$var+set}"
   if [ "$value" = set ]; then
     eval "value=\$$var"

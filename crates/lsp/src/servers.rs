@@ -1,6 +1,7 @@
-//! Which language server to run for a language. Only servers already installed on the
-//! machine are used; nothing is downloaded.
-use std::path::PathBuf;
+//! Which language server to run for a language: one the user installed through the app, or else
+//! one that is on `PATH`.
+use crate::{catalog, install};
+use std::path::{Path, PathBuf};
 
 /// A server to start: its program (resolved on `PATH`) and arguments.
 #[derive(Debug, Clone, PartialEq)]
@@ -44,7 +45,42 @@ pub fn candidates(lang: &str) -> &'static [(&'static str, &'static [&'static str
     }
 }
 
-/// The first installed server for a language.
+/// The server to run for a language in the folder `root`: from `servers`, the app's own folder, or
+/// else from `PATH`. May run a program for a moment.
+pub fn find_for(lang: &str, servers: &Path, root: &Path) -> Option<ServerSpec> {
+    let own = candidates(lang).iter().find_map(|(name, args)| {
+        let entry = catalog::CATALOG
+            .iter()
+            .find(|e| e.programs.contains(name))?;
+        Some(ServerSpec {
+            name,
+            program: install::program(entry, servers, name)?,
+            args: args.to_vec(),
+        })
+    });
+    own.or_else(|| find(lang).filter(|s| !is_placeholder(&s.program, root)))
+}
+
+/// rustup puts a `rust-analyzer` next to itself that only says that the real one is missing,
+/// unless that was added to the toolchain used in this folder.
+pub fn is_placeholder(program: &Path, root: &Path) -> bool {
+    let from_rustup = program.file_stem().is_some_and(|n| n == "rust-analyzer")
+        && program
+            .parent()
+            .is_some_and(|d| agents::find_in(d, "rustup").is_some());
+    if !from_rustup {
+        return false;
+    }
+    let mut cmd = std::process::Command::new(program);
+    cmd.arg("--version")
+        .current_dir(root)
+        .stdin(std::process::Stdio::null());
+    agents::quiet_std(&mut cmd)
+        .output()
+        .is_ok_and(|o| !o.status.success())
+}
+
+/// The first server for a language that is on `PATH`.
 pub fn find(lang: &str) -> Option<ServerSpec> {
     candidates(lang).iter().find_map(|(name, args)| {
         Some(ServerSpec {
@@ -76,6 +112,26 @@ pub fn server_key(lang: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn knows_the_placeholder_of_rustup() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("sennit-shim-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let script = |name: &str, code: i32| {
+            let p = d.join(name);
+            std::fs::write(&p, format!("#!/bin/sh\nexit {code}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let ra = script("rust-analyzer", 1);
+        assert!(!is_placeholder(&ra, &d), "not from rustup");
+        script("rustup", 0);
+        assert!(is_placeholder(&ra, &d));
+        assert!(!is_placeholder(&script("rust-analyzer", 0), &d));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn maps_languages() {

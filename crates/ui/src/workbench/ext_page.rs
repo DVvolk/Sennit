@@ -1,5 +1,6 @@
 //! Extensions in the app: installing (with a review of what the checks found), loading what
 //! enabled extensions contribute (themes, snippets, completions, hover, definitions, commands), and the page.
+use super::market::{matches, Show};
 use super::{Screen, Workbench};
 use crate::bridge;
 use crate::ext_completions::ExtCompletions;
@@ -1007,6 +1008,47 @@ impl Workbench {
         .into_any_element()
     }
 
+    fn add_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        widgets::card(&theme)
+            .gap_2()
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("Add an extension"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&self.ext_git_input)))
+                    .child(
+                        Button::new("ext-fetch")
+                            .small()
+                            .icon(Icon::new(IconName::GitBranch))
+                            .label(if self.ext_busy {
+                                "Fetching…"
+                            } else {
+                                "From git"
+                            })
+                            .disabled(self.ext_busy)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.fetch_ext_git(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("ext-folder")
+                            .small()
+                            .icon(Icon::new(IconName::FolderOpen))
+                            .label("From folder…")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.pick_ext_folder(window, cx)),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
     pub(crate) fn view_extensions(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let mut page = div()
@@ -1018,7 +1060,7 @@ impl Workbench {
             .p_8()
             .child(widgets::page_header(
                 "Extensions",
-                "Themes, snippets, completions, hover text and commands from folders anyone can write. Each one is checked before it is installed, and can only do what you approve.",
+                "Language servers to install, and extensions: themes, snippets, completions, hover text and commands from folders anyone can write.",
                 widgets::icon_button("ext-back", IconName::X, "Close").on_click(cx.listener(
                     |this, _, _w, cx| {
                         this.screen = Screen::Workbench;
@@ -1027,53 +1069,49 @@ impl Workbench {
                 )),
                 &theme,
             ))
-            .child(
-                widgets::card(&theme)
-                    .gap_2()
-                    .child(div().font_weight(FontWeight::MEDIUM).child("Add an extension"))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(div().flex_1().child(Input::new(&self.ext_git_input)))
-                            .child(
-                                Button::new("ext-fetch")
-                                    .small()
-                                    .icon(Icon::new(IconName::GitBranch))
-                                    .label(if self.ext_busy { "Fetching…" } else { "From git" })
-                                    .disabled(self.ext_busy)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.fetch_ext_git(window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("ext-folder")
-                                    .small()
-                                    .icon(Icon::new(IconName::FolderOpen))
-                                    .label("From folder…")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.pick_ext_folder(window, cx)
-                                    })),
-                            ),
-                    ),
-            );
+            .child(self.market_bar(cx));
         if let Some(review) = &self.ext_review {
             page = page.child(self.review_card(review, cx));
         }
         for p in &self.ext.problems {
             page = page.child(widgets::banner(p.clone(), theme.warning));
         }
-        let installed: Vec<Installed> = self.extensions.clone();
-        if installed.is_empty() {
+        let query = self.market.filter.read(cx).value().trim().to_string();
+        let mut servers = None;
+        if self.market.show != Show::Extensions {
+            servers = self.market_servers(cx);
+        }
+        let mut nothing = servers.is_none();
+        page = page.children(servers);
+        if self.market.show != Show::Servers {
+            let installed: Vec<Installed> = self.extensions.clone();
+            let cards: Vec<AnyElement> = installed
+                .iter()
+                .enumerate()
+                .filter(|(_, inst)| {
+                    let m = &inst.manifest;
+                    matches(&query, &[&m.name, &m.id, &m.description, &m.author])
+                })
+                .map(|(i, inst)| self.extension_card(i, inst, cx))
+                .collect();
+            if query.is_empty() || !cards.is_empty() {
+                nothing = false;
+                page = page
+                    .child(widgets::section_label("Extensions", &theme))
+                    .child(div().text_sm().text_color(theme.muted_foreground).child(
+                        "Each one is checked before it is installed, and can only do what you approve. See docs/EXTENSIONS.md to write your own.",
+                    ))
+                    .children(query.is_empty().then(|| self.add_card(cx)))
+                    .children(cards);
+            }
+        }
+        if nothing {
             page = page.child(widgets::empty_state(
                 IconName::Puzzle,
-                "No extensions installed",
-                "Add one from a git repository or a folder. See docs/EXTENSIONS.md to write your own.",
+                "Nothing found",
+                "Search for a language, or for the name of a server or extension.",
                 &theme,
             ));
-        }
-        for (i, inst) in installed.iter().enumerate() {
-            page = page.child(self.extension_card(i, inst, cx));
         }
         div()
             .id("extensions-page")

@@ -38,6 +38,7 @@ pub(crate) use editor_cmds::{
 };
 mod looks_view;
 mod lsp_glue;
+mod market;
 mod side_pane;
 pub(crate) use lsp_glue::{FindReferences, QuickFix, RenameSymbol, ShowProblems};
 mod appearance;
@@ -695,6 +696,8 @@ pub struct Workbench {
     pub(crate) ext_busy: bool,
     pub(crate) ext_logs: HashMap<String, Vec<String>>,
     pub(crate) ext_settings: ext_settings::ExtSettings,
+    /// The list of language servers on the Extensions page.
+    pub(crate) market: market::Market,
     pub(crate) ext_picker: bool,
     pub(crate) ext_picker_filter: Entity<InputState>,
     /// The chosen color theme: `<extension id>::<theme name>`, empty for the default.
@@ -861,6 +864,7 @@ impl Workbench {
         let ext_git_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("https://github.com/user/my-extension")
         });
+        let market = market::Market::new(window, cx);
         let ext_picker_filter =
             cx.new(|cx| InputState::new(window, cx).placeholder("Run an extension command…"));
         let ext_picker_filter_sub = ext_picker_filter.clone();
@@ -1222,6 +1226,7 @@ impl Workbench {
             ext_busy: false,
             ext_logs: HashMap::new(),
             ext_settings: Default::default(),
+            market,
             ext_picker: false,
             ext_picker_filter,
             theme_choice,
@@ -1551,7 +1556,7 @@ impl Workbench {
             Ok("accounts") => this.screen = Screen::Accounts,
             Ok("hosts") => this.screen = Screen::Hosts,
             Ok("settings") => this.screen = Screen::Settings,
-            Ok("extensions") => this.screen = Screen::Extensions,
+            Ok("extensions") => this.show_extensions(cx),
             Ok("agent") => this.enter_agent_view(window, cx),
             Ok("attempts") => this.open_attempts(window, cx),
             // Opens the remote folder dialog against a host that does not exist (layout check).
@@ -1751,10 +1756,7 @@ impl Render for Workbench {
             }),
         )
         .on_action(cx.listener(|this, _: &ShowAttempts, window, cx| this.open_attempts(window, cx)))
-        .on_action(cx.listener(|this, _: &ShowExtensions, _w, cx| {
-            this.screen = Screen::Extensions;
-            cx.notify();
-        }))
+        .on_action(cx.listener(|this, _: &ShowExtensions, _w, cx| this.show_extensions(cx)))
         .on_action(
             cx.listener(|this, _: &PickExtCommand, window, cx| this.open_ext_picker(window, cx)),
         )
