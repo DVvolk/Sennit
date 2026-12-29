@@ -17,6 +17,7 @@ macro_rules! helper {
 /// The Python helper, for every program a copy: it is not installed with the app.
 const HELPER: &[(&str, &str)] = helper!(
     "__init__.py",
+    "_chart.py",
     "_code.py",
     "_lock.py",
     "_mcp.py",

@@ -46,6 +46,7 @@ class Pane:
         self._waiting = threading.Condition()
         self._ended = False
         self._handlers = {}
+        self._size = 760, 1.0
         self._root = None
         self._known = {}
         self._values = {}
@@ -320,6 +321,15 @@ class Pane:
             self._write({"type": "image", "id": str(id), "format": _pictures.kind(data)}, data)
             self._pictures[str(id)] = data
 
+    def figure(self, height=320, width=None):
+        """An empty matplotlib figure in the look of Sennit, for `picture`. As wide as the pane if
+        no width is given. Heatmaps get its colors too; `pane_diverging` is a map with a middle."""
+        from . import _chart
+
+        self._start()
+        room, scale = self._size
+        return _chart.figure(self._hello["theme"], width or room, height, scale)
+
     def offer(self, text, image=None):
         """Shows a card with something the user may add to the chat message. `image`: the id of a
         picture to go with it.
@@ -386,6 +396,9 @@ class Pane:
         kind, id = message["type"], message.get("id")
         if kind == "theme":
             self._hello["theme"] = {k: v for k, v in message.items() if k != "type"}
+        elif kind == "size":
+            scale = message["scale"] or 1.0
+            self._size = max(message["width"] / scale - 24, 240), scale
         elif kind == "error":
             _log(f"Sennit: {message.get('text')}")
         for function in self._handlers.get(kind, ()):
