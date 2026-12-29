@@ -1,15 +1,9 @@
 //! Chat conveniences: editing a sent message, regenerating the last reply, and `@file`
 //! mentions in the composer.
 use super::Workbench;
-use crate::bridge;
 use gpui_kit::*;
 use std::path::{Path, PathBuf};
 use store::Role;
-
-/// Most files offered for one `@` mention.
-const MENTION_MAX: usize = 8;
-/// Most files listed from the folder for mentions.
-const MENTION_FILES_MAX: usize = 20_000;
 
 /// The `@word` being typed just before `cursor`: its byte start (the `@`) and the text after
 /// the `@`. Only at the start of the text or after whitespace, so emails do not count.
@@ -149,75 +143,6 @@ impl Workbench {
             self.messages.truncate(user + 1);
         }
         self.retry_on(account, window, cx);
-    }
-
-    /// The `@file` suggestions for the composer, loading the folder's file list the first
-    /// time an `@` is typed.
-    pub(crate) fn mention_matches(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<(usize, usize, Vec<PathBuf>)> {
-        let open = || self.workspace.clone().filter(|_| self.remote.is_none());
-        let root = self.chat_home.clone().or_else(open)?;
-        let (text, cursor) = {
-            let s = self.chat_input.read(cx);
-            (s.value().to_string(), s.cursor())
-        };
-        let (start, query) = mention_at(&text, cursor)?;
-        match &self.mention_files {
-            Some((r, files)) if *r == root => {
-                let found = rank_files(files, &root, query, MENTION_MAX);
-                (!found.is_empty()).then_some((start, cursor, found))
-            }
-            _ => {
-                if !self.mention_loading {
-                    self.mention_loading = true;
-                    let r = root.clone();
-                    cx.spawn_in(window, async move |this, cx| {
-                        let rr = r.clone();
-                        let files = bridge::run(async move {
-                            tokio::task::spawn_blocking(move || {
-                                crate::workspace::list_files(&rr, MENTION_FILES_MAX).0
-                            })
-                            .await
-                            .unwrap_or_default()
-                        })
-                        .await
-                        .unwrap_or_default();
-                        this.update(cx, |this, cx| {
-                            this.mention_loading = false;
-                            this.mention_files = Some((r, files));
-                            cx.notify();
-                        })
-                        .ok();
-                    })
-                    .detach();
-                }
-                None
-            }
-        }
-    }
-
-    /// Picking a suggestion: the `@word` leaves the text and the file becomes an attachment.
-    pub(crate) fn pick_mention(
-        &mut self,
-        start: usize,
-        end: usize,
-        path: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let text = self.chat_input.read(cx).value().to_string();
-        if let (Some(a), Some(b)) = (text.get(..start), text.get(end..)) {
-            let joined = format!("{a}{}", b.strip_prefix(' ').unwrap_or(b));
-            self.chat_input.update(cx, |s, cx| {
-                s.set_value(joined, window, cx);
-                s.set_selected_range(start..start, cx);
-                s.focus(window, cx);
-            });
-        }
-        self.attach_path(&path, cx);
     }
 }
 

@@ -200,6 +200,9 @@ fn touching(list: &[Diagnostic], range: lsp_types::Range) -> Vec<Diagnostic> {
         .collect()
 }
 
+/// The app's own row in the quick fix menu, where there is a problem.
+const FIX_WITH_AI: &str = "Fix with AI";
+
 /// A no-break space.
 const PAD: char = '\u{a0}';
 /// What fits in the editor's quick fix menu.
@@ -243,6 +246,7 @@ impl CodeActionProvider for LspCodeActions {
                     .unwrap_or_default()
             })
             .unwrap_or_default();
+        let any = !problems.is_empty();
         let answer = self
             .doc
             .ask(&text, range.start, cx, move |s, p, _| async move {
@@ -251,14 +255,21 @@ impl CodeActionProvider for LspCodeActions {
         let wb = self.wb.clone();
         cx.spawn(async move |cx| {
             let list = answer.await;
-            if list.as_ref().is_none_or(Vec::is_empty) {
+            if !any && list.as_ref().is_none_or(Vec::is_empty) {
                 let text = match list {
                     Some(_) => "No quick fixes here.",
                     None => "The language server did not answer.",
                 };
                 wb.update(cx, |wb, cx| wb.say(text, cx)).ok();
             }
-            Ok(fit_menu(list.unwrap_or_default()))
+            let mut list = list.unwrap_or_default();
+            if any {
+                list.push(CodeAction {
+                    title: FIX_WITH_AI.into(),
+                    ..Default::default()
+                });
+            }
+            Ok(fit_menu(list))
         })
     }
 
@@ -278,8 +289,15 @@ impl CodeActionProvider for LspCodeActions {
         window.defer(cx, move |window, cx| {
             // The box with the problem this is for.
             state.update(cx, |s, cx| s.clear_diagnostic_popover(cx));
-            wb.update(cx, |wb, cx| wb.run_code_action(server, action, window, cx))
-                .ok();
+            wb.update(cx, |wb, cx| {
+                if action.title == FIX_WITH_AI && action.edit.is_none() && action.command.is_none()
+                {
+                    wb.fix_with_ai(window, cx);
+                } else {
+                    wb.run_code_action(server, action, window, cx);
+                }
+            })
+            .ok();
         });
         Task::ready(Ok(()))
     }

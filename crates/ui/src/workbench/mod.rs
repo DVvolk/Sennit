@@ -25,7 +25,9 @@ mod chat_rows;
 mod chat_tabs;
 mod chat_view;
 mod choices;
+mod composer_menu;
 pub(crate) mod computer;
+pub(crate) use composer_menu::{AddToChat, FixWithAi};
 mod context_menu;
 mod docking;
 mod drafts;
@@ -577,9 +579,8 @@ pub struct Workbench {
     pub(crate) queued: Vec<Queued>,
     /// A sent message being edited in the composer (sending replaces it and what follows).
     pub(crate) editing: Option<i64>,
-    /// Files offered for `@` mentions, for this folder, and whether they are being listed.
-    pub(crate) mention_files: Option<(PathBuf, Vec<PathBuf>)>,
-    pub(crate) mention_loading: bool,
+    /// The list and memory of the message box.
+    pub(crate) composer: composer_menu::Composer,
     /// Claude is drafting a commit message.
     pub(crate) scm_ai_busy: bool,
     pub(crate) scm_diff: Option<scm::ScmDiff>,
@@ -1179,8 +1180,7 @@ impl Workbench {
             attachments: Vec::new(),
             queued: Vec::new(),
             editing: None,
-            mention_files: None,
-            mention_loading: false,
+            composer: Default::default(),
             scm_ai_busy: false,
             scm_diff: None,
             code_apply: None,
@@ -1550,6 +1550,7 @@ impl Workbench {
             }
         }
         // After the editor's own state is back: the view that was on screen last.
+        this.load_prompts();
         let saved = this.db.get_setting(crate::agent_view::SETTING);
         this.agent_view_saved = saved.ok().flatten().unwrap_or_default();
         this.agent_view = crate::agent_view::AgentView::from_json(&this.agent_view_saved);
@@ -1688,6 +1689,7 @@ impl Render for Workbench {
         let root = save_as::register(root, cx);
         let root = blame::register(root, cx);
         let root = zen::register(root, cx);
+        let root = composer_menu::register(root, cx);
         symbols::register(
             appearance::register(signature::register(lsp_glue::register(root, cx), cx), cx),
             cx,

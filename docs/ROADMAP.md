@@ -34,6 +34,7 @@ Working notes on where the project is going. Not a promise.
   folder, and ignored files are left out. What you or another program change outside Sennit during a reply looks the same.
 - The output of a command appears when it is done, not while it runs: the CLIs do not send it earlier. The to-do list is Claude only.
 - "Apply" on a code block needs something in the file that looks like the block. New code goes in with "Insert at cursor".
+- In a folder on a server, `@` does not list files or folders. Finding functions and types with `@` needs a running language server.
 - Cursor allows one login per machine (it keeps it in the system keyring), so one Cursor account.
 - By default Claude runs commands without asking; deleting is always asked (optionally also each account's first command on a PC). Cursor and Codex cannot ask for permission during a reply. Claude can, except in the assistant on screen, in a chat started with its own `--settings`, and with an older Claude Code: there the app asks after the reply and then resumes the session.
 - Release binaries are large (~58 MB) mostly because of tree-sitter grammars and the GPU stack.

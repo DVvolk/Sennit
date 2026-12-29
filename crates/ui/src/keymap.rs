@@ -522,6 +522,22 @@ pub static COMMANDS: &[Command] = &[
     ),
     cmd!("new_chat", "New chat", "Chat", "", false, wb::NewChatAction),
     cmd!(
+        "add_to_chat",
+        "Write to the chat (with the selected code)",
+        "Chat",
+        "secondary-l",
+        true,
+        wb::AddToChat
+    ),
+    cmd!(
+        "fix_with_ai",
+        "Fix the problem at the cursor with AI",
+        "Chat",
+        "",
+        false,
+        wb::FixWithAi
+    ),
+    cmd!(
         "microphone",
         "Speak a message (start and stop)",
         "Chat",

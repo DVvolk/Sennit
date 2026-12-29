@@ -529,6 +529,21 @@ pub fn diff(root: &Path, rel: &str, staged: bool, untracked: bool) -> Result<Str
     raw_diff(root, rel, staged, untracked).map(|t| cut_diff(t.trim_end().to_string()))
 }
 
+/// Everything that differs from the last commit, with the names of new files, for a message to
+/// an agent. Cut off like `diff`.
+pub fn all_changes(root: &Path) -> Result<String, String> {
+    // Before the first commit there is nothing to compare with but the index.
+    let diff = run_raw(root, &["diff", "HEAD", "--no-color"])
+        .or_else(|_| run_raw(root, &["diff", "--cached", "--no-color"]))?;
+    let new = run(root, &["ls-files", "--others", "--exclude-standard"])?;
+    let mut text = cut_diff(diff.trim_end().to_string());
+    if !new.is_empty() {
+        let list: String = new.lines().map(|f| format!("\n{f}")).collect();
+        text = format!("{text}\n\nNew files, not in git yet:{list}");
+    }
+    Ok(text.trim_start().to_string())
+}
+
 /// `diff` for showing, plus the file header and hunks that can be staged one by one. The
 /// hunks come from git's exact output (never trimmed or cut), and there are none when the
 /// diff is too long to show whole or the file is untracked.

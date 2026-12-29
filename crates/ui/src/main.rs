@@ -10,6 +10,7 @@ mod bars;
 mod brand;
 mod bridge;
 mod colors;
+mod composer;
 mod disk_changes;
 mod encoding;
 mod export;

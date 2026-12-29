@@ -88,7 +88,7 @@ pub(crate) struct TerminalPane {
     /// The mouse button being reported to the program, and the last cell reported.
     mouse_button: Option<u8>,
     last_mouse_cell: Option<(u16, u16)>,
-    term: Terminal,
+    pub(super) term: Terminal,
     focus: FocusHandle,
     /// Grid area in window coordinates (set while painting).
     bounds: Bounds<Pixels>,

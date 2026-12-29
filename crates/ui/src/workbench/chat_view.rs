@@ -363,7 +363,27 @@ impl Workbench {
                         .border_color(theme.border)
                         .text_xs()
                         .child(Icon::new(IconName::Paperclip).with_size(Size::XSmall))
-                        .child(div().max_w(px(220.)).truncate().child(a.clone()))
+                        .child({
+                            // From outside the project the name says more than a cut-off path.
+                            let far = std::path::Path::new(a).is_absolute();
+                            let label = if far {
+                                super::files::file_name(&path)
+                            } else {
+                                a.clone()
+                            };
+                            let whole = SharedString::from(a.clone());
+                            div()
+                                .id(("attach-name", i))
+                                .max_w(px(220.))
+                                .truncate()
+                                .when(far, |d| {
+                                    d.tooltip(move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(whole.clone())
+                                            .build(window, cx)
+                                    })
+                                })
+                                .child(label)
+                        })
                         .child(
                             icon_button(("attach-x", i), IconName::X, "Remove").on_click(
                                 cx.listener(move |this, _, _w, cx| {
@@ -376,11 +396,6 @@ impl Workbench {
             }
             row
         });
-        let active_file = self
-            .tabs
-            .get(self.active)
-            .map(|t| t.path.clone())
-            .filter(|p| !crate::untitled::is_untitled(p));
         let paste_target = cx.entity().downgrade();
         let theme_drop = theme.primary;
         let composer = div()
@@ -413,29 +428,7 @@ impl Workbench {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(
-                        icon_button("attach-file", IconName::Paperclip, "Attach the open file")
-                            .flex_none()
-                            .disabled(active_file.is_none())
-                            .on_click(cx.listener(move |this, _, _w, cx| {
-                                if let Some(p) = &active_file {
-                                    this.attach_path(p, cx);
-                                }
-                            })),
-                    )
-                    .child(
-                        icon_button(
-                            "attempt-from-chat",
-                            IconName::Columns2,
-                            "Try this on several accounts at once, each in its own copy",
-                        )
-                        .flex_none()
-                        .disabled(self.workspace.is_none() || self.remote.is_some())
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.new_attempt_form(window, cx)),
-                        ),
-                    )
-                    .children(self.computer_button(cx))
+                    .child(self.composer_tools(cx))
                     .child(used)
                     .child(
                         div()
@@ -510,12 +503,6 @@ impl Workbench {
         if let Some(u) = self.usage_card_view(now, cx) {
             foot = foot.child(u);
         }
-        if let Some(sug) = self.skill_suggestions(cx) {
-            foot = foot.child(sug);
-        }
-        if let Some(m) = self.mention_chips(window, cx) {
-            foot = foot.child(m);
-        }
         if let Some(q) = self.queue_bar(cx) {
             foot = foot.child(q);
         }
@@ -542,6 +529,7 @@ impl Workbench {
                         ),
                 );
         }
+        let composer = self.with_composer_menu(composer, window, cx);
         foot = foot.child(composer);
 
         self.panel_edge(div().size_full().flex().flex_col(), Panel::Chat)
@@ -1265,112 +1253,6 @@ impl Workbench {
             );
         }
         Some(col.children(self.proof_section(cx)).into_any_element())
-    }
-}
-
-impl Workbench {
-    /// Files matching the `@word` being typed; clicking one attaches it.
-    fn mention_chips(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (start, end, files) = self.mention_matches(window, cx)?;
-        let theme = cx.theme().clone();
-        let root = self.workspace.clone().unwrap_or_default();
-        let mut row = div().flex().flex_wrap().items_center().gap_1p5().child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child("Attach:"),
-        );
-        for (i, p) in files.into_iter().enumerate() {
-            let label = p.strip_prefix(&root).unwrap_or(&p).display().to_string();
-            row = row.child(chip(
-                ("mention", i),
-                label,
-                false,
-                &theme,
-                cx.listener(move |this, _, window, cx| {
-                    this.pick_mention(start, end, p.clone(), window, cx)
-                }),
-            ));
-        }
-        Some(row.into_any_element())
-    }
-
-    /// `/skill` suggestions shown while the message starts with a slash.
-    fn skill_suggestions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let typed = self.chat_input.read(cx).value();
-        let prefix = typed.strip_prefix('/')?;
-        if prefix.contains(char::is_whitespace) {
-            return None;
-        }
-        let theme = cx.theme().clone();
-        let matches: Vec<&skills::Skill> = match self.selected {
-            Some(account) => self
-                .library
-                .iter()
-                .filter(|s| s.name.starts_with(prefix) && self.skill_enabled(account, &s.name))
-                .take(8)
-                .collect(),
-            None => Vec::new(),
-        };
-        let lower = prefix.to_ascii_lowercase();
-        let clear = "clear".starts_with(&lower);
-        let usage = "usage".starts_with(&lower);
-        if matches.is_empty() && !clear && !usage {
-            return None;
-        }
-        let mut row = div().flex().flex_wrap().items_center().gap_1p5();
-        if clear {
-            row = row.child(chip(
-                "slash-clear",
-                "/clear  new chat",
-                false,
-                &theme,
-                cx.listener(|this, _, window, cx| {
-                    this.chat_input
-                        .update(cx, |st, cx| st.set_value("/clear", window, cx));
-                    this.send(window, cx);
-                }),
-            ));
-        }
-        if usage {
-            row = row.child(chip(
-                "slash-usage",
-                "/usage  limits",
-                false,
-                &theme,
-                cx.listener(|this, _, window, cx| {
-                    this.chat_input
-                        .update(cx, |st, cx| st.set_value("/usage", window, cx));
-                    this.send(window, cx);
-                }),
-            ));
-        }
-        if !matches.is_empty() {
-            row = row.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("Skills:"),
-            );
-        }
-        for (i, s) in matches.into_iter().enumerate() {
-            let name = s.name.clone();
-            row = row.child(chip(
-                ("slash", i),
-                format!("/{}", s.name),
-                false,
-                &theme,
-                cx.listener(move |this, _, window, cx| {
-                    let text = format!("/{name} ");
-                    this.chat_input.update(cx, |st, cx| {
-                        st.set_value(text.clone(), window, cx);
-                        st.focus(window, cx);
-                    });
-                    cx.notify();
-                }),
-            ));
-        }
-        Some(row.into_any_element())
     }
 }
 

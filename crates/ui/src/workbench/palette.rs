@@ -152,6 +152,16 @@ impl Workbench {
             ),
             item("New chat", &["conversation"], NewChatAction),
             item(
+                "Write to the chat, with the selected code",
+                &["add selection", "ask", "composer"],
+                AddToChat,
+            ),
+            item(
+                "Fix the problem at the cursor with AI",
+                &["error", "warning", "diagnostic"],
+                FixWithAi,
+            ),
+            item(
                 "Speak a message",
                 &["microphone", "voice", "dictate"],
                 ToggleMicrophone,

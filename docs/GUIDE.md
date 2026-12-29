@@ -72,7 +72,14 @@ CLI's own `/limit-reset`), retry on another account, and an account switch that 
 condensed transcript so the new account has the context. Pick the model for each provider,
 and the effort level for Claude and OpenAI, right in the composer. Paste a screenshot or
 image into the chat and Claude or OpenAI sees it. Edit and resend an earlier message,
-regenerate the last reply, copy any code block, and type `@` to attach a project file.
+regenerate the last reply, and copy any code block.
+Type `@` to add things to your message: files, folders, functions and types by name, the open file,
+the selected code, problems, uncommitted git changes, terminal output, or files from anywhere. Type `/`
+for skills and saved prompts. Both lists work with the arrow keys and Enter. The bookmark button saves
+a message to use again, the arrows button makes the box bigger, and the Up key in an empty box brings
+back earlier messages.
+In the editor, Ctrl+L sends the selected code to the chat, and "Fix with AI" (right click, or the quick
+fix menu) writes a message about the problem at the cursor for you to send.
 While a reply runs you see the current step, how long it takes and the agent's to-do list (Claude).
 Click a tool call to see the whole command and its output, or the diff, with buttons to copy it or run the
 command again in a terminal. Several calls in a row, and the agent's thinking, fold into one line. It
@@ -230,7 +237,8 @@ the permissions you approve. See [docs/EXTENSIONS.md](EXTENSIONS.md).
   flow, and each account lives in its own isolated config folder.
 - Chat history is stored locally in a SQLite file in your user data folder (not encrypted). That includes
   what tool calls printed, up to 200 MB in total, after which the oldest goes first. Turn off "Keep what
-  tools returned" in Settings if you do not want that.
+  tools returned" in Settings if you do not want that. Longer text you add with `@`, like terminal
+  output, is kept as a file there too, for about 30 days.
 - **Vendor terms:** there is no automatic account rotation. Switching accounts is always your
   own action; Sennit never changes accounts by itself, for example to get around usage limits.
   Each account still falls under its vendor's terms of use, and it is up to you to use them within

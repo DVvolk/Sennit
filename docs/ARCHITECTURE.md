@@ -287,6 +287,11 @@ Claude's to-do tools are off without a terminal, so `CLAUDE_CODE_ENABLE_TODO_TOO
 
 The buttons for selected text act on the mouse press: pressing anywhere clears the selection, and the bar with it. The steps after a reply (`next_steps`) use the test command from the Proof view, or the same guess.
 
+### The message box
+`workbench/composer_menu.rs` draws the list above the message box for an `@word` or a `/command` and handles its keys by capturing the input's own actions (Up, Down, Enter, Tab, Escape) before the text box gets them; the plain logic is in `composer.rs`. The rows are worked out from the text and the cursor on every render, so there is no state to keep in step, only the selected row and which word Escape closed the list for. Files and folders are listed once per project (`Listed`), names come from the language servers after a short pause.
+
+What a row adds is either an attachment (a path, or `path:from-to` for lines, which the agent reads itself) or text. Short text goes into the message as a code block; longer text is written to `chat-context/` in the data folder and attached, and files there older than 30 days are removed when a new one is written. Selected code is attached as lines only when the file is saved, since the agent reads the disk. "Fix with AI" writes the message and leaves sending to the user. Saved prompts are one JSON setting (`prompts`).
+
 ### Usage figures
 `refresh_usage` (`workbench/accounts.rs`) asks each signed-in account's own CLI, without using tokens: Claude through `claude -p /usage`, OpenAI through `codex app-server` and its `account/rateLimits/read` (`agents/src/codex/usage.rs`). Cursor's CLI has no such thing. Both give a `UsageReport`. OpenAI's windows differ per plan, so they are placed by their length, and a window the account does not have is left out instead of shown empty.
 
