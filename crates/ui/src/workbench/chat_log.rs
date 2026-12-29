@@ -162,13 +162,13 @@ enum Step {
 }
 
 impl Step {
-    fn of(t: &super::ToolCard, opened: &Opened) -> Self {
+    fn of(t: &super::ToolCard, previews: bool, opened: &mut Opened) -> Self {
         if is_answer(&t.summary) {
             Step::Answer(t.summary.clone())
         } else if t.is_todo() {
             Step::Hidden
         } else {
-            Step::Call(Call::live(t, opened))
+            Step::Call(Call::live(t, previews, opened))
         }
     }
 }
@@ -232,6 +232,8 @@ impl Render for ChatLog {
             first,
             streaming,
             show_tools,
+            previews,
+            folder,
             chat_font,
             idle,
             last_reply,
@@ -256,6 +258,7 @@ impl Render for ChatLog {
                 .is_some_and(|m| m.role == Role::Assistant);
             let first = wb.messages.len().saturating_sub(wb.chat_visible);
             let show_tools = wb.settings.bool("show_tool_calls");
+            let previews = show_tools && wb.settings.bool("code_previews");
             let style = Style::of(&wb.settings.text("chat_style"));
             let width = wb
                 .agent_view
@@ -287,7 +290,7 @@ impl Render for ChatLog {
                     .tools
                     .iter()
                     .filter(|t| t.at <= shown_to)
-                    .map(|t| (Step::of(t, &self.opened), t.at))
+                    .map(|t| (Step::of(t, previews, &mut self.opened), t.at))
                     .collect(),
                 time: Some(r.started.elapsed()),
                 status: if !r.questions.is_empty() {
@@ -307,7 +310,7 @@ impl Render for ChatLog {
                     tools: sub
                         .tools
                         .iter()
-                        .map(|t| (Step::of(t, &self.opened), 0))
+                        .map(|t| (Step::of(t, previews, &mut self.opened), 0))
                         .collect(),
                     time: None,
                     status: "Working…".into(),
@@ -328,6 +331,7 @@ impl Render for ChatLog {
                 Look {
                     chat: wb.current,
                     show_tools,
+                    previews,
                     style,
                     font: chat_font,
                     theme_font: theme.font_size,
@@ -352,7 +356,17 @@ impl Render for ChatLog {
                 })
                 .collect();
             (
-                messages, first, streaming, show_tools, chat_font, idle, last_reply, width, shared,
+                messages,
+                first,
+                streaming,
+                show_tools,
+                previews,
+                wb.shown_chat_dir(),
+                chat_font,
+                idle,
+                last_reply,
+                width,
+                shared,
                 pending,
             )
         };
@@ -394,8 +408,10 @@ impl Render for ChatLog {
                 Shown::Message(m) => m,
                 Shown::Calls(calls) => {
                     children.push(calls.first().map(|m| m.id));
-                    let calls = calls.iter().map(Call::stored).collect();
-                    log = log.child(self.calls_view(calls, &theme, window, cx));
+                    let db = &wb.read(cx).db;
+                    let of = |m| Call::stored(m, previews, &mut self.opened, db);
+                    let calls = calls.iter().map(of).collect();
+                    log = log.child(self.calls_view(calls, &folder, &theme, window, cx));
                     continue;
                 }
                 Shown::Space(height) => {
@@ -445,7 +461,7 @@ impl Render for ChatLog {
                 if !part.trim().is_empty() {
                     if !calls.is_empty() {
                         let calls = std::mem::take(&mut calls);
-                        col = col.child(self.calls_view(calls, &theme, window, cx));
+                        col = col.child(self.calls_view(calls, &folder, &theme, window, cx));
                     }
                     let mut text = linkify(part.trim());
                     if Some(i) != last {
@@ -461,7 +477,7 @@ impl Render for ChatLog {
                     Some(Step::Answer(line)) => {
                         if !calls.is_empty() {
                             let calls = std::mem::take(&mut calls);
-                            col = col.child(self.calls_view(calls, &theme, window, cx));
+                            col = col.child(self.calls_view(calls, &folder, &theme, window, cx));
                         }
                         col = col.child(answer_line(&line, &theme));
                     }
@@ -470,7 +486,7 @@ impl Render for ChatLog {
                 }
             }
             if !calls.is_empty() {
-                col = col.child(self.calls_view(calls, &theme, window, cx));
+                col = col.child(self.calls_view(calls, &folder, &theme, window, cx));
             }
             col = col.child(
                 div()
@@ -504,6 +520,7 @@ impl Render for ChatLog {
         for (n, p) in pending.into_iter().enumerate() {
             log = log.child(self.pending_row(n, p, running, &theme, cx));
         }
+        self.color_edits(&theme, cx);
         let me = cx.weak_entity();
         let log = log.on_children_prepainted(move |bounds, _window, cx| {
             let Some(width) = bounds.first().map(|b| b.size.width) else {
@@ -807,6 +824,7 @@ impl Workbench {
         self.chat_visible.hash(&mut h);
         self.agent_view.active.hash(&mut h);
         self.settings.bool("show_tool_calls").hash(&mut h);
+        self.settings.bool("code_previews").hash(&mut h);
         self.settings.int("chat_font_size").hash(&mut h);
         self.settings.text("chat_style").hash(&mut h);
         self.settings.text("chat_width").hash(&mut h);
@@ -822,6 +840,7 @@ impl Workbench {
             theme.font_size
         )
         .hash(&mut h);
+        std::sync::Arc::as_ptr(&theme.highlight_theme).hash(&mut h);
         if let Some(run) = self.run_here() {
             run.account.name.hash(&mut h);
             run.buf.len().hash(&mut h);

@@ -283,6 +283,8 @@ transcript built by `agents::transcript` within a character budget.
 
 The log shows a run of three or more calls as one line (`tool_view.rs`, words from `tool_calls.rs`). What the user opened is remembered in `Opened`; `stored()` moves that from the running calls to the saved messages, so nothing closes when a reply ends.
 
+With `code_previews` on, a finished edit (`Kind::Change` with a saved difference) is drawn as code instead (`workbench/edit_card.rs`, the lines and colors in `edit_preview.rs`) and stays out of the group. The lines are read when the call is first drawn, so its height is right at once; the colors are worked out in the background and only change how it looks. They belong to one highlight theme and are made again for another. The saved text does not say where one part of a change ends and the next begins, so parts of a file that are far apart show right below each other.
+
 Claude's to-do tools are off without a terminal, so `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` is set when `agent_todos` is on. They change one item at a time (`TodoChange`); the calls themselves are not shown or saved. The timers are redrawn once a second by `tick_chat`. The CLI does not send a command's output while it still runs.
 
 A reply is one message, with its steps stored before it. `messages.answer_at` says where in the text the answer starts, which is after the last step (`reply_parts.rs`). What was said before that is drawn as a quote, muted and with a line beside it, also while the reply runs. It is one text either way, so searching and selecting need nothing special. Replies from before this column have 0 and show as they did.

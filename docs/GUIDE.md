@@ -88,6 +88,9 @@ While a reply runs you see the current step, how long it takes and the agent's t
 Click a tool call to see the whole command and its output, or the diff, with buttons to copy it or run the
 command again in a terminal. Several calls in a row, and the agent's thinking, fold into one line. It
 still opens after a restart. Settings > Chat and agent can turn the to-do list and keeping the output off.
+"Show code changes in the chat" there (off by default) shows the first changed lines of every file the agent
+edits, in color. Click the code to see the whole change, or the file name to open the file. Changes made by a
+command, and edits by the OpenAI agent to files that existed already, still show as one line.
 Click a path in a reply, like `src/main.rs:42`, to open it there. A code block can be applied to its file
 (you see the change first), inserted at the cursor, put in a new file, or run in a terminal if it is a
 command. Select text in the chat to quote it or have it explained. After a reply that changed files

@@ -12,6 +12,7 @@ mod bridge;
 mod colors;
 mod composer;
 mod disk_changes;
+mod edit_preview;
 mod encoding;
 mod export;
 mod ext_completions;

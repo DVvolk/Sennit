@@ -33,6 +33,7 @@ pub(crate) use composer_menu::{AddToChat, FixWithAi};
 mod context_menu;
 mod docking;
 mod drafts;
+mod edit_card;
 mod edit_ops;
 mod editor_cmds;
 mod pointer;

@@ -2,6 +2,7 @@
 //! and one line for a group of them.
 use super::chat_log::ChatLog;
 use super::ToolCard;
+use crate::edit_preview::EditPreview;
 use crate::shape::Corners as _;
 use crate::tool_calls::{seconds, summarize, Kind};
 use gpui_kit::assets::IconName;
@@ -11,6 +12,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::time::Duration;
 use store::{Message, ToolDetail};
 
@@ -28,7 +30,7 @@ pub(super) enum Key {
 }
 
 impl Key {
-    fn element(&self, what: &'static str) -> ElementId {
+    pub(super) fn element(&self, what: &'static str) -> ElementId {
         match self {
             Key::Stored(id) => (what, *id as usize).into(),
             Key::Live(id) => SharedString::from(format!("{what}-{id}")).into(),
@@ -39,10 +41,12 @@ impl Key {
 /// Which calls and groups are open. A group goes by its first call.
 #[derive(Default)]
 pub(super) struct Opened {
-    calls: HashSet<Key>,
+    pub(super) calls: HashSet<Key>,
     groups: HashSet<Key>,
     /// What was read from the database for the open ones.
     details: HashMap<i64, ToolDetail>,
+    /// The edits that were drawn as code; `None` for one that has no lines to show.
+    pub(super) edits: HashMap<Key, Option<EditPreview>>,
 }
 
 impl Opened {
@@ -54,6 +58,16 @@ impl Opened {
         if !set.remove(&key) {
             set.insert(key);
         }
+    }
+
+    /// Whether the call shows as code. `detail` is only asked for the first time.
+    fn is_edit(&mut self, key: &Key, detail: impl FnOnce() -> Option<ToolDetail>) -> bool {
+        let edits = self.edits.entry(key.clone());
+        let edit = edits.or_insert_with(|| {
+            let detail = detail()?;
+            EditPreview::new(&detail.input, &detail.diff)
+        });
+        edit.is_some()
     }
 
     /// Running calls were stored, each under the id next to it. What is open stays open.
@@ -68,6 +82,9 @@ impl Opened {
             if self.calls.remove(&live) {
                 self.calls.insert(Key::Stored(*id));
                 self.details.insert(*id, card.detail.clone());
+            }
+            if let Some(edit) = self.edits.remove(&live) {
+                self.edits.insert(Key::Stored(*id), edit);
             }
         }
         // Those of one reply are a single group now.
@@ -88,12 +105,21 @@ pub(super) struct Call {
     openable: bool,
     /// What a running reply knows about it, when it is open.
     detail: Option<ToolDetail>,
+    /// It shows as code, from `Opened::edits`.
+    edit: bool,
 }
 
 impl Call {
-    pub(super) fn stored(m: &Message) -> Self {
+    /// With `previews`, edits show as code.
+    pub(super) fn stored(m: &Message, previews: bool, opened: &mut Opened, db: &store::Db) -> Self {
+        let key = Key::Stored(m.id);
+        let edit = previews
+            && m.detail
+            && Kind::of(&m.content) == Kind::Change
+            && opened.is_edit(&key, || db.tool_detail(m.id).ok().flatten());
         Self {
-            key: Key::Stored(m.id),
+            key,
+            edit,
             line: m.content.clone(),
             ok: Some(!super::chat::tool_failed(&m.content)),
             time: None,
@@ -102,7 +128,7 @@ impl Call {
         }
     }
 
-    pub(super) fn live(t: &ToolCard, opened: &Opened) -> Self {
+    pub(super) fn live(t: &ToolCard, previews: bool, opened: &mut Opened) -> Self {
         let key = Key::Live(t.id.clone());
         let line = if t.summary.is_empty() {
             "Thinking…".into()
@@ -110,7 +136,13 @@ impl Call {
             t.summary.clone()
         };
         let time = t.took.unwrap_or_else(|| t.started.elapsed());
+        // What it changed is known once it is done.
+        let edit = previews
+            && t.ok == Some(true)
+            && Kind::of(&t.summary) == Kind::Change
+            && opened.is_edit(&key, || Some(t.detail.clone()));
         Self {
+            edit,
             detail: opened.calls.contains(&key).then(|| t.detail.clone()),
             key,
             line,
@@ -123,7 +155,7 @@ impl Call {
 }
 
 impl ChatLog {
-    fn toggle_call(&mut self, key: Key, cx: &mut Context<Self>) {
+    pub(super) fn toggle_call(&mut self, key: Key, cx: &mut Context<Self>) {
         // While a reply runs the end stays in view, otherwise what is opened here.
         let wb = self.wb.upgrade();
         if wb.is_some_and(|wb| wb.read(cx).run_here().is_none()) {
@@ -140,10 +172,11 @@ impl ChatLog {
         cx.notify();
     }
 
-    /// Calls that came right after each other.
+    /// Calls that came right after each other. Edits shown as code stay out of the group.
     pub(super) fn calls_view(
         &self,
         calls: Vec<Call>,
+        folder: &Path,
         theme: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -152,20 +185,26 @@ impl ChatLog {
         let Some(first) = calls.first().map(|c| c.key.clone()) else {
             return col.into_any_element();
         };
-        let inset = calls.len() >= GROUP;
+        let lines: Vec<&Call> = calls.iter().filter(|c| !c.edit).collect();
+        let inset = lines.len() >= GROUP;
         let open = !inset || self.opened.groups.contains(&first);
         if inset {
-            col = col.child(group_line(&calls, first, open, theme, cx));
+            col = col.child(group_line(&lines, first, open, theme, cx));
         }
         // What runs, and what the user opened, shows in a folded group too.
-        let shows = |c: &&Call| open || c.ok.is_none() || self.opened.calls.contains(&c.key);
+        let shows =
+            |c: &&Call| open || c.edit || c.ok.is_none() || self.opened.calls.contains(&c.key);
         for call in calls.iter().filter(shows) {
-            let line = self.call_view(call, theme, window, cx);
+            let edit = self.opened.edits.get(&call.key).filter(|_| call.edit);
+            let line = match edit.and_then(|e| e.as_ref()) {
+                Some(edit) => self.edit_card(&call.key, edit, folder, theme, window, cx),
+                None => self.call_view(call, theme, window, cx),
+            };
             col = col.child(
                 div()
                     .w_full()
                     .min_w_0()
-                    .when(inset, |d| d.pl_4())
+                    .when(inset && !call.edit, |d| d.pl_4())
                     .child(line),
             );
         }
@@ -347,12 +386,6 @@ impl ChatLog {
                         })),
                 );
         }
-        let id = call.key.element("call-scroll");
-        // The handle `with_scrollbar` keeps under this id.
-        let scroll = window
-            .use_keyed_state(id.clone(), cx, |_, _| ScrollHandle::new())
-            .read(cx)
-            .clone();
         div()
             .w_full()
             .min_w_0()
@@ -362,18 +395,34 @@ impl ChatLog {
             .bg(theme.background)
             .text_xs()
             .font_family(theme.mono_font_family.clone())
-            .child(
-                div()
-                    .id(call.key.element("call-wrap"))
-                    // A box that fits leaves the wheel to the conversation.
-                    .on_scroll(move |_, _, cx| {
-                        if scroll.max_offset().y > px(0.) {
-                            cx.stop_propagation();
-                        }
-                    })
-                    .child(super::with_scrollbar(id, body, window, cx)),
-            )
+            .child(self.scroll_box(&call.key, body, window, cx))
             .child(buttons)
+            .into_any_element()
+    }
+
+    /// What an open call shows, with a scroll bar if it is long.
+    pub(super) fn scroll_box(
+        &self,
+        key: &Key,
+        body: Stateful<Div>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = key.element("call-scroll");
+        // The handle `with_scrollbar` keeps under this id.
+        let scroll = window
+            .use_keyed_state(id.clone(), cx, |_, _| ScrollHandle::new())
+            .read(cx)
+            .clone();
+        div()
+            .id(key.element("call-wrap"))
+            // A box that fits leaves the wheel to the conversation.
+            .on_scroll(move |_, _, cx| {
+                if scroll.max_offset().y > px(0.) {
+                    cx.stop_propagation();
+                }
+            })
+            .child(super::with_scrollbar(id, body, window, cx))
             .into_any_element()
     }
 }
@@ -387,7 +436,7 @@ fn chevron(open: bool) -> IconName {
 }
 
 fn group_line(
-    calls: &[Call],
+    calls: &[&Call],
     first: Key,
     open: bool,
     theme: &Theme,
@@ -453,8 +502,17 @@ mod tests {
         assert!(o.calls.contains(&Key::Stored(8)) && !o.calls.contains(&Key::Stored(7)));
         assert!(o.calls.contains(&Key::Live("other".into())));
         assert!(o.groups.is_empty());
+        let edit = || ToolDetail {
+            diff: "+x".into(),
+            ..ToolDetail::default()
+        };
+        assert!(o.is_edit(&Key::Live("c".into()), || Some(edit())));
+        assert!(!o.is_edit(&Key::Live("d".into()), || Some(ToolDetail::default())));
         o.groups.insert(Key::Live("d".into()));
         o.stored(&[(&c, 9), (&d, 10)]);
         assert!(o.groups.contains(&Key::Stored(9)));
+        // Not read again.
+        assert!(o.is_edit(&Key::Stored(9), || None));
+        assert!(!o.is_edit(&Key::Stored(10), || Some(edit())));
     }
 }

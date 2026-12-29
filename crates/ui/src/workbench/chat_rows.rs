@@ -21,6 +21,7 @@ pub(super) enum Part {
 pub(super) struct Look {
     pub chat: Option<i64>,
     pub show_tools: bool,
+    pub previews: bool,
     pub style: Style,
     pub font: Pixels,
     pub theme_font: Pixels,
