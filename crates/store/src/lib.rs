@@ -117,6 +117,9 @@ pub struct Message {
     pub account_name: Option<String>,
     /// For a tool call: `Db::tool_detail` has more about it.
     pub detail: bool,
+    /// For a reply: where in `content` the answer starts. Before it is what the agent said
+    /// while it worked; 0 if there is none, or it is not known.
+    pub answer_at: usize,
 }
 
 /// What a tool call was given and what came of it.
@@ -384,6 +387,16 @@ impl Db {
                  CREATE INDEX messages_parent ON messages(chat_id, parent_id);
                  CREATE INDEX messages_loose ON messages(chat_id) WHERE parent_id IS NULL;
                  COMMIT;",
+            )?;
+        }
+        let has_answer_at = self
+            .conn
+            .prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'answer_at'")?
+            .exists([])?;
+        if !has_answer_at {
+            self.conn.execute(
+                "ALTER TABLE messages ADD COLUMN answer_at INTEGER NOT NULL DEFAULT 0",
+                [],
             )?;
         }
         self.join_loose_messages()
@@ -910,7 +923,27 @@ impl Db {
             account_id: account.map(|a| a.id),
             account_name: account.map(|a| a.name.clone()),
             detail: false,
+            answer_at: 0,
         })
+    }
+
+    /// Adds a reply whose answer starts at `answer_at`, see `Message::answer_at`.
+    pub fn add_reply(
+        &self,
+        chat_id: i64,
+        content: &str,
+        answer_at: usize,
+        account: Option<&Account>,
+    ) -> Result<Message> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut m = self.add_message(chat_id, Role::Assistant, content, account)?;
+        tx.execute(
+            "UPDATE messages SET answer_at = ?2 WHERE id = ?1",
+            params![m.id, answer_at as i64],
+        )?;
+        tx.commit()?;
+        m.answer_at = answer_at;
+        Ok(m)
     }
 
     /// Adds tool calls to a chat, in order: the line shown for each, and what to keep about it.
@@ -1007,7 +1040,7 @@ impl Db {
                 UNION ALL
                 SELECT m.id, m.parent_id FROM shown s JOIN messages m ON m.id = s.parent_id)
              SELECT m.id, m.chat_id, m.role, m.content, m.account_id, m.account_name,
-                    d.message_id IS NOT NULL
+                    d.message_id IS NOT NULL, m.answer_at
              FROM shown s JOIN messages m ON m.id = s.id
              LEFT JOIN tool_details d ON d.message_id = m.id
              ORDER BY m.id",
@@ -1021,6 +1054,7 @@ impl Db {
                 account_id: r.get(4)?,
                 account_name: r.get(5)?,
                 detail: r.get(6)?,
+                answer_at: usize::try_from(r.get::<_, i64>(7)?).unwrap_or(0),
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -1125,8 +1159,9 @@ impl Db {
         for m in shown.iter().filter(|m| last.is_some_and(|l| m.id <= l)) {
             tx.execute(
                 "INSERT INTO messages
-                    (chat_id, role, content, account_id, account_name, created_at, parent_id)
-                 SELECT ?1, role, content, account_id, account_name, created_at, ?3
+                    (chat_id, role, content, account_id, account_name, created_at, answer_at,
+                     parent_id)
+                 SELECT ?1, role, content, account_id, account_name, created_at, answer_at, ?3
                  FROM messages WHERE id = ?2",
                 params![chat.id, m.id, head],
             )?;
@@ -1840,8 +1875,13 @@ mod tests {
             assert!(db.versions(chat).unwrap().is_empty());
             assert!(db.left_behind(chat).unwrap().is_empty());
         }
-        db.add_message(1, Role::Assistant, "a4", None).unwrap();
+        assert!(db.messages(1).unwrap().iter().all(|m| m.answer_at == 0));
+        db.add_reply(1, "a4", 1, None).unwrap();
         assert_eq!(texts(&db, 1), ["a1", "a2", "a3", "a4"]);
+        assert_eq!(db.messages(1).unwrap()[3].answer_at, 1);
+        let branch = db.branch_chat(1, Some(7), "c").unwrap();
+        assert_eq!(db.messages(branch.id).unwrap()[3].answer_at, 1);
+        db.delete_chat(branch.id).unwrap();
 
         // The older app is used again: it knows no versions, adds one message to a chat, and
         // deletes the end of another.

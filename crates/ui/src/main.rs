@@ -37,6 +37,7 @@ mod recent;
 mod recovery;
 mod reorder;
 mod reply_links;
+mod reply_parts;
 mod session;
 mod settings;
 mod shape;

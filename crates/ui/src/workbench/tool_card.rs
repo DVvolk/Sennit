@@ -1,6 +1,7 @@
 //! A step of the agent while its reply streams: a tool call, or a stretch of thinking. Also its
 //! to-do list, shown above the message box.
 use super::{ActiveRun, Workbench};
+use crate::reply_parts;
 use crate::shape::Corners as _;
 use crate::tool_calls::{self, Kind};
 use agents::{tool_text, Todo, TodoState};
@@ -98,6 +99,12 @@ pub(super) fn stop_thinking(tools: &mut [ToolCard]) {
     let text = tool_text(t.detail.output.trim());
     t.finish(true, text, &[]);
     t.summary = tool_calls::thought_line(t.took.unwrap_or_default());
+}
+
+/// Where the answer starts in the text of a reply that took these steps.
+pub(super) fn answer_at(buf: &str, tools: &[ToolCard]) -> usize {
+    let ats: Vec<usize> = tools.iter().map(|t| t.at).collect();
+    reply_parts::answer_at(buf, &ats)
 }
 
 impl ActiveRun {

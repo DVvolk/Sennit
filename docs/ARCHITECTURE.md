@@ -285,6 +285,8 @@ The log shows a run of three or more calls as one line (`tool_view.rs`, words fr
 
 Claude's to-do tools are off without a terminal, so `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` is set when `agent_todos` is on. They change one item at a time (`TodoChange`); the calls themselves are not shown or saved. The timers are redrawn once a second by `tick_chat`. The CLI does not send a command's output while it still runs.
 
+A reply is one message, with its steps stored before it. `messages.answer_at` says where in the text the answer starts, which is after the last step (`reply_parts.rs`). What was said before that is drawn as a quote, muted and with a line beside it, also while the reply runs. It is one text either way, so searching and selecting need nothing special. Replies from before this column have 0 and show as they did.
+
 ### Acting on a reply
 `reply_links::linkify` turns paths in a reply into links with our own scheme `sennit-file:` before the text is parsed; `linked_place` reads them back on a click, and everything else goes to the browser. Only words with a known file ending count as a path. The file is looked for in the chat's folder, then as the end of any path in the project (`with_reply_file` in `workbench/reply_acts.rs`; on a server only as written).
 

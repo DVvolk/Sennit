@@ -18,6 +18,8 @@ pub(crate) struct ReplyCopy {
     /// The last message stored in the chat by then: the question.
     after: i64,
     text: String,
+    /// Where in it the answer starts (`Message::answer_at`).
+    answer_at: usize,
     /// The tool calls as the history shows them. Their output is not copied.
     tools: Vec<String>,
     /// The CLI's session, if it can be resumed, and the folder it belongs to.
@@ -46,6 +48,7 @@ impl ReplyCopy {
             "account": self.account,
             "after": self.after,
             "reply": self.text,
+            "answer_at": self.answer_at,
             "tools": self.tools,
             "session": self.session,
             "cwd": self.cwd,
@@ -62,6 +65,8 @@ impl ReplyCopy {
             account: v["account"].as_i64()?,
             after: v["after"].as_i64()?,
             text: v["reply"].as_str()?.into(),
+            // Missing in a copy by an older app.
+            answer_at: v["answer_at"].as_u64().unwrap_or(0) as usize,
             tools: tools.filter_map(|t| Some(t.as_str()?.into())).collect(),
             session: v["session"].as_str().map(Into::into),
             cwd: v["cwd"].as_str()?.into(),
@@ -90,7 +95,7 @@ impl ReplyCopy {
         // As for a reply the app was closed on (`Workbench::cut_off`).
         if self.session.is_some() || !self.text.trim().is_empty() {
             let content = format!("{}{CLOSED}", self.text);
-            db.add_message(self.chat, Role::Assistant, &content, account)?;
+            db.add_reply(self.chat, &content, self.answer_at, account)?;
         }
         Ok(true)
     }
@@ -136,6 +141,7 @@ impl Workbench {
                 account: run.account.id,
                 after,
                 text: run.buf.clone(),
+                answer_at: super::tool_card::answer_at(&run.buf, &run.tools),
                 tools: lines.into_iter().map(|(_, line)| line).collect(),
                 session: run.session_id.clone(),
                 cwd: run.cwd.to_string_lossy().into_owned(),
@@ -217,6 +223,7 @@ mod tests {
             account: account.id,
             after: q.id,
             text: "First boil".into(),
+            answer_at: 6,
             tools: vec!["Read tea.md".into()],
             session: Some("s1".into()),
             cwd: "/w".into(),
@@ -236,6 +243,7 @@ mod tests {
         let reply = format!("First boil{CLOSED}");
         assert_eq!(texts, ["how?", "Read tea.md", &reply]);
         assert_eq!(all[2].account_id, Some(copy.account));
+        assert_eq!(all[2].answer_at, 6);
         // The next message goes on in the CLI's session.
         let session = db.get_session(copy.chat, copy.account, "/w").unwrap();
         assert_eq!(session.as_deref(), Some("s1"));

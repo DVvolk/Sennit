@@ -15,6 +15,7 @@ use super::tool_view::{Call, Opened};
 use super::Workbench;
 use crate::account_colors::avatar;
 use crate::reply_links::linkify;
+use crate::reply_parts::{answer_apart, quoted, split_at_tools};
 use crate::shape::Corners as _;
 use crate::widgets::icon_button;
 use gpui_kit::assets::IconName;
@@ -204,23 +205,6 @@ fn items(messages: &[Message], show_tools: bool) -> Vec<Item> {
         }
     }
     items
-}
-
-/// The reply split at its tool calls: text before the first tool, between tools, and after
-/// the last one (as many parts as tools plus one). Offsets are clamped to `buf`.
-pub(crate) fn split_at_tools<'a>(buf: &'a str, ats: &[usize]) -> Vec<&'a str> {
-    let mut parts = Vec::with_capacity(ats.len() + 1);
-    let mut prev = 0;
-    for &a in ats {
-        let mut a = a.clamp(prev, buf.len());
-        while !buf.is_char_boundary(a) {
-            a -= 1;
-        }
-        parts.push(&buf[prev..a]);
-        prev = a;
-    }
-    parts.push(&buf[prev..]);
-    parts
 }
 
 impl Render for ChatLog {
@@ -452,6 +436,8 @@ impl Render for ChatLog {
             // Text and tool calls in the order they happened, each part its own paragraph.
             let ats: Vec<usize> = run.tools.iter().map(|t| t.1).collect();
             let parts = split_at_tools(&run.buf, &ats);
+            // What was said before a later step is not the answer.
+            let last = parts.iter().rposition(|p| !p.trim().is_empty());
             let mut col = div().flex().flex_col().gap_3();
             let mut calls: Vec<Call> = Vec::new();
             let mut steps = run.tools.into_iter();
@@ -461,7 +447,10 @@ impl Render for ChatLog {
                         let calls = std::mem::take(&mut calls);
                         col = col.child(self.calls_view(calls, &theme, window, cx));
                     }
-                    let text = linkify(part.trim());
+                    let mut text = linkify(part.trim());
+                    if Some(i) != last {
+                        text = quoted(&text);
+                    }
                     let text = TextView::markdown(ElementId::from(("stream", i)), text);
                     let fade = TextViewMotion::default()
                         .with_stream_fade(Duration::from_millis(180))
@@ -643,7 +632,7 @@ fn message_row(
             };
             let content = m.content.clone();
             let body: AnyElement = if assistant {
-                let text = rows.text(m.id, &linkify(&content), cx);
+                let text = rows.text(m.id, &answer_apart(&content, m.answer_at), cx);
                 let text = look.revealing(TextView::new(&text));
                 reply_text(text, Some(content.clone().into()), wb)
                     .selectable(true)
@@ -1036,7 +1025,7 @@ fn literal_markdown(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{items, literal_markdown, split_at_tools, Item};
+    use super::{items, literal_markdown, Item};
     use store::{Message, Role};
 
     #[core::prelude::v1::test]
@@ -1059,6 +1048,7 @@ mod tests {
             account_id: None,
             account_name: None,
             detail: false,
+            answer_at: 0,
         })
         .collect();
         let one = Item::Message;
@@ -1067,14 +1057,6 @@ mod tests {
             [one(0), Item::Calls(1..3), one(3), Item::Calls(4..5), one(5)]
         );
         assert_eq!(items(&messages, false), [one(0), one(3), one(5)]);
-    }
-
-    #[core::prelude::v1::test]
-    fn splits_the_reply_at_its_tool_calls() {
-        assert_eq!(split_at_tools("ab", &[]), ["ab"]);
-        assert_eq!(split_at_tools("one\n\ntwo", &[3]), ["one", "\n\ntwo"]);
-        assert_eq!(split_at_tools("x", &[0, 0, 5]), ["", "", "x", ""]);
-        assert_eq!(split_at_tools("é", &[1]), ["", "é"]);
     }
 
     #[core::prelude::v1::test]

@@ -1,6 +1,7 @@
 //! Chat logic: sending, resuming vs. replaying, agent events, retry.
 use super::choices::ChoiceForm;
 use super::notify::News;
+use super::tool_card::answer_at;
 use super::{ActiveRun, ChangeRow, Queued, Status, ToolCard, Workbench};
 use crate::bridge;
 use agents::transcript::{self, Speaker, Turn};
@@ -1039,7 +1040,8 @@ impl Workbench {
         // Stored even without text: a chat only goes on in its session after a reply.
         if !run.waiting && (session.is_some() || !run.buf.trim().is_empty()) {
             let content = format!("{}{mark}", run.buf);
-            self.save_assistant(chat_id, &run.account, &content, cx);
+            let at = answer_at(&run.buf, &run.tools);
+            self.save_assistant(chat_id, &run.account, &content, at, cx);
         }
     }
 
@@ -1097,10 +1099,11 @@ impl Workbench {
     }
 
     /// Keeps the text a turn streamed before it failed, marked as cut short.
-    fn save_partial(&mut self, chat_id: i64, account: &Account, buf: &str, cx: &mut Context<Self>) {
-        if !buf.trim().is_empty() {
-            let content = format!("{buf}{CUT_SHORT}");
-            self.save_assistant(chat_id, account, &content, cx);
+    fn save_partial(&mut self, chat_id: i64, run: &ActiveRun, cx: &mut Context<Self>) {
+        if !run.buf.trim().is_empty() {
+            let content = format!("{}{CUT_SHORT}", run.buf);
+            let at = answer_at(&run.buf, &run.tools);
+            self.save_assistant(chat_id, &run.account, &content, at, cx);
         }
     }
 
@@ -1109,11 +1112,12 @@ impl Workbench {
         chat_id: i64,
         account: &Account,
         content: &str,
+        answer_at: usize,
         cx: &mut Context<Self>,
     ) {
         match self
             .db
-            .add_message(chat_id, Role::Assistant, content, Some(account))
+            .add_reply(chat_id, content, answer_at, Some(account))
         {
             Ok(m) => {
                 self.show_message(m);
@@ -1180,6 +1184,7 @@ impl Workbench {
                 let unasked = run.not_asked_yet();
                 run.asked = run.denied.len();
                 let buf = std::mem::take(&mut run.buf);
+                let at = answer_at(&buf, &run.tools);
                 let content = if buf.trim().is_empty() { text } else { buf };
                 run.replied |= !content.trim().is_empty();
                 let tools = std::mem::take(&mut run.tools);
@@ -1191,7 +1196,7 @@ impl Workbench {
                 self.save_tools(chat_id, &tools, &refused, cx);
                 self.reply_finished(chat_id, &content, window, cx);
                 if !content.trim().is_empty() {
-                    self.save_assistant(chat_id, &account, &content, cx);
+                    self.save_assistant(chat_id, &account, &content, at, cx);
                 }
                 self.ask_about_refused(chat_id, &account, &unasked, &granted, &tools);
                 if let Some(sid) = session_id {
@@ -1289,7 +1294,8 @@ impl Workbench {
                     let account = run.account.clone();
                     self.save_tools(chat_id, &tools, &[], cx);
                     if !buf.trim().is_empty() {
-                        self.save_assistant(chat_id, &account, &buf, cx);
+                        let at = answer_at(&buf, &tools);
+                        self.save_assistant(chat_id, &account, &buf, at, cx);
                     }
                     match self.db.add_message(chat_id, Role::User, &q.content(), None) {
                         Ok(m) => self.show_message(m),
@@ -1337,7 +1343,7 @@ impl Workbench {
                 self.save_tools(chat_id, &run.tools, &run.denied, cx);
                 if is_error {
                     self.record_session_use(chat_id, &run);
-                    self.save_partial(chat_id, &run.account, &run.buf, cx);
+                    self.save_partial(chat_id, &run, cx);
                     let msg = if text.is_empty() {
                         "The assistant reported an error.".into()
                     } else {
@@ -1354,6 +1360,7 @@ impl Workbench {
                     );
                     // Everything it wrote, not only the final block (Claude's result holds just
                     // the text after the last tool call).
+                    let at = answer_at(&run.buf, &run.tools);
                     let content = if run.buf.trim().is_empty() {
                         text
                     } else {
@@ -1362,7 +1369,7 @@ impl Workbench {
                     // Fine when the run only waited for background work already reported.
                     let answered = run.replied || run.used_tools() || !run.subagents.is_empty();
                     if !content.trim().is_empty() {
-                        self.save_assistant(chat_id, &run.account, &content, cx);
+                        self.save_assistant(chat_id, &run.account, &content, at, cx);
                     } else if !answered && !self.last_prompt_is_command(chat_id) {
                         // Says so, and leaves the message unanswered so it can be retried.
                         self.add_note(chat_id, NO_REPLY);
@@ -1400,7 +1407,7 @@ impl Workbench {
                     self.record_session_use(chat_id, &run);
                     self.requeue_unread(run.steered.clone());
                     self.save_tools(chat_id, &run.tools, &run.never_ran(), cx);
-                    self.save_partial(chat_id, &run.account, &run.buf, cx);
+                    self.save_partial(chat_id, &run, cx);
                 }
                 if !shown {
                     self.unread.insert(chat_id);
@@ -2140,6 +2147,7 @@ mod tests {
             account_id: None,
             account_name: None,
             detail: false,
+            answer_at: 0,
         }
     }
 

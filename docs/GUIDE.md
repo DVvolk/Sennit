@@ -83,6 +83,7 @@ a message to use again, the arrows button makes the box bigger, and the Up key i
 back earlier messages.
 In the editor, Ctrl+L sends the selected code to the chat, and "Fix with AI" (right click, or the quick
 fix menu) writes a message about the problem at the cursor for you to send.
+What the agent says between its steps is gray with a line beside it; the answer itself is normal text.
 While a reply runs you see the current step, how long it takes and the agent's to-do list (Claude).
 Click a tool call to see the whole command and its output, or the diff, with buttons to copy it or run the
 command again in a terminal. Several calls in a row, and the agent's thinking, fold into one line. It

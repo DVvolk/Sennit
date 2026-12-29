@@ -631,6 +631,7 @@ mod tests {
             account_id: None,
             account_name: None,
             detail: false,
+            answer_at: 0,
         }
     }
 
