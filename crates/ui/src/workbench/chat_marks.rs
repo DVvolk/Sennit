@@ -107,7 +107,7 @@ pub(super) fn all_tags(chats: &[Chat]) -> Vec<String> {
 
 /// Which main chats the list shows.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Scope<'a> {
+struct Scope<'a> {
     /// The open project, unless the chats of all are wanted.
     pub project: Option<&'a str>,
     pub archive: bool,
@@ -115,7 +115,7 @@ pub(super) struct Scope<'a> {
 }
 
 impl Scope<'_> {
-    pub(super) fn shows(&self, chat: &Chat) -> bool {
+    fn shows(&self, chat: &Chat) -> bool {
         // A search goes through the archive as well.
         let place = !self.query.is_empty() || chat.archived == self.archive;
         let tagged = |t: &String| find(&chat.tags, t).is_some();
@@ -145,13 +145,58 @@ fn bookmark_label(b: &Bookmark, now: i64) -> String {
 }
 
 impl Workbench {
-    fn listed_chat(&self, id: i64) -> Option<Chat> {
+    pub(super) fn listed_chat(&self, id: i64) -> Option<Chat> {
         // The list may be searched, and then lacks most chats.
         let shown = self.chats.iter().find(|c| c.id == id).cloned();
         shown.or_else(|| {
             let all = self.db.list_chats().unwrap_or_default();
             all.into_iter().find(|c| c.id == id)
         })
+    }
+
+    /// The chats the list shows with their subagents, and how many there are of other projects.
+    pub(super) fn listed_groups(&self) -> (Vec<(&Chat, Vec<&Chat>)>, usize) {
+        let project = self.project();
+        let here = Scope {
+            project: project.as_deref(),
+            archive: self.archive_shown,
+            query: &self.chat_query,
+        };
+        let everywhere = Scope {
+            project: None,
+            ..here
+        };
+        let mut groups = super::subagents::grouped(&self.chats);
+        groups.retain(|(c, _)| everywhere.shows(c));
+        let elsewhere = groups.iter().filter(|(c, _)| !here.shows(c)).count();
+        if !self.all_chats {
+            groups.retain(|(c, _)| here.shows(c));
+        }
+        // Pinned ones first; both parts keep their order.
+        groups.sort_by_key(|(c, _)| !c.pinned);
+        (groups, elsewhere)
+    }
+
+    /// Whether the subagents of a chat show. While searching everything found does.
+    pub(super) fn is_unfolded(&self, chat: i64) -> bool {
+        !self.chat_query.text.is_empty() || self.open_groups.contains(&chat)
+    }
+
+    /// The rows of the list from top to bottom.
+    pub(super) fn listed_ids(&self) -> Vec<i64> {
+        let mut ids = Vec::new();
+        for (chat, subs) in self.listed_groups().0 {
+            ids.push(chat.id);
+            if self.is_unfolded(chat.id) {
+                ids.extend(subs.iter().map(|s| s.id));
+            }
+        }
+        ids
+    }
+
+    /// Whether the list is being searched.
+    pub(super) fn is_looking(&self) -> bool {
+        !self.chat_query.is_empty()
     }
 
     pub(super) fn tags_of(&self, id: i64) -> Vec<String> {

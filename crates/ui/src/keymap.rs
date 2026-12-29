@@ -570,6 +570,86 @@ pub static COMMANDS: &[Command] = &[
         wb::EndOfChat
     ),
     cmd!(
+        "read_chat",
+        "Read the chat with the keyboard",
+        "Chat",
+        "secondary-j",
+        true,
+        wb::ReadChat
+    ),
+    cmd!(
+        "go_to_chat",
+        "Go to a chat",
+        "Chat",
+        "secondary-shift-j",
+        false,
+        wb::GoToChat
+    ),
+    cmd!(
+        "search_chats",
+        "Search all chats",
+        "Chat",
+        "secondary-shift-h",
+        false,
+        wb::SearchChats
+    ),
+    cmd!(
+        "chat_options",
+        "This chat: pin, tags, archive, rename",
+        "Chat",
+        "",
+        false,
+        wb::ChatOptions
+    ),
+    cmd!(
+        "answer_agent",
+        "Answer the agent",
+        "Chat",
+        "secondary-shift-a",
+        false,
+        wb::AnswerAgent
+    ),
+    cmd!(
+        "stop_reply",
+        "Stop the reply",
+        "Chat",
+        "",
+        false,
+        wb::StopReply
+    ),
+    cmd!(
+        "pick_account",
+        "Choose the account for this chat",
+        "Chat",
+        "",
+        false,
+        wb::PickAccount
+    ),
+    cmd!(
+        "pick_model",
+        "Choose the model",
+        "Chat",
+        "",
+        false,
+        wb::PickModel
+    ),
+    cmd!(
+        "pick_effort",
+        "Choose the effort",
+        "Chat",
+        "",
+        false,
+        wb::PickEffort
+    ),
+    cmd!(
+        "changed_files",
+        "Files the agent changed",
+        "Chat",
+        "",
+        false,
+        wb::ChangedFiles
+    ),
+    cmd!(
         "bookmarks",
         "Bookmarks",
         "Chat",

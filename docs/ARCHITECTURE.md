@@ -334,6 +334,11 @@ Pins and the archive are columns of `chats`, tags and bookmarks tables of their 
 
 A bookmark belongs to a message in any version of a chat; `open_message` switches to that version first. Times are formatted in `chat_times.rs` in the local time zone. The line with a new day is part of the row below it, so the heights in `Rows` stay right.
 
+### The chat from the keyboard
+`workbench/chat_keys.rs`. While reading, the focus is on an element without a size in the log (`Reader`), so a click in the log does not take it from the message box. `step`, `bring` and `on_screen` decide where to go from the measured rows; the line beside the message in hand is drawn outside the row, so heights stay the same. Workbench actions reach the log deferred, because the log reads the workbench.
+
+Everything else is a list in the palette (`open_picks`), built from the same functions the buttons call. A list can outlive what it was made for: answers check the id of the question (or the refused calls), queued messages their text and reverts their path before they act. For something that deletes, "No" comes first, so Enter alone never allows it.
+
 ### Colors of accounts
 `account_colors.rs` keeps a color name per account id in the setting `account_colors`; the theme says what the name looks like. Messages only hold the account's name, so the log looks colors up by name, and a removed account's replies get the accent color. Removing an account also removes its color, because SQLite may give the next account the same id.
 

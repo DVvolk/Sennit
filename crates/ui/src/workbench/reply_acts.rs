@@ -1,6 +1,7 @@
 //! What can be done with a reply: open the files it names, use its code blocks, quote it, and
 //! the next steps offered after it.
 use super::chat::mount_text;
+use super::palette::Pick;
 use super::scm::ScmDiff;
 use super::{edit_ops, ChangeRow, Workbench};
 use crate::apply_code::{self, Trouble};
@@ -25,6 +26,16 @@ const OPEN_CHECK: Duration = Duration::from_millis(50);
 const FILES_TRIED: usize = 6;
 /// Most files looked through for a path that is not where the reply says.
 const FILES_MAX: usize = 20_000;
+
+const CONTINUE: &str = "Continue where you stopped.";
+
+/// The next steps that make sense after a reply.
+struct Next {
+    stopped: bool,
+    changed: bool,
+    /// The command that runs the tests.
+    test: Option<String>,
+}
 
 /// A code block about to change a file, shown for the user to agree to.
 pub struct CodeApply {
@@ -402,7 +413,7 @@ impl Workbench {
     }
 
     /// Shows what a code block would change, in the file the reply names or else the open one.
-    fn apply_block(
+    pub(super) fn apply_block(
         &mut self,
         named: Vec<String>,
         code: String,
@@ -695,12 +706,8 @@ impl Workbench {
         }
     }
 
-    /// What to do next, after a reply that changed files or was stopped.
-    pub(super) fn next_steps(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    /// What there is to do next, after a reply that changed files or was stopped.
+    fn next(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Next> {
         let id = self.current?;
         if self.run_here().is_some() || self.editing.is_some() || self.approvals.contains_key(&id) {
             return None;
@@ -718,7 +725,64 @@ impl Workbench {
         if !stopped && !changed {
             return None;
         }
-        let test = changed.then(|| self.test_command(window, cx)).flatten();
+        Some(Next {
+            stopped,
+            changed,
+            test: changed.then(|| self.test_command(window, cx)).flatten(),
+        })
+    }
+
+    /// The same as `next_steps`, for a list.
+    pub(super) fn next_step_picks(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Pick> {
+        let Some(next) = self.next(window, cx) else {
+            return Vec::new();
+        };
+        let mut rows = Vec::new();
+        if next.stopped {
+            rows.push(Pick::new(IconName::Play, "Continue", |this, w, cx| {
+                this.send_text(CONTINUE.into(), w, cx)
+            }));
+        }
+        if let Some(command) = next.test {
+            let label = format!("Run tests: {command}");
+            rows.push(Pick::new(
+                IconName::FlaskConical,
+                label,
+                move |this, w, cx| this.run_call_again(command.clone(), w, cx),
+            ));
+        }
+        if next.changed {
+            rows.push(Pick::new(
+                IconName::FileDiff,
+                "Review changes",
+                |this, w, cx| this.review_changes(w, cx),
+            ));
+            if self.git.is_some() {
+                rows.push(Pick::new(
+                    IconName::GitCommitHorizontal,
+                    "Commit…",
+                    |this, w, cx| this.show_source_control(w, cx),
+                ));
+            }
+        }
+        rows
+    }
+
+    /// The buttons for what to do next.
+    pub(super) fn next_steps(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let Next {
+            stopped,
+            changed,
+            test,
+        } = self.next(window, cx)?;
         let step = |id: &'static str, icon: IconName, label: &'static str| {
             Button::new(id)
                 .xsmall()
@@ -729,9 +793,7 @@ impl Workbench {
         let mut row = div().flex().flex_wrap().items_center().gap_1p5();
         if stopped {
             row = row.child(step("next-continue", IconName::Play, "Continue").on_click(
-                cx.listener(|this, _, window, cx| {
-                    this.send_text("Continue where you stopped.".into(), window, cx)
-                }),
+                cx.listener(|this, _, window, cx| this.send_text(CONTINUE.into(), window, cx)),
             ));
         }
         if let Some(command) = test {

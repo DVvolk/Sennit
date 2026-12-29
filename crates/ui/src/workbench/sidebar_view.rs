@@ -1,5 +1,4 @@
 use super::bars_view::Which;
-use super::chat_marks::Scope;
 use super::chat_rename::Part;
 use super::chat_tabs::ChatState;
 use super::files::file_name;
@@ -114,6 +113,7 @@ impl Workbench {
         let theme = cx.theme().clone();
         let mut list = div()
             .id("chat-list")
+            .track_scroll(&self.list_scroll)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -123,27 +123,15 @@ impl Workbench {
             .px_2()
             .pb_2();
         let project = self.project();
-        let here = Scope {
-            project: project.as_deref(),
-            archive: self.archive_shown,
-            query: &self.chat_query,
-        };
-        let everywhere = Scope {
-            project: None,
-            ..here
-        };
-        let mut groups = super::subagents::grouped(&self.chats);
-        groups.retain(|(c, _)| everywhere.shows(c));
-        let elsewhere = groups.iter().filter(|(c, _)| !here.shows(c)).count();
-        if !self.all_chats {
-            groups.retain(|(c, _)| here.shows(c));
+        let (groups, elsewhere) = self.listed_groups();
+        if let Some(id) = self.list_reveal {
+            let rows = self.listed_ids();
+            if let Some(i) = rows.iter().position(|r| *r == id) {
+                self.list_scroll.scroll_to_item(i);
+            }
         }
-        // Pinned ones first; both parts keep their order.
-        groups.sort_by_key(|(c, _)| !c.pinned);
         let archived = self.chats.iter().filter(|c| c.archived).count();
-        // While searching everything found is unfolded.
-        let searching = !self.chat_query.text.is_empty();
-        let looking = searching || !self.chat_query.tags.is_empty();
+        let looking = self.is_looking();
         if groups.is_empty() {
             let text = match (looking, project.is_some()) {
                 (true, _) => "Nothing found.",
@@ -160,7 +148,7 @@ impl Workbench {
             );
         }
         for (chat, subs) in groups {
-            let open = searching || self.open_groups.contains(&chat.id);
+            let open = self.is_unfolded(chat.id);
             let fold = (!subs.is_empty()).then_some((subs.len(), open));
             list = list.child(self.chat_row(chat, fold, cx));
             if open {
@@ -186,6 +174,7 @@ impl Workbench {
                     cx.notify();
                 }))
         });
+        self.list_reveal = None;
         let scope = (elsewhere > 0).then(|| {
             let text = if self.all_chats {
                 "Only show this project".to_string()
@@ -243,7 +232,7 @@ impl Workbench {
                 ),
             )
             .child(
-                div()
+                self.with_list_keys(div(), cx)
                     .px_3()
                     .pb_2()
                     .child(Input::new(&self.search_input).prefix(glyph(IconName::Search, &theme))),
@@ -302,6 +291,12 @@ impl Workbench {
             .when(!selected, |d| {
                 d.text_color(theme.muted_foreground)
                     .hover(|d| d.bg(theme.list_hover).text_color(theme.foreground))
+            })
+            // Picked with the arrow keys.
+            .when(self.list_at == Some(id), |d| {
+                d.bg(theme.list_hover)
+                    .border_1()
+                    .border_color(theme.primary)
             })
             .on_click(cx.listener(move |this, _, window, cx| this.open_found_chat(id, window, cx)))
             .children(fold.map(|(_, open)| {

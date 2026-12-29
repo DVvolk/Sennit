@@ -21,6 +21,11 @@ mod chat;
 mod chat_extras;
 mod chat_find;
 pub(crate) use chat_find::{EndOfChat, FindInChat, NextOwnMessage, PreviousOwnMessage};
+mod chat_keys;
+pub(crate) use chat_keys::{
+    AnswerAgent, ChangedFiles, ChatOptions, GoToChat, PickAccount, PickEffort, PickModel, ReadChat,
+    SearchChats, StopReply,
+};
 mod chat_log;
 mod chat_marks;
 pub(crate) use chat_marks::ShowBookmarks;
@@ -850,6 +855,11 @@ pub struct Workbench {
     pub(crate) archive_shown: bool,
     /// What the chat list is searched for.
     pub(crate) chat_query: chat_marks::Query,
+    /// The chat picked in the list with the arrow keys.
+    pub(crate) list_at: Option<i64>,
+    /// The chat to scroll the list to.
+    pub(crate) list_reveal: Option<i64>,
+    pub(crate) list_scroll: ScrollHandle,
     /// Every tag a chat has.
     pub(crate) chat_tags: Vec<String>,
     /// The chat's "Agent changed N files" panel shows only its header (setting `changes_folded`).
@@ -965,7 +975,7 @@ impl Workbench {
         let chat_log = {
             let wb = cx.entity().downgrade();
             let scroll = chat_scroll.clone();
-            cx.new(|_| chat_log::ChatLog::new(wb, scroll))
+            cx.new(|cx| chat_log::ChatLog::new(wb, scroll, cx))
         };
         let layout = cx.new(|_| Default::default());
         let term_layout = cx.new(|_| Default::default());
@@ -1056,11 +1066,28 @@ impl Workbench {
             },
         )
         .detach();
-        cx.subscribe_in(&search_input, window, |this, _, ev: &InputEvent, _w, cx| {
-            if matches!(ev, InputEvent::Change) {
-                this.refresh_chats(cx);
-            }
-        })
+        cx.subscribe_in(
+            &search_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    this.list_at = None;
+                    this.refresh_chats(cx);
+                }
+                InputEvent::PressEnter { .. } => this.open_listed(window, cx),
+                _ => {}
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &model_filter,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.pick_first_model(window, cx);
+                }
+            },
+        )
         .detach();
         cx.subscribe_in(
             &name_input,
@@ -1378,6 +1405,9 @@ impl Workbench {
             all_chats: false,
             archive_shown: false,
             chat_query: Default::default(),
+            list_at: None,
+            list_reveal: None,
+            list_scroll: ScrollHandle::new(),
             chat_tags,
             restoring: false,
             changes_folded: false,
@@ -1740,6 +1770,7 @@ impl Render for Workbench {
         let root = composer_menu::register(root, cx);
         let root = chat_find::register(root, cx);
         let root = chat_marks::register(root, cx);
+        let root = chat_keys::register(root, cx);
         symbols::register(
             appearance::register(signature::register(lsp_glue::register(root, cx), cx), cx),
             cx,

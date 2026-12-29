@@ -106,6 +106,20 @@ Right-click a chat in the list to pin it to the top, give it tags or archive it.
 box, or type `#tag`, to see only those chats. Archived chats are behind a button below the list, turn up when you
 search, and come back when you write in them. The bookmark button on a message marks it; Ctrl+Shift+B (or the
 bookmark above the chat list) lists the bookmarks of all chats and takes you there.
+
+The chat also works without a mouse. Every shortcut can be changed in Settings:
+
+- **Ctrl+J** reads the chat: Up and Down go from message to message, Enter lists everything you can do with the
+  one in hand (its files and code blocks too), Escape goes back to writing. Single keys do the common things:
+  C copy, Q quote, E edit, R regenerate, B bookmark, N new chat from here, F put files back, O open tool calls,
+  Left and Right other versions.
+- **Ctrl+Shift+J** goes to another chat by name or tag.
+- **Ctrl+Shift+H** searches all chats. The arrow keys pick one, Enter opens it at what you searched for; Ctrl+J
+  then starts at that message.
+- **Ctrl+Shift+A** answers the agent: allow or refuse, or pick from its options. When it wants to delete
+  something, the list starts at "No".
+- The command list (Ctrl+Shift+P) has the rest: stop the reply, choose the account, model or effort, open or
+  revert the files the agent changed, and "This chat" for its pin, tags, archive, name and waiting messages.
 Replies show when they were written, your own messages when you point at them, and a line marks each new day.
 Settings > Chat and agent can turn that off.
 The chat follows a reply as it grows. Scroll up and it stays where you are; scroll to the end to follow again.

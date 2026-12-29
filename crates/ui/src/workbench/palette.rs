@@ -44,11 +44,16 @@ impl Pick {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn label(&self) -> &str {
+        &self.label
+    }
+
     fn item(&self) -> CommandItem {
         CommandItem::new()
             .label(self.label.clone())
             .keywords(self.keywords.clone())
-            .icon(Icon::new(self.icon.clone()))
+            .icon(Icon::new(self.icon))
             .checked(self.checked)
     }
 }
@@ -288,6 +293,44 @@ impl Workbench {
                 "Assistant on screen: show or close",
                 &["voice", "bubble", "computer use", "skydive", "talk"],
                 ToggleAssistant,
+            ),
+            item(
+                "Read the chat with the keyboard",
+                &["message", "navigate", "copy", "edit", "regenerate"],
+                ReadChat,
+            ),
+            item(
+                "Go to a chat…",
+                &["switch", "open", "conversation", "find"],
+                GoToChat,
+            ),
+            item(
+                "Search all chats",
+                &["find", "conversation", "history"],
+                SearchChats,
+            ),
+            item(
+                "This chat: pin, tags, archive, rename…",
+                &["export", "queue", "waiting message"],
+                ChatOptions,
+            ),
+            item(
+                "Answer the agent…",
+                &["allow", "deny", "approve", "question", "permission"],
+                AnswerAgent,
+            ),
+            item("Stop the reply", &["cancel", "abort", "agent"], StopReply),
+            item(
+                "Choose the account for this chat…",
+                &["switch", "claude", "codex", "cursor"],
+                PickAccount,
+            ),
+            item("Choose the model…", &["opus", "sonnet", "gpt"], PickModel),
+            item("Choose the effort…", &["thinking", "level"], PickEffort),
+            item(
+                "Files the agent changed…",
+                &["open", "revert", "undo", "diff"],
+                ChangedFiles,
             ),
             item("Next chat", &["switch", "tab"], NextChat),
             item("Previous chat", &["switch", "tab"], PreviousChat),

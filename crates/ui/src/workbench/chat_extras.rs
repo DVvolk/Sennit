@@ -71,7 +71,9 @@ impl Workbench {
         self.attachments = files;
         self.editing = Some(id);
         self.chat_input.update(cx, |s, cx| {
+            let end = body.len();
             s.set_value(body, window, cx);
+            s.set_selected_range(end..end, cx);
             s.focus(window, cx);
         });
         cx.notify();

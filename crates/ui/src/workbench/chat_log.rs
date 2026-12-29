@@ -7,6 +7,7 @@
 //! near the visible part are drawn (`chat_rows.rs`).
 use super::chat::CHAT_WINDOW;
 use super::chat_find::Finder;
+use super::chat_keys::{redoable, Reader};
 use super::chat_marks::bookmark_button;
 use super::chat_rows::{heights_between, Look, Part, Rows};
 use super::choices::is_answer;
@@ -93,6 +94,7 @@ pub struct ChatLog {
     reveal: Reveal,
     pub(super) follow: Follow,
     pub(super) finder: Finder,
+    pub(super) reader: Reader,
     /// Height of the button above the messages, with the space below it.
     head: f32,
     /// Shows more of the reply in a moment.
@@ -100,7 +102,7 @@ pub struct ChatLog {
 }
 
 impl ChatLog {
-    pub fn new(wb: WeakEntity<Workbench>, scroll: ScrollHandle) -> Self {
+    pub fn new(wb: WeakEntity<Workbench>, scroll: ScrollHandle, cx: &mut Context<Self>) -> Self {
         Self {
             wb,
             scroll,
@@ -110,6 +112,7 @@ impl ChatLog {
             reveal: Reveal::default(),
             follow: Follow::default(),
             finder: Finder::default(),
+            reader: Reader::new(cx),
             head: 0.,
             tick: None,
         }
@@ -180,7 +183,7 @@ impl Step {
 
 /// What the log shows as one row.
 #[derive(Debug, Clone, PartialEq)]
-enum Item {
+pub(super) enum Item {
     Message(usize),
     /// Tool calls that came right after each other.
     Calls(Range<usize>),
@@ -197,7 +200,7 @@ impl Item {
 
 /// The rows for `messages`. Tool calls are left out unless `show_tools`; the user's answers to
 /// questions are part of the conversation and always there.
-fn items(messages: &[Message], show_tools: bool) -> Vec<Item> {
+pub(super) fn items(messages: &[Message], show_tools: bool) -> Vec<Item> {
     let mut items: Vec<Item> = Vec::new();
     for (i, m) in messages.iter().enumerate() {
         if m.role != Role::Tool || is_answer(&m.content) {
@@ -251,16 +254,10 @@ impl Render for ChatLog {
                 self.chat = wb.current;
                 self.opened.clear();
                 self.finder.own = None;
+                self.reader.at = None;
             }
             // A subagent's chat is only read, so its messages cannot be edited either.
             let busy = wb.run_here().is_some() || wb.shown_parent().is_some();
-            // Regenerate only when the chat ends in a reply to its last question.
-            let last_is_reply = wb
-                .messages
-                .iter()
-                .rev()
-                .find(|m| m.role != Role::Tool && !super::file_versions::is_note(m))
-                .is_some_and(|m| m.role == Role::Assistant);
             let first = wb.messages.len().saturating_sub(wb.chat_visible);
             let show_tools = wb.settings.bool("show_tool_calls");
             let times = wb.settings.bool("chat_times");
@@ -326,12 +323,7 @@ impl Render for ChatLog {
             // Edit any of your messages and redo the newest reply, when nothing is running.
             let idle = streaming.is_none() && !busy;
             let shown = &wb.messages[first..];
-            let last_reply = shown
-                .iter()
-                .rev()
-                .find(|m| m.role == Role::Assistant)
-                .map(|m| m.id)
-                .filter(|_| last_is_reply);
+            let last_reply = redoable(&wb.messages);
             let items = items(shown, show_tools);
             let ids: Vec<i64> = items.iter().map(|i| shown[i.first()].id).collect();
             self.rows.prepare(
@@ -423,6 +415,7 @@ impl Render for ChatLog {
         let texts = self.rows.text_count();
         for (shown, day) in &messages {
             let day = |row| with_day(row, day.as_deref(), &theme);
+            let reading = self.reader.shown(window);
             let m = match shown {
                 Shown::Message(m) => m,
                 Shown::Calls(calls) => {
@@ -431,7 +424,8 @@ impl Render for ChatLog {
                     let of = |m| Call::stored(m, previews, &mut self.opened, db);
                     let calls = calls.iter().map(of).collect();
                     let calls = self.calls_view(calls, &folder, &theme, window, cx);
-                    log = log.child(day(calls));
+                    let here = starts_with(shown) == reading && reading.is_some();
+                    log = log.child(day(in_hand(calls, here, &theme)));
                     continue;
                 }
                 Shown::Space(height) => {
@@ -449,7 +443,10 @@ impl Render for ChatLog {
             children.push(Some(m.id));
             let row = message_row(m, acts, &look, &mut self.rows, &self.wb, cx);
             let row = super::versions::with_versions(row, m, idle, &self.wb, cx);
-            log = log.child(day(row));
+            // A bubble shows with its border that it was gone to.
+            let bubble = m.role == Role::User && look.style != Style::Flat;
+            let here = reading == Some(m.id) || (look.gone_to == Some(m.id) && !bubble);
+            log = log.child(day(in_hand(row, here, &theme)));
         }
         if let Some(line) = super::versions::left_behind(idle, &self.wb, cx) {
             children.push(None);
@@ -572,6 +569,7 @@ impl Render for ChatLog {
         let selected = self.rows.selection(cx);
         let bar = selected.map(|text| self.selection_bar(text, !idle, cx));
         let way = away.then(|| self.way_bar(news, cx));
+        let hint = self.reading_hint(window, cx);
         let log = div()
             .relative()
             .flex_1()
@@ -600,8 +598,10 @@ impl Render for ChatLog {
             .size_full()
             .flex()
             .flex_col()
+            .child(self.reading_element(cx))
             .children(self.find_bar(cx))
             .child(log)
+            .children(hint)
             .into_any_element()
     }
 }
@@ -611,6 +611,37 @@ enum Shown {
     Message(Message),
     Calls(Vec<Message>),
     Space(Pixels),
+}
+
+/// The message a row starts with.
+fn starts_with(shown: &Shown) -> Option<i64> {
+    match shown {
+        Shown::Message(m) => Some(m.id),
+        Shown::Calls(calls) => calls.first().map(|m| m.id),
+        Shown::Space(_) => None,
+    }
+}
+
+/// `row` with a line beside it when it is the one in hand. Takes no room, so nothing moves.
+fn in_hand(row: AnyElement, here: bool, theme: &Theme) -> AnyElement {
+    if !here {
+        return row;
+    }
+    div()
+        .relative()
+        .w_full()
+        .child(row)
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(-9.))
+                .w(px(3.))
+                .rounded_full()
+                .bg(theme.primary),
+        )
+        .into_any_element()
 }
 
 /// Which extra buttons a message shows on hover.

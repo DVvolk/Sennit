@@ -8,7 +8,7 @@ use agents::models::{
     claude_model_name, is_valid_id, CLAUDE_EFFORTS, CLAUDE_MODELS, CODEX_EFFORTS, CODEX_MODELS,
 };
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{Escape, Input};
 use store::Provider;
 
 /// The model and effort chosen for one provider (`None` = the CLI's default).
@@ -252,6 +252,25 @@ impl Workbench {
         }
     }
 
+    /// Enter in the picker: the first model that matches what was typed.
+    pub(crate) fn pick_first_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.model_picker else {
+            return;
+        };
+        let typed = self.model_filter.read(cx).value().to_string();
+        let found = entries(p, &self.cursor_models, None, &typed);
+        // Without typing, Enter leaves it as it is.
+        if let Some(first) = found
+            .into_iter()
+            .next()
+            .filter(|_| !typed.trim().is_empty())
+        {
+            self.pick_model(p, first.pick, cx);
+        }
+        self.close_model_picker(cx);
+        self.chat_input.update(cx, |s, cx| s.focus(window, cx));
+    }
+
     fn pick_model(&mut self, p: Provider, id: Option<String>, cx: &mut Context<Self>) {
         let _ = self
             .db
@@ -360,6 +379,11 @@ impl Workbench {
                         .bg(theme.popover)
                         .overflow_hidden()
                         .on_mouse_down(MouseButton::Left, |_, _w, cx| cx.stop_propagation())
+                        .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                            this.close_model_picker(cx);
+                            this.chat_input.update(cx, |s, cx| s.focus(window, cx));
+                            cx.stop_propagation();
+                        }))
                         .child(
                             div()
                                 .p_2()

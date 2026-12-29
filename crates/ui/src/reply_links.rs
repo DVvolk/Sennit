@@ -327,6 +327,43 @@ pub fn linkify(markdown: &str) -> String {
     out
 }
 
+/// The files a text links to once it went through [`linkify`], in order, each place once.
+pub fn places(markdown: &str) -> Vec<Place> {
+    let linked = linkify(markdown);
+    let mut found: Vec<Place> = Vec::new();
+    for rest in linked.split(&format!("](<{SCHEME}")).skip(1) {
+        let target = rest.split('>').next().and_then(place);
+        found.extend(target.filter(|p| !found.contains(p)));
+    }
+    found
+}
+
+/// The code blocks of a text: the language, in lower case, and the code.
+pub fn blocks(markdown: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    // The fence that opened it, how far that is indented, its language and lines.
+    let mut open: Option<(char, usize, usize, String, Vec<&str>)> = None;
+    for line in markdown.lines() {
+        if let Some((c, n, indent, _, lines)) = &mut open {
+            let ends = matches!(fence(line), Some((c2, n2, "")) if c2 == *c && n2 >= *n);
+            if !ends {
+                let blank = line.len() - line.trim_start_matches(' ').len();
+                lines.push(&line[blank.min(*indent)..]);
+                continue;
+            }
+            found.extend(
+                open.take()
+                    .map(|(.., lang, lines)| (lang, lines.join("\n"))),
+            );
+        } else if let Some((c, n, info)) = fence(line) {
+            let lang = info.split([' ', ':', '{']).next().unwrap_or_default();
+            let indent = line.len() - line.trim_start_matches(' ').len();
+            open = Some((c, n, indent, lang.to_lowercase(), Vec::new()));
+        }
+    }
+    found
+}
+
 /// The files the code block `code` of a reply can belong to, likeliest first: the one beside
 /// the language or in a comment on the first line, else those named before it, nearest first.
 pub fn files_of_block(markdown: &str, code: &str) -> Vec<String> {
@@ -399,6 +436,23 @@ mod tests {
 
     fn at(word: &str) -> Option<(String, Option<usize>)> {
         place(word).map(|p| (p.path, p.line))
+    }
+
+    #[test]
+    fn lists_the_places_and_the_code_of_a_reply() {
+        let text = "In src/a.rs:4 and `b.py`, again `src/a.rs:4`.\n\n- so:\n  ```Rust\n  fn a() {\n      1\n  }\n  ```\n\
+                    ~~~\n```\nsrc/no.rs\n~~~\n```sh\nnever closed";
+        let places: Vec<_> = places(text).into_iter().map(|p| (p.path, p.line)).collect();
+        let place = |p: &str, l| (p.to_string(), l);
+        assert_eq!(places, [place("src/a.rs", Some(4)), place("b.py", None)]);
+        let block = |lang: &str, code: &str| (lang.to_string(), code.to_string());
+        assert_eq!(
+            blocks(text),
+            [
+                block("rust", "fn a() {\n    1\n}"),
+                block("", "```\nsrc/no.rs")
+            ]
+        );
     }
 
     #[test]

@@ -69,6 +69,14 @@ pub(super) struct Finder {
     seen: (Option<i64>, usize),
 }
 
+impl Finder {
+    /// The message that was gone to, or that has the current hit.
+    pub(super) fn marked(&self) -> Option<i64> {
+        let hit = || self.find.as_ref()?.current();
+        self.own.or_else(|| hit().map(|h| h.message))
+    }
+}
+
 /// Where the current hit goes when the hits change: the same one, else the last one in the
 /// same message or before it, else the newest.
 fn keep_place(hits: &[Hit], order: &HashMap<i64, usize>, old: Option<Hit>) -> Option<usize> {
@@ -308,6 +316,11 @@ impl ChatLog {
             })
             .ok();
         cx.notify();
+    }
+
+    /// Scrolls to a message without marking it.
+    pub(super) fn bring_message(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.go_to(Target::Message(id), id, cx);
     }
 
     pub(super) fn go_to_message(&mut self, id: i64, cx: &mut Context<Self>) {

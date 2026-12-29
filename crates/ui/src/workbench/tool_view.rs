@@ -172,6 +172,30 @@ impl ChatLog {
         cx.notify();
     }
 
+    /// Opens a row of calls one step further: the group, then every call in it, then closed.
+    pub(super) fn open_calls(&mut self, calls: &[Message], cx: &mut Context<Self>) {
+        let Some(first) = calls.first().map(|m| Key::Stored(m.id)) else {
+            return;
+        };
+        self.follow.on = false;
+        let keys = calls.iter().filter(|m| m.detail);
+        let keys: Vec<Key> = keys.map(|m| Key::Stored(m.id)).collect();
+        let all = keys.iter().all(|k| self.opened.calls.contains(k));
+        if calls.len() >= GROUP && !self.opened.groups.contains(&first) {
+            self.opened.groups.insert(first);
+        } else if all {
+            self.opened.calls.retain(|k| !keys.contains(k));
+            self.opened.groups.remove(&first);
+        } else {
+            for key in keys {
+                if !self.opened.calls.contains(&key) {
+                    self.toggle_call(key, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
     /// Calls that came right after each other. Edits shown as code stay out of the group.
     pub(super) fn calls_view(
         &self,

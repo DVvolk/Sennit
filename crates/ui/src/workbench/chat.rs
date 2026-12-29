@@ -456,8 +456,11 @@ impl Workbench {
             return;
         }
         let q = self.queued.remove(i);
-        self.chat_input
-            .update(cx, |s, cx| s.set_value(q.text.clone(), window, cx));
+        self.chat_input.update(cx, |s, cx| {
+            let end = q.text.len();
+            s.set_value(q.text.clone(), window, cx);
+            s.set_selected_range(end..end, cx);
+        });
         self.attachments = q.files;
         cx.notify();
     }

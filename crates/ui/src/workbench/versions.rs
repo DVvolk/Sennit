@@ -98,9 +98,44 @@ impl Workbench {
         self.reload_messages();
     }
 
+    /// What the versions before and after the one shown under message `id` start with.
+    pub(super) fn versions_beside(&self, id: i64) -> (Option<i64>, Option<i64>) {
+        let switch = self.versions.switches.get(&id).and_then(|s| s.first());
+        switch.map_or((None, None), |s| {
+            let back = s.at.checked_sub(1).map(|i| s.all[i]);
+            (back, s.all.get(s.at + 1).copied())
+        })
+    }
+
+    /// Shows the version before or after the one under message `id`. Gives the message the
+    /// switch is under now.
+    pub(super) fn other_version(
+        &mut self,
+        id: i64,
+        back: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<i64> {
+        let (earlier, later) = self.versions_beside(id);
+        let to = if back { earlier } else { later }?;
+        self.show_version(to, cx);
+        let shown = |s: &Switch| s.all.get(s.at) == Some(&to);
+        let mut switches = self.versions.switches.iter();
+        let under = switches.find(|(_, all)| all.iter().any(shown));
+        under.map(|(id, _)| *id)
+    }
+
+    /// Whether files can go back to how they were around this message.
+    pub(super) fn can_put_back(&self, m: &Message) -> bool {
+        let reply = m.role == Role::Assistant;
+        let known = |(_, last): (i64, i64)| reply || last >= m.id;
+        self.run_here().is_none()
+            && self.shown_parent().is_none()
+            && self.versions.files.is_some_and(known)
+    }
+
     /// Opens a new chat with everything up to this message. For one of the user's it goes up to
     /// before it, and the message is in the message box, ready to be changed.
-    fn branch_from(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn branch_from(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(chat) = self.current else {
             return;
         };
@@ -151,9 +186,8 @@ pub(super) fn buttons(
         return Vec::new();
     }
     let (id, reply) = (m.id, m.role == Role::Assistant);
-    let files = wb.versions.files.filter(|(_, last)| reply || *last >= id);
     let mut out = Vec::new();
-    if idle && files.is_some() {
+    if idle && wb.can_put_back(m) {
         let tip = if reply {
             "Put files back to how they were after this reply"
         } else {
