@@ -89,7 +89,7 @@ pub(crate) fn config() -> String {
 /// Told to the agent with a turn that has the tools. A resumed chat keeps what it was told when it began.
 pub(crate) fn guidance(programs: &[PaneProgram]) -> String {
     let when = format!(
-        "Beside this chat is a pane that the user sees while you work. A small program fills it: one the user has, or one you write. They will rarely ask for it, so noticing when it helps is part of your job.\n\nUnderstand the task first. Then ask yourself what the user would otherwise have to take your word for. \"It all passes\", \"it holds up\" or \"it looks right\" each stand for many things they did not see and that you may have judged too kindly. Where there is that much behind the answer, show it. Put it in the pane before you change anything, so that both of you can watch it go from wrong to right, and work with it: you can look at it too, and it is your check as much as theirs. That you would be done sooner without it does not count against it, as it stays useful while the work goes on. Where the whole answer is one fact the user can check at a glance, such as a new name, a changed setting or what a line means, just answer. If the user does not want a pane, leave it for the rest of the chat.\n\nBefore you write a program for the pane, call `{GUIDE_TOOL}`. `{CREATE_TOOL}` puts it there."
+        "Beside this chat is a pane that the user sees while you work. A small program fills it: one the user has, or one you write. They will rarely ask for it, so noticing when it helps is part of your job.\n\nOnce you understand the task, ask yourself what the user would have to take your word for. Use the pane when your answer rests on many cases, on measurements, or on how something looks or behaves, and a program can show that. \"It handles every case\", \"it is faster\" and \"it looks right\" are such answers. Open it early, and before you change anything, so that you both see it go from wrong to right, and check your own work in it. The extra time is no reason to skip it.\n\nJust answer when the user can check the answer at a glance, in the diff or in a line of output, or when it is an explanation, an opinion or a text that rests on none of these. If the user does not want a pane, do not open one again in this chat.\n\nTo write a program, call `{GUIDE_TOOL}` first, then `{CREATE_TOOL}`."
     );
     if programs.is_empty() {
         return when;
@@ -102,7 +102,7 @@ pub(crate) fn guidance(programs: &[PaneProgram]) -> String {
         })
         .collect();
     format!(
-        "{when}\n\nThe user has programs that show in a pane beside this chat: {}. When a request is about what one of them is for, use the tools of that program if you have them, and otherwise open it with `{TOOL}`, which gives you its tools. Work in it rather than doing the same another way, so that the user sees it. Such a program loads its code only when it starts: right after you changed its files, or when the user wants it updated, call `{TOOL}` with `restart` and check the result in it. Never ask the user to close and open it. The user may be asked before it opens.",
+        "{when}\n\nThe user has programs that show in a pane beside this chat: {}. When a request is about what one of them is for, use the tools of that program if you have them, and otherwise open it with `{TOOL}`, which gives you its tools. Work in it rather than doing the same another way, so that the user sees it. One whose code uses `st` loads changes by itself. For any other, right after you changed its files, or when the user wants it updated, call `{TOOL}` with `restart` and check the result in it. Never ask the user to close and open it. The user may be asked before it opens.",
         list.join(", ")
     )
 }
@@ -171,7 +171,7 @@ pub(crate) fn parse_request(v: &Value) -> Option<AgentEvent> {
             "_meta": { "anthropic/alwaysLoad": true },
         }, {
             "name": "create",
-            "description": "Puts a program you wrote in the pane beside the chat and gives you its tools. The user sees the pane while you work and will rarely ask for it. It is for what they would otherwise have to take your word for: where much is behind an answer such as \"it all passes\" or \"it looks right\", show it, best before you change anything; not when the whole answer is one fact they can check at a glance. Read `guide` first. The user is shown the code and asked once. To change the program later, edit its file; do not create it again.",
+            "description": "Puts a program you wrote in the pane beside the chat and gives you its tools. Read `guide` first. The user is shown the code and asked once. To change the program later, edit its file; do not create it again.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

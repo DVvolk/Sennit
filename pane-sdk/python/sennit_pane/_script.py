@@ -2,9 +2,11 @@
 
 The script runs from top to bottom, and again after every change by the user, the agent or on disk.
 The names are those of Streamlit, so that nobody has to learn them."""
+import copy
 import functools
 import hashlib
 import importlib.util
+import io
 import os
 import pickle
 import subprocess
@@ -12,6 +14,7 @@ import sys
 import threading
 import time
 import traceback
+import types
 
 from . import _pictures, _widgets, _testlog
 
@@ -19,6 +22,13 @@ LOOK = 0.5  # how often to look for changed files, in seconds
 PATIENCE = 0.4  # how long a run may take before the pane says so
 ANSWER = 45  # how long a tool waits for a run
 MOST_ROWS = 5000
+MOST_FILES = 20000
+# What is code, and where nobody writes any.
+CODE = tuple(
+    ".py .pyi .rs .go .js .jsx .mjs .cjs .ts .tsx .vue .svelte .c .h .cc .cpp .hpp .cs .java .kt .swift .rb .php .lua .ex .exs .sql .toml".split()
+)
+PACKAGES = {"node_modules", "venv", ".venv", "site-packages", "__pycache__"}
+BUILT = {"target", "build", "dist"}
 RUNNING = "… running. What is below may be from before."
 
 
@@ -73,8 +83,13 @@ class App:
         self.values = {}  # id: (what the script gave, what it is now)
         self.clicked = {}  # id: what was clicked since the last run
         self.picked = {}  # id: the row, picture or place that is chosen
+        self.choices = {}  # id: what each row or picture is known by
         self.cache = {}
-        self.files = {}
+        self.files = {}  # path: what it was like when it was read
+        self.written = set()  # files the program writes itself
+        self.project = False  # whether all code of the project counts, as a command uses it
+        self.command = 0, 0  # when the last one began and ended
+        self.by_command = {}  # path: how often in a row a command changed it
         self.sent = {}
         self.boxes, self.shown = [], []
         self.wanted, self.done = 1, 0
@@ -87,6 +102,7 @@ class App:
         if os.getcwd() not in sys.path:
             sys.path.insert(1, os.getcwd())
         self.watch(self.path)
+        sys.addaudithook(self.opened)
         self.pane._tools.pop("look")
         self.pane.tool(background=True)(self.look)
         self.pane.tool(background=True)(self.use)
@@ -177,6 +193,33 @@ class App:
     def watch(self, path):
         path = os.path.abspath(path)
         self.files.setdefault(path, _stamp(path))
+        if os.path.isdir(path):
+            for one in _files(path):
+                self.files.setdefault(one, _stamp(one))
+
+    def opened(self, event, args):
+        """Python calls this for everything it does. A file of the project that is read is watched."""
+        if event != "open" or not isinstance(args[0], (str, os.PathLike)):
+            return
+        path = os.path.abspath(args[0])
+        if not self.ours(path):
+            return
+        if (args[2] or 0) & (os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT):
+            # Watching it would run the program again and again.
+            self.written.add(path)
+            self.files.pop(path, None)
+        elif path not in self.written:
+            now, (began, ended) = _stamp(path), self.command
+            # What a command has just made is not a change.
+            if path not in self.files or (now and began <= now[0] <= ended):
+                self.files[path] = now
+
+    def ours(self, path):
+        """Whether it belongs to the project, and not to this program or a package."""
+        here = os.getcwd()
+        if not path.startswith(here + os.sep) or path.startswith(os.path.dirname(self.path) + os.sep):
+            return False
+        return not any(part in PACKAGES for part in path[len(here) + 1 :].split(os.sep)[:-1])
 
     def remember_modules(self):
         for module in self.own_modules():
@@ -184,24 +227,39 @@ class App:
 
     def own_modules(self):
         """The modules of the project."""
-        here, found = os.getcwd() + os.sep, []
-        for name, module in list(sys.modules.items()):
-            path = getattr(module, "__file__", None)
-            if name != "__main__" and isinstance(path, str) and os.path.abspath(path).startswith(here):
-                if "site-packages" not in path and not os.path.abspath(path).startswith(os.path.dirname(self.path)):
-                    found.append(module)
-        return found
+        files = [(m, getattr(m, "__file__", None)) for n, m in list(sys.modules.items()) if n != "__main__"]
+        return [m for m, path in files if isinstance(path, str) and self.ours(os.path.abspath(path))]
+
+    def code(self):
+        return [p for p in _files(os.getcwd()) if p.endswith(CODE) and self.ours(p)] if self.project else []
 
     def look_at_files(self):
         before = None
         while True:
-            time.sleep(LOOK)
+            began = time.monotonic()
+            for path in self.code():
+                if path not in self.files:
+                    self.files[path] = None  # a new one
             now = {p: _stamp(p) for p in list(self.files)}
-            different = any(now[p] != self.files[p] for p in now)
-            # Only when nobody is writing any more.
-            if different and now == before:
+            different = [p for p in now if now[p] != self.files.get(p, now[p])]
+            # Only when nobody is writing any more, and not what a command makes for the script to read.
+            still = now == before and time.time_ns() > self.command[1] + 1e9
+            if different and still and not self.only_the_command(different, now):
                 self.fresh()
             before = now
+            time.sleep(max(LOOK, 10 * (time.monotonic() - began)))
+
+    def only_the_command(self, different, now):
+        """A command that changes files at every run would never come to an end."""
+        began, ended = self.command
+        for path in different:
+            inside = now[path] is None or began <= now[path][0] <= ended
+            self.by_command[path] = self.by_command.get(path, 0) + 1 if inside else 0
+        if any(self.by_command[p] < 3 for p in different):
+            return False
+        for path in different:
+            self.files[path] = now[path]
+        return True
 
     def fresh(self):
         """Forgets everything that may have come from changed files."""
@@ -247,15 +305,20 @@ class App:
         self.picked[id] = None if self.picked.get(id) == what else what
         self.again()
 
+    def chosen(self, id, names):
+        """The number of the chosen one, which may be at another place now, or gone."""
+        self.choices[id] = names
+        return names.index(self.picked[id]) if self.picked.get(id) in names else None
+
     # For the agent.
 
     def settle(self):
         with self.news:
             return self.news.wait_for(lambda: self.done >= self.wanted, ANSWER)
 
-    def look(self, pictures: bool = True) -> list:
-        """What the user sees in the pane now, as text and pictures. Waits until it is up to date.
-        Without `pictures` it is cheaper: enough for numbers and states."""
+    def look(self, pictures: bool = False) -> list:
+        """What the user sees in the pane now, as text. Waits until it is up to date. With `pictures`
+        also its charts and images, for what has to be judged by eye."""
         ready = self.settle()
         text, *rest = self.pane.look()
         lines = _short_lines(text)
@@ -273,7 +336,8 @@ class App:
     def use(self, values: dict = {}, click: str = "", row: int = -1, pictures: bool = False) -> list:
         """Does what the user can do, and tells which lines are new since you last looked. `values`:
         what to set, as {"label": value}. `click`: a button, or with `row` (from 0) a table or a set
-        of pictures. `click` "rerun" runs everything again."""
+        of pictures: their `key`, or else table, checks, tests or images. `click` "rerun" runs
+        everything again."""
         if not self.settle():
             return ["It is still running. Try again later."]
         known = self.pane._known
@@ -288,7 +352,12 @@ class App:
         if click == "rerun":
             self.fresh()
         elif click and row >= 0:
-            self.pick(click, row)
+            names = self.choices.get(click)
+            if names is None:
+                raise ValueError(f"there are no rows {click!r} to click. There is: {', '.join(self.choices) or 'none'}")
+            if row >= len(names):
+                raise ValueError(f"{click} has only {len(names)} rows")
+            self.pick(click, names[row])
         elif click:
             if click not in known or "click" not in known[click][0].on:
                 raise ValueError(f"there is no button {click!r}")
@@ -335,8 +404,6 @@ def _short_lines(text):
 def _sheet(images):
     """Many pictures as one."""
     try:
-        import io
-
         from PIL import Image
     except ImportError:
         return [*images[:3], f"({len(images) - 3} more pictures)"]
@@ -362,6 +429,59 @@ def _stamp(path):
         return None
 
 
+def _skipped(folder):
+    return folder.startswith(".") or folder in PACKAGES or folder in BUILT
+
+
+def _files(folder):
+    """The files in it, without those of packages and builds."""
+    found = []
+    for where, folders, names in os.walk(folder):
+        folders[:] = [f for f in folders if not _skipped(f)]
+        found += [os.path.join(where, n) for n in names]
+        if len(found) > MOST_FILES:
+            break
+    return found[:MOST_FILES]
+
+
+class _Key(pickle.Pickler):
+    """What a function was called with. Modules and functions change only with their files."""
+
+    def persistent_id(self, o):
+        if isinstance(o, types.ModuleType):
+            return o.__name__
+        if isinstance(o, types.FunctionType) and "<" not in o.__qualname__:
+            return o.__module__, o.__qualname__
+        return None
+
+
+def _key(given):
+    out = io.BytesIO()
+    _Key(out).dump(given)
+    return out.getvalue()
+
+
+def _copy(value):
+    """So that what the script does to it is not remembered."""
+    try:
+        return copy.deepcopy(value)
+    except Exception:
+        return value
+
+
+def _names(rows):
+    """What each row is known by when the numbers in it change: its first text that no other has."""
+    for column in zip(*rows) if len({len(r) for r in rows}) == 1 else ():
+        if all(isinstance(c, str) for c in column) and len(set(column)) == len(rows):
+            return list(column)
+    seen, names = {}, []
+    for r in rows:
+        r = tuple(_cell(c) for c in r)
+        names.append((r, seen.get(r, 0)))
+        seen[r] = seen.get(r, 0) + 1
+    return names
+
+
 def _as_picture(source):
     if isinstance(source, (str, os.PathLike)):
         with open(source, "rb") as file:
@@ -369,8 +489,6 @@ def _as_picture(source):
         try:
             _pictures.kind(source)
         except ValueError:
-            import io
-
             from PIL import Image
 
             source = Image.open(io.BytesIO(source))
@@ -455,7 +573,6 @@ class Api:
     def __init__(self, app):
         self._app = app
         self.session_state = app.state
-        self.cache_resource = self.cache_data
 
     def __getattr__(self, name):
         there = ", ".join(n for n in dir(Api) if not n.startswith("_"))
@@ -464,8 +581,8 @@ class Api:
     # Text.
 
     def _text(self, style):
-        def show(*body, **_):
-            self._app.add(_widgets.text(" ".join(map(str, body)), style))
+        def show(body="", *_, **__):
+            self._app.add(_widgets.text(str(body), style))
 
         return show
 
@@ -531,8 +648,7 @@ class Api:
         return self.container()
 
     def spinner(self, text="", **_):
-        self._app.check()
-        return Box(self._app)
+        return self.container()
 
     def progress(self, value, text=None):
         place = self.empty()
@@ -619,11 +735,14 @@ class Api:
 
     def dataframe(self, data, columns=None, key=None, on_select=None, **_):
         names, rows = _table(data, columns)
+        return self._rows(names, rows, key, _names(rows[:MOST_ROWS]) if on_select else None)
+
+    def _rows(self, names, rows, key, known):
+        """`known`: what each row is known by, if one can be chosen."""
         id = self._app.id("table", key)
-        row = self._app.picked.get(id)
-        row = row if on_select and row is not None and row < len(rows) else None
+        row = None if known is None else self._app.chosen(id, known)
         cells = [[_cell(c) for c in r] for r in rows[:MOST_ROWS]]
-        on = (lambda n: self._app.pick(id, n)) if on_select else None
+        on = None if known is None else (lambda n: self._app.pick(id, known[n]))
         self._app.add(_widgets.table(id, names, cells, on))
         if len(rows) > MOST_ROWS:
             self.caption(f"The first {MOST_ROWS:,} of {len(rows):,} rows.")
@@ -643,21 +762,26 @@ class Api:
         order = sorted(range(len(rows)), key=lambda n: {False: 0, None: 1, True: 2}[_state(rows[n][0])])
         states = [_state(r[0]) for r in rows]
         failed, skipped = states.count(False), states.count(None)
-        said = f"✗ {failed} of {len(rows)} failed" if failed else f"✓ {states.count(True)} of {len(rows)} passed"
+        good = states.count(True)
+        said = f"✗ {failed} of {len(rows)} failed" if failed else f"{'✓' if good else '·'} {good} of {len(rows)} passed"
         self.text((said if rows else "· nothing to check") + (f", {skipped} not run" if skipped else ""))
         marks = {True: "✓ passed", False: "✗ failed", None: "· not run"}
         table = [[marks[states[n]], *rows[n][1:]] for n in order]
-        event = self.dataframe(table, ["", *columns], key or "checks", on_select="rerun")
+        known = _names([rows[n][1:] for n in order])
+        event = self._rows(["", *columns], table, key or "checks", known)
         return rows[order[event.rows[0]]] if event.rows else None
 
     def tests(self, command="python -m unittest -v", watch=()):
-        """Runs the tests of the project and shows each. Again when a file changes."""
-        for path in watch:
-            self.watch(path)
+        """Runs the tests of the project and shows each. Again when its code changes, or a file in
+        `watch`."""
+        self.watch(watch)
         done = self.run(command)
         rows = _testlog.read(done.stdout + "\n" + done.stderr)
-        if not rows or (done.returncode and all(r[0] for r in rows)):
-            self.error(f"`{command}` ended with code {done.returncode}")
+        count = _testlog.count(done.stdout + "\n" + done.stderr)
+        if not rows or (done.returncode and not any(r[0] is False for r in rows)) or (count or 0) > len(rows):
+            if rows and (count or 0) > len(rows):
+                self.warning(f"Below are only {len(rows)} of {count} tests: the names of the others could not be read.")
+            self.text(f"{'✗' if done.returncode else '·'} `{command}` ended with code {done.returncode}")
             self.code((done.stdout + done.stderr)[-3000:])
         if rows:
             return self.checks(rows, ("Test", "Why"), key="tests")
@@ -676,14 +800,15 @@ class Api:
             return self._app.picked.get(id) if on_select else None
         id, wide = self._app.id("images", key), columns or min(len(image), 4) or 1
         names = caption if isinstance(caption, (list, tuple)) else [caption] * len(image)
-        chosen = self._app.picked.get(id) if on_select else None
+        known = _names([[n] for n in names]) if caption else list(range(len(image)))
+        chosen = self._app.chosen(id, known) if on_select else None
         for first in range(0, len(image), wide):
             cells = []
             for n in range(first, first + wide):
                 if n >= len(image):
                     cells.append(_widgets.column())
                     continue
-                on = (lambda x, y, n=n: self._app.pick(id, n)) if on_select else None
+                on = (lambda x, y, n=n: self._app.pick(id, known[n])) if on_select else None
                 name = ("▸ " if n == chosen else "") + str(names[n] or "")
                 cells.append(
                     _widgets.column(self._app.picture(image[n], on), _widgets.text(name, "muted") if name else None)
@@ -791,8 +916,15 @@ class Api:
 
     def cache_data(self, function=None, **_):
         """Remembers what a function returned for the same arguments, until a watched file changes."""
+        return self._cached(function, _copy)
+
+    def cache_resource(self, function=None, **_):
+        """The same for what cannot be copied, such as a connection."""
+        return self._cached(function, lambda value: value)
+
+    def _cached(self, function, give):
         if function is None:
-            return self.cache_data
+            return lambda function: self._cached(function, give)
         code = function.__code__
         name = function.__qualname__, code.co_code, repr([c for c in code.co_consts if not hasattr(c, "co_code")])
 
@@ -801,12 +933,12 @@ class Api:
             self._app.check()
             names = code.co_varnames[: code.co_argcount]
             given = {**dict(zip(names, args)), **more}
-            key = name, pickle.dumps(sorted((k, v) for k, v in given.items() if not k.startswith("_")))
+            key = name, _key(sorted((k, v) for k, v in given.items() if not k.startswith("_")))
             if key not in self._app.cache:
                 cache = self._app.cache  # another one if files change meanwhile
                 cache[key] = function(*args, **more)
-                return cache[key]
-            return self._app.cache[key]
+                return give(cache[key])
+            return give(self._app.cache[key])
 
         cached.clear = self._app.cache.clear
         return cached
@@ -815,6 +947,12 @@ class Api:
         """Runs a command in the project folder and remembers the result until a watched file
         changes. As `subprocess.run`: returncode, stdout, stderr."""
         self._app.check()
+        if not self._app.project:
+            self._app.project = True
+            for path in self._app.code():
+                self._app.watch(path)
+            if len(_files(os.getcwd())) == MOST_FILES:
+                self.warning("This project has too many files to notice every change: run it again yourself.")
         key = "run", repr(command), input, repr(sorted(more.items(), key=str))
         if key not in self._app.cache:
             env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1"}
@@ -823,9 +961,15 @@ class Api:
             if input is not None or settings["stdin"] is None:
                 settings.pop("stdin")
                 settings["input"] = input or ""
-            self._app.cache[key] = subprocess.run(
-                command, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout, **settings
-            )
+            cache, began = self._app.cache, time.time_ns()
+            self._app.command = began, float("inf")
+            try:
+                cache[key] = subprocess.run(
+                    command, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout, **settings
+                )
+            finally:
+                self._app.command = began, time.time_ns()
+            return cache[key]
         return self._app.cache[key]
 
     def load(self, path):
@@ -834,11 +978,13 @@ class Api:
         name = "loaded_" + hashlib.sha1(os.path.abspath(path).encode()).hexdigest()[:12]
         spec = importlib.util.spec_from_file_location(name, path)
         module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module  # dataclasses look there
         spec.loader.exec_module(module)
         return module
 
     def watch(self, *paths):
-        """Runs again when these files change. Modules of the project are watched anyway."""
+        """Runs again when these files change, or those in these folders. Files of the project that
+        Python opens are watched anyway."""
         for path in paths:
             for one in path if isinstance(path, (list, tuple)) else [path]:
                 self._app.watch(one)
