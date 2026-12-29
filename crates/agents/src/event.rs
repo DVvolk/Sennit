@@ -342,7 +342,10 @@ pub struct RunRequest {
     pub resume: Option<String>,
     pub cwd: Option<PathBuf>,
     /// Let the agent edit files in `cwd` without asking (`--permission-mode acceptEdits`).
+    /// Counts in `Mode::Edit` only.
     pub allow_edits: bool,
+    /// Whether the turn may change anything at all.
+    pub mode: crate::Mode,
     /// Provider-specific model id or alias; `None` uses the CLI's default. Ignored unless
     /// `models::is_valid_id` accepts it.
     pub model: Option<String>,
@@ -376,6 +379,13 @@ pub struct RunRequest {
     /// Image files the model should see with this prompt (see `images::is_image`). Claude
     /// gets them inline, Codex as `--image` arguments; Cursor ignores them.
     pub images: Vec<PathBuf>,
+}
+
+impl RunRequest {
+    /// Whether files may be changed without asking.
+    pub(crate) fn edits_freely(&self) -> bool {
+        self.allow_edits && !self.mode.only_reads()
+    }
 }
 
 #[cfg(test)]

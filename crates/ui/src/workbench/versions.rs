@@ -157,6 +157,7 @@ impl Workbench {
                 return;
             }
         };
+        self.set_mode(Some(new), self.mode_of(Some(chat)), cx);
         if let Some(options) = self.chat_options.get(&Some(chat)).cloned() {
             self.chat_options.insert(Some(new), options);
         }

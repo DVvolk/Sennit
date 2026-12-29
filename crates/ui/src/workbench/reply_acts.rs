@@ -32,6 +32,8 @@ const CONTINUE: &str = "Continue where you stopped.";
 /// The next steps that make sense after a reply.
 struct Next {
     stopped: bool,
+    /// The reply ends with a plan to carry out.
+    plan: bool,
     changed: bool,
     /// The command that runs the tests.
     test: Option<String>,
@@ -709,7 +711,11 @@ impl Workbench {
     /// What there is to do next, after a reply that changed files or was stopped.
     fn next(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Next> {
         let id = self.current?;
-        if self.run_here().is_some() || self.editing.is_some() || self.approvals.contains_key(&id) {
+        if self.run_here().is_some()
+            || self.editing.is_some()
+            || self.planning
+            || self.approvals.contains_key(&id)
+        {
             return None;
         }
         let last = self
@@ -722,11 +728,13 @@ impl Workbench {
         }
         let stopped = super::chat::was_stopped(&last.content);
         let changed = self.shown_changes().iter().any(|c| !c.reverted);
-        if !stopped && !changed {
+        let plan = self.waiting_plan().is_some();
+        if !stopped && !changed && !plan {
             return None;
         }
         Some(Next {
             stopped,
+            plan,
             changed,
             test: changed.then(|| self.test_command(window, cx)).flatten(),
         })
@@ -742,6 +750,16 @@ impl Workbench {
             return Vec::new();
         };
         let mut rows = Vec::new();
+        if next.plan {
+            rows.push(Pick::new(IconName::Play, "Run the plan", |this, w, cx| {
+                this.run_plan(w, cx)
+            }));
+            rows.push(Pick::new(
+                IconName::Pencil,
+                "Change the plan first",
+                |this, w, cx| this.edit_plan(w, cx),
+            ));
+        }
         if next.stopped {
             rows.push(Pick::new(IconName::Play, "Continue", |this, w, cx| {
                 this.send_text(CONTINUE.into(), w, cx)
@@ -780,6 +798,7 @@ impl Workbench {
     ) -> Option<AnyElement> {
         let Next {
             stopped,
+            plan,
             changed,
             test,
         } = self.next(window, cx)?;
@@ -791,6 +810,19 @@ impl Workbench {
                 .label(label)
         };
         let mut row = div().flex().flex_wrap().items_center().gap_1p5();
+        if plan {
+            row = row
+                .child(
+                    step("next-run-plan", IconName::Play, "Run plan")
+                        .tooltip("Switches this chat to Edit and carries the plan out")
+                        .on_click(cx.listener(|this, _, w, cx| this.run_plan(w, cx))),
+                )
+                .child(
+                    step("next-edit-plan", IconName::Pencil, "Edit plan")
+                        .tooltip("Change it in the message box before it runs")
+                        .on_click(cx.listener(|this, _, w, cx| this.edit_plan(w, cx))),
+                );
+        }
         if stopped {
             row = row.child(step("next-continue", IconName::Play, "Continue").on_click(
                 cx.listener(|this, _, window, cx| this.send_text(CONTINUE.into(), window, cx)),

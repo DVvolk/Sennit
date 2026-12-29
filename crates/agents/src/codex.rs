@@ -102,14 +102,15 @@ impl AgentBackend for CodexBackend {
         if let Some(cwd) = &req.cwd {
             cmd.current_dir(cwd);
         }
+        let message = req.mode.tell(&req.prompt);
         let prompt = if req.resume.is_none() && !req.instructions.trim().is_empty() {
             format!(
                 "Standing instructions:\n{}\n\n{}",
                 req.instructions.trim(),
-                req.prompt
+                message
             )
         } else {
-            req.prompt
+            message
         };
         let mut parser = Parser::new(req.cwd.clone());
         spawn_cli(cmd, "codex", prompt, move |line| parser.line(line))
@@ -122,7 +123,7 @@ fn exec_args(req: &RunRequest) -> Vec<String> {
     let mut a: Vec<String> = ["exec", "--json", "--skip-git-repo-check"]
         .map(str::to_owned)
         .into();
-    let sandbox = if req.allow_edits {
+    let sandbox = if req.edits_freely() {
         "workspace-write"
     } else {
         "read-only"
@@ -411,6 +412,7 @@ mod tests {
             resume: resume.map(str::to_owned),
             cwd: Some("/work".into()),
             allow_edits,
+            mode: Default::default(),
             model: None,
             effort: None,
             allowed_tools: Vec::new(),

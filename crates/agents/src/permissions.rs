@@ -26,6 +26,17 @@ pub fn free_tools(edits: bool) -> Vec<String> {
     tools.into_iter().map(str::to_owned).collect()
 }
 
+/// The same in a mode that only reads (`Mode::only_reads`). A command is asked about then, unless
+/// the CLI itself knows that it only reads.
+pub fn reading_tools() -> Vec<String> {
+    ["WebFetch", "WebSearch", "Read"].map(str::to_owned).into()
+}
+
+/// Whether a permission rule, like `WebFetch(domain:x.org)`, is about a tool that only reads.
+pub fn is_reading_rule(rule: &str) -> bool {
+    only_reads(rule.split('(').next().unwrap_or_default().trim())
+}
+
 /// Whether a tool (as in `AgentEvent::ToolUse`) only reads, so that no file can have changed
 /// because of it. Tools not known here may change anything.
 pub fn only_reads(tool: &str) -> bool {
@@ -46,7 +57,7 @@ pub fn only_reads(tool: &str) -> bool {
     )
 }
 
-const EDIT_TOOLS: [&str; 3] = ["Edit", "Write", "NotebookEdit"];
+pub(crate) const EDIT_TOOLS: [&str; 3] = ["Edit", "Write", "NotebookEdit"];
 
 /// Claude's tool for asking the user to choose.
 pub(crate) const ASK_TOOL: &str = "AskUserQuestion";
@@ -610,6 +621,15 @@ mod tests {
             tool: "Bash".into(),
             detail: c.into(),
             tool_use_id: String::new(),
+        }
+    }
+
+    #[test]
+    fn only_rules_for_reading_count_in_a_reading_mode() {
+        assert!(reading_tools().iter().all(|r| is_reading_rule(r)));
+        assert!(is_reading_rule("WebFetch(domain:docs.rs)"));
+        for rule in ["Bash", "Bash(cargo test:*)", "Edit", "mcp__x__y", ""] {
+            assert!(!is_reading_rule(rule), "{rule}");
         }
     }
 

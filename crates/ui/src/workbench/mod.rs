@@ -29,6 +29,8 @@ pub(crate) use chat_keys::{
 mod chat_log;
 mod chat_marks;
 pub(crate) use chat_marks::ShowBookmarks;
+mod chat_mode;
+pub(crate) use chat_mode::PickMode;
 mod chat_rename;
 mod chat_rows;
 mod chat_tabs;
@@ -379,6 +381,7 @@ pub struct RunSetup {
     pub account: i64,
     pub choice: models::Choice,
     pub allow_edits: bool,
+    pub mode: agents::Mode,
     /// What it may do without asking.
     pub rules: Vec<String>,
     /// It may use the mouse and keyboard.
@@ -517,6 +520,9 @@ pub struct Workbench {
     pub(crate) idle_choices: HashMap<i64, idle::Choice>,
     /// Options chats were started with from a terminal.
     pub(crate) chat_options: launch_chat::PerChat,
+    pub(crate) chat_modes: chat_mode::PerChat,
+    /// The message box holds a plan: sending it has it carried out.
+    pub(crate) planning: bool,
     /// Which chat may use the mouse and keyboard.
     pub(crate) computer: computer::Computer,
     /// The assistant that floats on the screen.
@@ -900,6 +906,7 @@ impl Workbench {
             cx.new(|cx| InputState::new(window, cx).placeholder("Account name (e.g. Work)"));
         let model_prefs = models::Prefs::load(&db);
         let chat_options = launch_chat::load(&db);
+        let chat_modes = chat_mode::load(&db);
         let attempts = attempts_view::Attempts::new(&db, window, cx);
         let proofs = proof_view::Proofs::new(window, cx);
         let ssh_manual_hosts = db.list_ssh_hosts().unwrap_or_default();
@@ -1189,6 +1196,8 @@ impl Workbench {
             grants: HashMap::new(),
             idle_choices: HashMap::new(),
             chat_options,
+            chat_modes,
+            planning: false,
             computer: Default::default(),
             voice: Default::default(),
             assistant: Default::default(),
@@ -1771,6 +1780,7 @@ impl Render for Workbench {
         let root = chat_find::register(root, cx);
         let root = chat_marks::register(root, cx);
         let root = chat_keys::register(root, cx);
+        let root = chat_mode::register(root, cx);
         symbols::register(
             appearance::register(signature::register(lsp_glue::register(root, cx), cx), cx),
             cx,

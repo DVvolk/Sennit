@@ -357,7 +357,17 @@ pub const DEFS: &[Def] = &[
     b("agent_todos", "Chat and agent", "To-do list of the agent", "Lets Claude keep a to-do list for bigger tasks and shows it above the message box. It costs a few extra tokens per reply.", true),
     b("notify_replies", "Chat and agent", "Notify when a chat needs you", "Shows a system notification when a chat finishes, fails or waits for your OK while another window is in front. It shows the chat's name, not the reply. Click it to go to the chat.", true),
     b("notify_sound", "Chat and agent", "Sound with the notification", "Also plays the system's alert sound.", false),
-    b("allow_edits", "Chat and agent", "Agent may edit files", "Lets the agent create and change files in the open folder. Same as the toggle in the title bar.", true),
+    Def {
+        key: "new_chat_mode",
+        category: "Chat and agent",
+        title: "New chats start in",
+        desc: "Ask only reads and answers. Plan writes a plan you can change before it is carried out. Edit changes files. Each chat can be switched below its message box.",
+        kind: Kind::Choice {
+            default: "edit",
+            options: &[("ask", "Ask"), ("plan", "Plan"), ("edit", "Edit")],
+        },
+    },
+    b("allow_edits", "Chat and agent", "Agent may edit files", "Lets the agent create and change files in the open folder without asking, in chats in Edit mode. Same as the toggle in the title bar.", true),
     Def {
         key: "voice_language",
         category: "Chat and agent",

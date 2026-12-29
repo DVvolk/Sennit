@@ -42,6 +42,7 @@ async fn no_way_of_starting_claude_passes_an_api_key_on() {
         resume: None,
         cwd: Some(d.clone()),
         allow_edits: false,
+        mode: Default::default(),
         model: None,
         effort: None,
         allowed_tools: Vec::new(),

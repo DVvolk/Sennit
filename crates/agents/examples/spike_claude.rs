@@ -11,6 +11,7 @@ async fn turn(dir: &str, prompt: &str, resume: Option<String>) -> Option<String>
             resume,
             cwd: None,
             allow_edits: false,
+            mode: Default::default(),
             model: None,
             effort: None,
             allowed_tools: Vec::new(),

@@ -23,6 +23,7 @@ async fn main() {
                 resume: None,
                 cwd: Some(std::env::temp_dir()),
                 allow_edits: false,
+                mode: Default::default(),
                 model: Some(model.clone()),
                 effort: None,
                 allowed_tools: Vec::new(),

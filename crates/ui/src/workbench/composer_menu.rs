@@ -839,7 +839,7 @@ impl Workbench {
             cx.notify();
             return true;
         }
-        if self.editing.is_some() {
+        if self.editing.is_some() || self.planning {
             return false;
         }
         let text = self.chat_input.read(cx).value().to_string();

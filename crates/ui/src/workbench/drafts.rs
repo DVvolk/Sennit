@@ -15,6 +15,8 @@ pub(crate) struct Draft {
     queued: Vec<(String, Vec<String>)>,
     /// The sent message this one replaces.
     editing: Option<i64>,
+    /// The text is a plan to carry out.
+    planning: bool,
 }
 
 impl Draft {
@@ -28,6 +30,7 @@ impl Draft {
             "files": self.files,
             "queued": self.queued,
             "editing": self.editing,
+            "planning": self.planning,
         })
         .to_string()
     }
@@ -40,6 +43,7 @@ impl Draft {
             files: serde_json::from_value(v["files"].clone()).unwrap_or_default(),
             queued: serde_json::from_value(v["queued"].clone()).unwrap_or_default(),
             editing: v["editing"].as_i64(),
+            planning: v["planning"].as_bool().unwrap_or_default(),
         }
     }
 }
@@ -51,13 +55,13 @@ fn new_chat_setting(project: Option<&str>) -> String {
 
 impl Workbench {
     fn draft_of(&self, id: Option<i64>, cx: &App) -> Draft {
-        let (text, files, editing) = if id == self.current {
+        let (text, files, editing, planning) = if id == self.current {
             let text = self.chat_input.read(cx).value().to_string();
-            (text, self.attachments.clone(), self.editing)
+            (text, self.attachments.clone(), self.editing, self.planning)
         } else {
             let parked = self.parked.get(&id);
             parked.map_or_else(Default::default, |p| {
-                (p.text.clone(), p.files.clone(), p.editing)
+                (p.text.clone(), p.files.clone(), p.editing, p.planning)
             })
         };
         // What was sent into a reply but not read yet goes back to the queue if the app is gone
@@ -71,6 +75,7 @@ impl Workbench {
             files,
             queued: queued.map(|q| (q.text.clone(), q.files.clone())).collect(),
             editing,
+            planning,
         }
     }
 
@@ -144,6 +149,7 @@ impl Workbench {
             text: draft.text,
             files: draft.files,
             editing: draft.editing,
+            planning: draft.planning,
             account: None,
         }
     }
@@ -203,6 +209,7 @@ mod tests {
             files: vec!["src/a.rs".into()],
             queued: vec![("next".into(), vec!["b.png".into()])],
             editing: Some(4),
+            planning: true,
         };
         assert_eq!(Draft::from_json(&d.to_json()), d);
         for odd in ["", "not json", "[]", r#"{"files":3}"#] {

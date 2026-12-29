@@ -905,7 +905,7 @@ impl Workbench {
                         "Agent edits off"
                     })
                     .icon(Icon::new(IconName::Pencil).text_color(edits_color))
-                    .tooltip("Let the agent edit files in the workspace")
+                    .tooltip("In Edit mode: let the agent change files without asking")
                     .on_click(cx.listener(|this, _, _w, cx| {
                         this.toggle_edits(cx);
                     })),

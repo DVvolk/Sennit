@@ -107,6 +107,17 @@ box, or type `#tag`, to see only those chats. Archived chats are behind a button
 search, and come back when you write in them. The bookmark button on a message marks it; Ctrl+Shift+B (or the
 bookmark above the chat list) lists the bookmarks of all chats and takes you there.
 
+The first button below the message box (or Ctrl+Shift+E) says what the agent may do in this chat:
+
+- **Ask** only reads and answers.
+- **Plan** looks into it and writes a plan, without changing anything. "Run plan" carries it out; "Edit plan" puts
+  it in the message box so you can change it first. Both switch the chat to Edit.
+- **Edit** changes files and runs commands, as your permission settings allow.
+
+In Ask and Plan, files cannot be edited, and Claude asks you before any command that does more than read. If you
+switch while a reply runs, that reply goes on as it started; the next message uses the new mode. Settings has
+"New chats start in".
+
 The chat also works without a mouse. Every shortcut can be changed in Settings:
 
 - **Ctrl+J** reads the chat: Up and Down go from message to message, Enter lists everything you can do with the

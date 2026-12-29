@@ -325,6 +325,11 @@ impl Workbench {
                 &["switch", "claude", "codex", "cursor"],
                 PickAccount,
             ),
+            item(
+                "Choose what the agent may do: Ask, Plan, Edit…",
+                &["mode", "read only", "permission"],
+                PickMode,
+            ),
             item("Choose the model…", &["opus", "sonnet", "gpt"], PickModel),
             item("Choose the effort…", &["thinking", "level"], PickEffort),
             item(

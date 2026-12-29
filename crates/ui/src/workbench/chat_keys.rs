@@ -710,6 +710,7 @@ impl Workbench {
                 return Some(choices);
             }
             if let Some(q) = run.questions.first() {
+                let reads = run.setup.mode.only_reads();
                 let first = self.settings.first_command_pending(run.account.id);
                 let asked = q.id.clone();
                 let rows = approval_picks(
@@ -717,8 +718,8 @@ impl Workbench {
                     "Allow",
                     Offer {
                         removal: q.call.is_removal(),
-                        always: !q.protected && !q.call.lasting_rules().is_empty(),
-                        everything: !q.protected,
+                        always: !reads && !q.protected && !q.call.lasting_rules().is_empty(),
+                        everything: !reads && !q.protected,
                         first,
                     },
                     move |this, choice, w, cx| {
@@ -755,10 +756,11 @@ impl Workbench {
             return Some((title, vec![no]));
         }
         let some = |test: fn(&agents::Denial) -> bool| p.denials.iter().any(test);
+        let reads = self.mode_of(self.current).only_reads();
         let offer = Offer {
             removal: some(|d| d.is_removal()),
-            always: some(|d| !d.is_removal() && !d.lasting_rules().is_empty()),
-            everything: some(|d| !d.is_removal()),
+            always: !reads && some(|d| !d.is_removal() && !d.lasting_rules().is_empty()),
+            everything: !reads && some(|d| !d.is_removal()),
             first,
         };
         Some((

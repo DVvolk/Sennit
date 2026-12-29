@@ -31,6 +31,7 @@ fn request(dir: &Path, ask: bool, extra_args: Vec<String>) -> RunRequest {
         resume: None,
         cwd: Some(dir.to_path_buf()),
         allow_edits: true,
+        mode: Default::default(),
         model: None,
         effort: None,
         allowed_tools: vec!["Bash".into()],

@@ -505,6 +505,17 @@ above the composer; allowing one resumes the session in a new run with the extra
   refuses most of them without telling the model why. So each message then says so (`cursor::prompt`), or it keeps
   trying, and a note in the chat names the setting, once per chat (`explain_refused_commands`).
 
+### Ask, Plan and Edit
+`agents::Mode`, stored per chat in `chats.mode` (nothing for Edit); `workbench/chat_mode.rs`. `RunRequest::mode` makes a turn read-only:
+
+- Claude runs with `--permission-mode default`, the edit tools in `--disallowedTools`, only `reading_tools` allowed, and without the user's saved rules for other tools or the chat's own `--permission-mode` and `--allowedTools`. The CLI lets commands through that it knows only read and asks about the others; "always" and "everything" are not offered. Allow rules in Claude's own settings files (the account's or the project's) still count for commands.
+- Codex gets its read-only sandbox, Cursor `--mode ask`.
+- The agent is told about the mode in the system prompt (Claude) or in front of the message, where it says that it is about that message only, since it stays in the session.
+
+Claude's own plan mode is not used: it wants `ExitPlanMode`, which Cursor and Codex do not have. A plan is an ordinary reply with a heading `## Plan` (`plan_of`), so it is in the history and another account can carry it out. While it is changed in the message box, `Workbench::planning` is set; it is kept with the draft.
+
+A run keeps the mode it started with (`RunSetup::mode`). A message sent into a reply that runs in another mode stops that reply (`run_outdated`), or it would be carried out with the wrong rights.
+
 ### Queue and "send now"
 
 Messages the agent has not got yet, queued or sent into the turn, are drawn at the end of the log (`ChatLog::pending_row`). Both are saved with the chat's draft.

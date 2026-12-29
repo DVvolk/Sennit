@@ -98,7 +98,8 @@ impl Workbench {
     }
 
     pub(crate) fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing.take().is_some() {
+        let planning = std::mem::take(&mut self.planning);
+        if self.editing.take().is_some() || planning {
             self.attachments.clear();
             self.chat_input
                 .update(cx, |s, cx| s.set_value("", window, cx));

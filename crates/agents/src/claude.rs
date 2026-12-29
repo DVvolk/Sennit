@@ -5,6 +5,7 @@ mod subagents;
 
 use crate::backend::{AgentBackend, Run};
 use crate::event::{AgentEvent, FileChange, Hunk, RunRequest, Usage};
+use crate::mode::Mode;
 use crate::process::spawn_cli_steerable;
 use crate::usage::{ModelWeek, UsageReport};
 use serde_json::Value;
@@ -303,6 +304,15 @@ fn model_args(req: &RunRequest) -> Vec<String> {
     a
 }
 
+/// The options the chat was started with, without those that would let a turn that only reads do
+/// more.
+fn own_args(mode: Mode, extra: Vec<&str>) -> Vec<&str> {
+    let mut extra = extra;
+    let loosens = |a: &str| a.starts_with("--permission-mode=") || a.starts_with("--allowedTools=");
+    extra.retain(|a| !(mode.only_reads() && loosens(a)));
+    extra
+}
+
 /// Runs prompts through `claude -p` with stream-json output.
 pub struct ClaudeBackend;
 
@@ -317,8 +327,12 @@ impl AgentBackend for ClaudeBackend {
             "--verbose",
         ]);
         let (appended, extra) = crate::options::split_appended(&req.extra_args);
+        let extra = own_args(req.mode, extra);
         let own_mode = extra.iter().any(|a| a.starts_with("--permission-mode="));
-        if req.allow_edits && !own_mode {
+        if req.mode.only_reads() {
+            // Said outright: the account's own settings can have another one.
+            cmd.args(["--permission-mode", "default"]);
+        } else if req.allow_edits && !own_mode {
             cmd.args(["--permission-mode", "acceptEdits"]);
         }
         if let Some(id) = &req.resume {
@@ -328,7 +342,7 @@ impl AgentBackend for ClaudeBackend {
         // `=` form: text that starts with a dash is still taken as the value.
         cmd.arg(format!(
             "--append-system-prompt={}",
-            system_prompt(asks(&req, &extra), &req.instructions, &appended)
+            system_prompt(asks(&req, &extra), &req.instructions, &appended, req.mode)
         ));
         // Each is `--flag` or `--flag=value`, so none can swallow what follows.
         cmd.args(&extra);
@@ -342,6 +356,9 @@ impl AgentBackend for ClaudeBackend {
             denied = ["EnterPlanMode", "ExitPlanMode"]
                 .map(str::to_owned)
                 .to_vec();
+        }
+        if req.mode.only_reads() {
+            denied.extend(crate::permissions::EDIT_TOOLS.map(str::to_owned));
         }
         if !denied.is_empty() {
             cmd.arg("--disallowedTools").args(denied);
@@ -452,7 +469,7 @@ fn replayed_text(v: &Value) -> Option<String> {
 
 /// The extra system prompt: how to handle refusals, then the user's standing instructions, then
 /// what this chat was started with.
-fn system_prompt(asks: bool, instructions: &str, appended: &[&str]) -> String {
+fn system_prompt(asks: bool, instructions: &str, appended: &[&str], mode: Mode) -> String {
     let guidance = if asks {
         crate::permissions::ASKING_GUIDANCE
     } else {
@@ -461,6 +478,7 @@ fn system_prompt(asks: bool, instructions: &str, appended: &[&str]) -> String {
     std::iter::once(guidance)
         .chain(std::iter::once(instructions))
         .chain(appended.iter().copied())
+        .chain(std::iter::once(mode.guidance()))
         .map(str::trim)
         .filter(|t| !t.is_empty())
         .collect::<Vec<_>>()
@@ -714,9 +732,11 @@ fn file_change(r: &Value) -> Option<FileChange> {
 #[cfg(test)]
 mod tests {
     use super::{
-        model_args, parse_line, parse_logged_in, parse_usage_text, system_prompt, UsageReport,
+        model_args, own_args, parse_line, parse_logged_in, parse_usage_text, system_prompt,
+        UsageReport,
     };
     use crate::event::{AgentEvent, RunRequest};
+    use crate::mode::Mode;
 
     #[test]
     fn computer_tools_are_described_in_words() {
@@ -741,6 +761,7 @@ mod tests {
             resume: None,
             cwd: None,
             allow_edits: false,
+            mode: Default::default(),
             model: model.map(str::to_owned),
             effort: effort.map(str::to_owned),
             allowed_tools: Vec::new(),
@@ -763,13 +784,25 @@ mod tests {
     }
 
     #[test]
+    fn a_reading_mode_drops_options_that_allow_more() {
+        let own = [
+            "--permission-mode=acceptEdits",
+            "--allowedTools=Bash",
+            "--verbose",
+        ];
+        assert_eq!(own_args(Mode::Edit, own.to_vec()), own);
+        assert_eq!(own_args(Mode::Plan, own.to_vec()), ["--verbose"]);
+    }
+
+    #[test]
     fn system_prompt_always_explains_refusals() {
         let guidance = crate::permissions::DENIAL_GUIDANCE;
-        assert_eq!(system_prompt(false, "  ", &[]), guidance);
-        let all = system_prompt(false, "Use tabs.", &["Be brief."]);
+        assert_eq!(system_prompt(false, "  ", &[], Mode::Edit), guidance);
+        let all = system_prompt(false, "Use tabs.", &["Be brief."], Mode::Edit);
         assert!(all.ends_with("\n\nUse tabs.\n\nBe brief."));
-        let both = system_prompt(false, " Use tabs. ", &[]);
+        let both = system_prompt(false, " Use tabs. ", &[], Mode::Edit);
         assert!(both.starts_with(guidance) && both.ends_with("\n\nUse tabs."));
+        assert!(system_prompt(true, "", &[], Mode::Ask).ends_with(Mode::Ask.guidance()));
     }
 
     #[test]

@@ -119,12 +119,12 @@ impl AgentBackend for CursorBackend {
             "--stream-partial-output",
             "--trust",
         ]);
-        if !req.allow_edits {
+        if !req.edits_freely() {
             // Read-only Q&A mode; with edits allowed the default mode applies
             // (file edits run, shell commands are rejected without --force).
             cmd.args(["--mode", "ask"]);
         }
-        if req.allow_edits && req.allow_shell {
+        if req.edits_freely() && req.allow_shell {
             cmd.arg("--force");
         }
         if let Some(model) = req
@@ -159,11 +159,11 @@ fn prompt(req: &RunRequest) -> String {
         out = format!("Standing instructions:\n{instructions}\n\n");
     }
     // Every time, as the user can change this between two messages.
-    if req.allow_edits && !req.allow_shell {
+    if req.edits_freely() && !req.allow_shell {
         out.push_str(NO_COMMANDS);
         out.push_str("\n\n");
     }
-    out + &req.prompt
+    out + &req.mode.tell(&req.prompt)
 }
 
 /// Parses one stream-json line into zero or more events. Unknown or malformed
@@ -459,6 +459,7 @@ mod tests {
             resume: None,
             cwd: None,
             allow_edits: true,
+            mode: Default::default(),
             model: None,
             effort: None,
             allowed_tools: Vec::new(),

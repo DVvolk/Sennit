@@ -434,6 +434,14 @@ impl Db {
                 .execute("ALTER TABLE chats ADD COLUMN folder TEXT", [])?;
             self.guess_chat_folders(data_dir)?;
         }
+        let has_mode = self
+            .conn
+            .prepare("SELECT 1 FROM pragma_table_info('chats') WHERE name = 'mode'")?
+            .exists([])?;
+        if !has_mode {
+            self.conn
+                .execute("ALTER TABLE chats ADD COLUMN mode TEXT", [])?;
+        }
         let has_versions = self
             .conn
             .prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'parent_id'")?
@@ -755,6 +763,23 @@ impl Db {
         self.conn.execute(
             "UPDATE chats SET folder = ?2 WHERE id = ?1",
             params![chat_id, folder],
+        )?;
+        Ok(())
+    }
+
+    /// The mode of every chat that has one, by the name the app gave it.
+    pub fn chat_modes(&self) -> Result<Vec<(i64, String)>> {
+        let sql = "SELECT id, mode FROM chats WHERE mode IS NOT NULL";
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Stores the mode of a chat (`None`: the usual one). Does not count as activity in it.
+    pub fn set_chat_mode(&self, chat_id: i64, mode: Option<&str>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE chats SET mode = ?2 WHERE id = ?1",
+            params![chat_id, mode],
         )?;
         Ok(())
     }
@@ -2082,6 +2107,24 @@ mod tests {
         assert_eq!(old.updated_at, 7);
         db.set_chat_pinned(1, true).unwrap();
         assert!(db.list_chats().unwrap()[0].pinned);
+    }
+
+    #[test]
+    fn chats_from_before_modes_get_them() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE chats (id INTEGER PRIMARY KEY, title TEXT NOT NULL,
+                created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO chats (id, title, updated_at) VALUES (1, 'old', 7);",
+        )
+        .unwrap();
+        let db = Db::init(conn, None).unwrap();
+        assert!(db.chat_modes().unwrap().is_empty());
+        db.set_chat_mode(1, Some("plan")).unwrap();
+        assert_eq!(db.chat_modes().unwrap(), [(1, "plan".to_string())]);
+        assert_eq!(db.list_chats().unwrap()[0].updated_at, 7);
+        db.set_chat_mode(1, None).unwrap();
+        assert!(db.chat_modes().unwrap().is_empty());
     }
 
     #[test]

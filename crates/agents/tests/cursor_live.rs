@@ -14,6 +14,7 @@ async fn streams_a_reply_and_resumes() {
         resume,
         cwd: Some(dir.clone()),
         allow_edits: false,
+        mode: Default::default(),
         model: None,
         effort: None,
         allowed_tools: Vec::new(),

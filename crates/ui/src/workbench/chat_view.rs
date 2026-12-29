@@ -104,6 +104,7 @@ impl Workbench {
         let quiet = theme.muted_foreground;
         let any_ready = !ready.is_empty();
         if any_ready {
+            picker = picker.child(self.mode_picker(cx));
             let current = ready
                 .iter()
                 .find(|(id, ..)| Some(*id) == self.selected)
@@ -510,28 +511,30 @@ impl Workbench {
         if let Some(q) = self.queue_bar(cx) {
             foot = foot.child(q);
         }
-        if self.editing.is_some() {
-            foot =
-                foot.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(div().flex_1().child(
-                            "Editing a message. Sending replaces it and everything after it.",
-                        ))
-                        .child(
-                            Button::new("edit-cancel")
-                                .xsmall()
-                                .ghost()
-                                .label("Cancel")
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)),
-                                ),
-                        ),
-                );
+        if self.editing.is_some() || self.planning {
+            let text = if self.planning {
+                "Editing the plan. Sending switches this chat to Edit and carries it out."
+            } else {
+                "Editing a message. Sending replaces it and everything after it."
+            };
+            foot = foot.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(div().flex_1().child(text))
+                    .child(
+                        Button::new("edit-cancel")
+                            .xsmall()
+                            .ghost()
+                            .label("Cancel")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)),
+                            ),
+                    ),
+            );
         }
         let composer = self.with_composer_menu(composer, window, cx);
         foot = foot.child(composer);
@@ -553,9 +556,12 @@ impl Workbench {
         if self.chat_input.read(cx).value().trim().is_empty() {
             return None;
         }
-        let hint = if self.run_outdated(current) {
+        let waiting = self.run_here().is_some_and(|r| r.waiting);
+        let hint = if self.run_outdated(current) && !waiting {
+            "Enter queues a message for after this reply · Ctrl+Enter stops the reply and sends it in the new mode"
+        } else if self.run_outdated(current) {
             "Enter sends it with your new settings and ends what runs in the background"
-        } else if self.run_here().is_some_and(|r| r.waiting) {
+        } else if waiting {
             "Enter sends it now, what runs in the background goes on"
         } else {
             "Enter queues a message for after this reply · Ctrl+Enter sends it now"
@@ -610,7 +616,9 @@ impl Workbench {
         if run.questions.len() > 1 {
             lines = lines.child(note(format!("{} more after this", run.questions.len() - 1)));
         }
-        let lasting = !removal && !q.protected;
+        // In Ask and Plan only this one call is decided on.
+        let reads = run.setup.mode.only_reads();
+        let lasting = !removal && !q.protected && !reads;
         let buttons = div()
             .flex()
             .flex_wrap()
@@ -715,7 +723,8 @@ impl Workbench {
                     ),
             );
         }
-        if can_remember && !p.protected {
+        let reads = self.mode_of(self.current).only_reads();
+        if can_remember && !p.protected && !reads {
             buttons = buttons.child(
                 Button::new("appr-always")
                     .xsmall()
@@ -731,7 +740,7 @@ impl Workbench {
         }
         let only_removals = p.denials.iter().all(|d| d.is_removal());
         let first = self.settings.first_command_pending(p.account.id);
-        if !only_removals && !p.protected {
+        if !only_removals && !p.protected && !reads {
             buttons = buttons.child(
                 Button::new("appr-all")
                     .xsmall()

@@ -626,6 +626,14 @@ pub static COMMANDS: &[Command] = &[
         wb::PickAccount
     ),
     cmd!(
+        "pick_mode",
+        "Choose Ask, Plan or Edit",
+        "Chat",
+        "secondary-shift-e",
+        false,
+        wb::PickMode
+    ),
+    cmd!(
         "pick_model",
         "Choose the model",
         "Chat",

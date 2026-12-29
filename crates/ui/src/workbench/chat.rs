@@ -49,6 +49,7 @@ impl Workbench {
         self.grants.remove(&id);
         self.idle_choices.remove(&id);
         self.chat_options.remove(&Some(id));
+        self.chat_modes.remove(&Some(id));
         self.computer.forget(id);
         self.changes.remove(&id);
         self.change_notes.remove(&id);
@@ -228,6 +229,7 @@ impl Workbench {
         if is_clear_command(&text) {
             // Like `/clear` in the Claude CLI: start over. The old chat stays in the Chats list.
             self.stop(cx);
+            self.planning = false;
             self.attachments.clear();
             self.chat_input
                 .update(cx, |s, cx| s.set_value("", window, cx));
@@ -249,6 +251,7 @@ impl Workbench {
         if text.is_empty() || self.mounting {
             return;
         }
+        let (text, planned) = self.take_plan(text, cx);
         if self.run_here().is_some() {
             self.hold_message(text, now, window, cx);
             return;
@@ -258,6 +261,8 @@ impl Workbench {
             self.attachments.clear();
             self.chat_input
                 .update(cx, |s, cx| s.set_value("", window, cx));
+        } else if planned {
+            self.plan_not_sent(cx);
         }
     }
 
@@ -352,14 +357,22 @@ impl Workbench {
             account: account.id,
             choice: self.choice_for(Some(chat_id), account.provider),
             allow_edits: self.allow_edits,
-            rules: self.standing_rules(account.id),
+            mode: self.mode_of(Some(chat_id)),
+            rules: self.standing_rules(account.id, self.mode_of(Some(chat_id))),
             computer: self.computer_on(chat_id, account.provider),
         }
     }
 
-    /// What this account's agent may do without asking, in every turn.
-    fn standing_rules(&self, account_id: i64) -> Vec<String> {
+    /// What this account's agent may do without asking, in every turn in `mode`.
+    fn standing_rules(&self, account_id: i64, mode: agents::Mode) -> Vec<String> {
         let mut rules = self.settings.allowed_tools.clone();
+        if mode.only_reads() {
+            rules.retain(|r| agents::is_reading_rule(r));
+            if self.settings.commands_free(account_id) {
+                rules.extend(agents::reading_tools());
+            }
+            return rules;
+        }
         if self.settings.commands_free(account_id) {
             rules.extend(agents::free_tools(self.allow_edits));
         }
@@ -367,12 +380,15 @@ impl Workbench {
         rules
     }
 
-    /// The chat's run only waits for background work, and the user has picked another account,
-    /// model or permission since it started: the next message needs a new run.
+    /// The user has picked another mode since the chat's run started or, while it only waits for
+    /// background work, another account, model or permission: the next message needs a new run.
     pub(crate) fn run_outdated(&self, chat_id: i64) -> bool {
-        let Some(run) = self.runs.get(&chat_id).filter(|r| r.waiting) else {
+        let Some(run) = self.runs.get(&chat_id) else {
             return false;
         };
+        if !run.waiting {
+            return run.setup.mode != self.mode_of(Some(chat_id));
+        }
         let picked = self.chat_account(chat_id);
         let row = self.accounts.iter().find(|r| Some(r.account.id) == picked);
         row.is_some_and(|r| self.run_setup(chat_id, &r.account) != run.setup)
@@ -525,6 +541,7 @@ impl Workbench {
             ) {
                 Ok(chat) => {
                     self.keep_new_chat_options(chat.id);
+                    self.keep_new_chat_mode(chat.id, cx);
                     self.computer.keep_new_chat(chat.id);
                     self.current = Some(chat.id);
                     if let Some(t) = self.open_chats.iter_mut().find(|t| t.id.is_none()) {
@@ -707,13 +724,16 @@ impl Workbench {
         let grants = self.grants.remove(&chat_id).unwrap_or_default();
         // Approving a removal must not take the other commands' freedom away for that turn,
         // or every command after it would be asked about again.
-        let mut allowed_tools = self.standing_rules(account.id);
+        let mode = self.mode_of(Some(chat_id));
+        let mut allowed_tools = self.standing_rules(account.id, mode);
         allowed_tools.extend(grants.rules);
         let computer = self
             .computer_on(chat_id, provider)
             .then(super::computer::server)
             .flatten();
-        allowed_tools.extend(computer.iter().map(|s| s.allow_rule()));
+        if !mode.only_reads() {
+            allowed_tools.extend(computer.iter().map(|s| s.allow_rule()));
+        }
         let choice = self.choice_for(Some(chat_id), provider);
         let mut instructions = self.settings.text("agent_instructions");
         let quick = quick
@@ -735,6 +755,7 @@ impl Workbench {
             resume,
             cwd: Some(cwd.clone()),
             allow_edits: self.allow_edits,
+            mode,
             allowed_tools,
             // The assistant on screen shows only short texts and asks after the reply.
             ask: !assistant,

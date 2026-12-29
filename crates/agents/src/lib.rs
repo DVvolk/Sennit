@@ -7,6 +7,7 @@ mod event;
 mod exe;
 pub mod images;
 pub mod mcp;
+mod mode;
 pub mod models;
 pub mod options;
 mod permissions;
@@ -20,9 +21,11 @@ pub use event::{
     tool_text, AgentEvent, FileChange, Hunk, RunRequest, Todo, TodoChange, TodoState, Usage,
 };
 pub use exe::{find_in, find_program, program, quiet, quiet_std};
+pub use mode::Mode;
 pub use permissions::{
-    free_tools, is_removal, is_removal_rule, only_reads, removal_rules, removal_rules_except,
-    Answer, Choice, ChoiceOption, Denial, Question, ASKING_GUIDANCE, DENIAL_GUIDANCE,
+    free_tools, is_reading_rule, is_removal, is_removal_rule, only_reads, reading_tools,
+    removal_rules, removal_rules_except, Answer, Choice, ChoiceOption, Denial, Question,
+    ASKING_GUIDANCE, DENIAL_GUIDANCE,
 };
 pub use process::end_all;
 pub use usage::{ModelWeek, UsageReport};
