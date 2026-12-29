@@ -11,7 +11,7 @@ use std::path::Path;
 /// Asks to run `rm a.txt` if it may ask, and replies with the answer it got.
 const CLAUDE: &str = r#"#!/bin/sh
 case "$*" in
-  --help) echo "  --permission-prompts <target>"; exit;;
+  --help) [ -e "$0.broken" ] && exit 1; echo "  --permission-prompts <target>"; exit;;
 esac
 printf '%s\n' "$@" > "$CLAUDE_CONFIG_DIR/args"
 read -r prompt
@@ -83,6 +83,13 @@ async fn questions_are_answered_during_the_turn_and_removals_never_slip_through(
     let (asked, reply, args) = turn(request(&d, true, Vec::new()), yes()).await;
     assert_eq!((asked, reply.as_str()), (0, "blocked"));
     assert!(has(&args, "--disallowedTools") && has(&args, "Bash(rm:*)"));
+
+    // A look that failed is not the last one.
+    std::fs::write(d.join("claude.broken"), "").unwrap();
+    probe().await;
+    let (asked, ..) = turn(request(&d, true, Vec::new()), yes()).await;
+    assert_eq!(asked, 0);
+    std::fs::remove_file(d.join("claude.broken")).unwrap();
 
     probe().await;
     let (asked, reply, args) = turn(request(&d, true, Vec::new()), yes()).await;

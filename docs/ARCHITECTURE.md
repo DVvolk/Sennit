@@ -410,12 +410,13 @@ call that needs permission arrives as a `control_request` (`AgentEvent::Asks`) a
 - The answers become the call's tool line (`You answered: …`). That line is part of the conversation: it is shown with tool
   calls hidden too, and goes into the transcript for another account.
 - The plan tools come with the flag as well and are switched off.
-- `claude::probe` looks for `--permission-prompts` in `claude --help`; older CLIs use the older way, as does the assistant on screen.
+- `claude::probe` looks for `--permission-prompts` in `claude --help`; older CLIs use the older way, as does the assistant on screen. A turn
+  waits for the result (`start_turn`), or it could be refused things instead of asking.
 
 ### Permissions and refused calls
 
 Where Claude cannot ask during the reply (see above), what is not allowed is refused,
-the agent is told to look for another way, and the `result` lists the refusals. The app then shows them in a bar
+the agent is told to stop there and say what it needs, and the `result` lists the refusals. The app then shows them in a bar
 above the composer; allowing one resumes the session in a new run with the extra rules (`Grants`).
 
 - "Run commands without asking" (on by default) allows `free_tools`: commands, the web, and the file tools, because the
@@ -456,7 +457,7 @@ original text for them, so they cannot be undone there). Subagents in the backgr
 reply: `process::Steering` then reports `TurnDone` instead of `Done` and keeps the CLI running,
 which replies again as they report back. The run ends once none is left. Meanwhile messages go
 straight to the main agent. Stopping the chat stops its subagents. `--forward-subagent-text` is
-only passed when `claude --help` lists it (`claude::probe`, at startup). A subagent is known by its
+only passed when `claude --help` lists it (`claude::probe`). A subagent is known by its
 task id, not by the call that started it: `SendMessage` gives a finished one more work under a new
 call id, while its messages keep the first one (also in a resumed session). One that is stopped still
 sends a message or two after its end; those are skipped. Either one taken for a new subagent would

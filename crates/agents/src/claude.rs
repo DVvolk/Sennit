@@ -403,19 +403,29 @@ fn asks(req: &RunRequest, extra: &[impl AsRef<str>]) -> bool {
     req.ask && !own_settings && CAN_ASK.load(Ordering::Relaxed)
 }
 
-/// Finds out what the installed CLI can do (`claude --help`). Call it at startup and after a login.
+/// Finds out what the installed CLI can do (`claude --help`), once: later calls return at once,
+/// but try again if it did not work. Await it before a turn, or the turn cannot ask.
 pub async fn probe() {
+    static DONE: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+    let _ = DONE.get_or_try_init(look_at_cli).await;
+}
+
+async fn look_at_cli() -> Result<(), ()> {
     let mut cmd = Command::new(crate::exe::program("claude"));
     cmd.arg("--help")
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     let limit = std::time::Duration::from_secs(20);
-    if let Ok(Ok(out)) = tokio::time::timeout(limit, crate::exe::quiet(&mut cmd).output()).await {
-        let help = String::from_utf8_lossy(&out.stdout);
-        let has = |flag: &str| help.contains(flag);
-        FORWARDS_SUBAGENT_TEXT.store(has("--forward-subagent-text"), Ordering::Relaxed);
-        // `--permission-prompt-tool` itself is not listed, but came before this one.
-        CAN_ASK.store(has("--permission-prompts"), Ordering::Relaxed);
+    match tokio::time::timeout(limit, crate::exe::quiet(&mut cmd).output()).await {
+        Ok(Ok(out)) if out.status.success() => {
+            let help = String::from_utf8_lossy(&out.stdout);
+            let has = |flag: &str| help.contains(flag);
+            FORWARDS_SUBAGENT_TEXT.store(has("--forward-subagent-text"), Ordering::Relaxed);
+            // `--permission-prompt-tool` itself is not listed, but came before this one.
+            CAN_ASK.store(has("--permission-prompts"), Ordering::Relaxed);
+            Ok(())
+        }
+        _ => Err(()),
     }
 }
 

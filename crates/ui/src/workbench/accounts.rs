@@ -26,6 +26,7 @@ impl Workbench {
                 )
             })
             .collect();
+        // A turn waits for this, so have it ready.
         if ids.iter().any(|(_, p, _)| *p == Provider::Claude) {
             cx.spawn(async move |_, _| bridge::run(agents::claude::probe()).await)
                 .detach();
@@ -250,10 +251,6 @@ impl Workbench {
             let res = bridge::run(async move { provider::login(provider, &dir).await })
                 .await
                 .and_then(|r| r);
-            // At startup there may have been no account yet to do it for.
-            if provider == Provider::Claude && matches!(res, Ok(true)) {
-                let _ = bridge::run(agents::claude::probe()).await;
-            }
             this.update(cx, |this, cx| {
                 this.busy_login = None;
                 match res {
