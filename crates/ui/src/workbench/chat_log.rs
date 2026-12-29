@@ -8,9 +8,11 @@
 use super::chat::CHAT_WINDOW;
 use super::chat_rows::{heights_between, Look, Part, Rows};
 use super::choices::is_answer;
+use super::reply_acts::reply_text;
 use super::tool_view::{Call, Opened};
 use super::Workbench;
 use crate::account_colors::avatar;
+use crate::reply_links::linkify;
 use crate::shape::Corners as _;
 use crate::widgets::icon_button;
 use gpui_kit::assets::IconName;
@@ -322,7 +324,7 @@ impl Render for ChatLog {
                 regenerate: idle && Some(m.id) == last_reply,
             };
             children.push(Some(m.id));
-            log = log.child(message_row(m, acts, &look, &mut self.rows, cx));
+            log = log.child(message_row(m, acts, &look, &mut self.rows, &self.wb, cx));
         }
         if let Some(run) = streaming {
             // Text and tool calls in the order they happened, each part its own paragraph.
@@ -337,10 +339,11 @@ impl Render for ChatLog {
                         let calls = std::mem::take(&mut calls);
                         col = col.child(self.calls_view(calls, &theme, window, cx));
                     }
-                    col = col.child(with_code_copy(TextView::markdown(
-                        ElementId::from(("stream", i)),
-                        part.trim().to_string(),
-                    )));
+                    col = col.child(reply_text(
+                        TextView::markdown(ElementId::from(("stream", i)), linkify(part.trim())),
+                        None,
+                        &self.wb,
+                    ));
                 }
                 match steps.next().map(|(step, _)| step) {
                     Some(Step::Answer(line)) => {
@@ -409,13 +412,21 @@ impl Render for ChatLog {
             }
         });
         // The whole width scrolls, also beside a column of limited width.
+        let selected = self.rows.selection(cx);
+        let bar = selected.map(|text| self.selection_bar(text, !idle, cx));
         div()
-            .text_size(chat_font)
-            .id("chat-log")
+            .relative()
             .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .child(log)
+            .child(
+                div()
+                    .text_size(chat_font)
+                    .id("chat-log")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(log),
+            )
+            .children(bar)
             .into_any_element()
     }
 }
@@ -434,23 +445,6 @@ struct RowActions {
     regenerate: bool,
 }
 
-/// A copy button in the corner of every code block.
-fn with_code_copy(tv: TextView) -> TextView {
-    tv.code_block_actions(|block, _window, _cx| {
-        let code = block.code().to_string();
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        code.hash(&mut h);
-        Button::new(("copy-code", h.finish() as usize))
-            .xsmall()
-            .ghost()
-            .icon(Icon::new(IconName::Copy))
-            .tooltip("Copy code")
-            .on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
-            })
-    })
-}
-
 /// What the user answered to the agent's questions, whole.
 fn answer_line(line: &str, theme: &Theme) -> AnyElement {
     div()
@@ -467,6 +461,7 @@ fn message_row(
     acts: RowActions,
     look: &Shared,
     rows: &mut Rows,
+    wb: &WeakEntity<Workbench>,
     cx: &mut Context<ChatLog>,
 ) -> AnyElement {
     let theme = &look.theme;
@@ -495,8 +490,8 @@ fn message_row(
             };
             let content = m.content.clone();
             let body: AnyElement = if assistant {
-                let text = rows.text(m.id, &content, cx);
-                with_code_copy(TextView::new(&text))
+                let text = rows.text(m.id, &linkify(&content), cx);
+                reply_text(TextView::new(&text), Some(content.clone().into()), wb)
                     .selectable(true)
                     .into_any_element()
             } else {

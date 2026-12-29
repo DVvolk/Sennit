@@ -1012,7 +1012,7 @@ pub(super) fn mark_label(mark: &Mark, theme: &Theme) -> Option<(&'static str, Hs
     }
 }
 
-fn check_key(folder: &std::path::Path) -> String {
+pub(super) fn check_key(folder: &std::path::Path) -> String {
     format!("proof_check:{}", folder.display())
 }
 

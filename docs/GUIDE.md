@@ -77,6 +77,10 @@ While a reply runs you see the current step, how long it takes and the agent's t
 Click a tool call to see the whole command and its output, or the diff, with buttons to copy it or run the
 command again in a terminal. Several calls in a row, and the agent's thinking, fold into one line. It
 still opens after a restart. Settings > Chat and agent can turn the to-do list and keeping the output off.
+Click a path in a reply, like `src/main.rs:42`, to open it there. A code block can be applied to its file
+(you see the change first), inserted at the cursor, put in a new file, or run in a terminal if it is a
+command. Select text in the chat to quote it or have it explained. After a reply that changed files
+there are buttons to run the tests, review the changes and commit; after a stopped one, to continue.
 What you were still writing stays with its chat, also after closing its tab or the app.
 Messages written while a reply is running are queued, or sent right away with Ctrl+Enter.
 When Claude has a question, you click an answer, or type your own, and the same reply goes on.

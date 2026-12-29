@@ -78,6 +78,7 @@ mod recover;
 mod remote_ai;
 mod remote_dialog;
 mod remote_trash;
+mod reply_acts;
 mod restore;
 pub(crate) use restore::saved_window_bounds;
 mod blame;
@@ -582,6 +583,10 @@ pub struct Workbench {
     /// Claude is drafting a commit message.
     pub(crate) scm_ai_busy: bool,
     pub(crate) scm_diff: Option<scm::ScmDiff>,
+    /// A code block of a reply about to be put in a file.
+    pub(crate) code_apply: Option<reply_acts::CodeApply>,
+    /// How to run the tests of this folder, once looked up.
+    pub(crate) test_commands: Option<(PathBuf, Option<String>)>,
     /// Plain (non-error) message shown as a pop-up.
     pub(crate) info_notice: String,
     pub(crate) tick_count: u32,
@@ -1178,6 +1183,8 @@ impl Workbench {
             mention_loading: false,
             scm_ai_busy: false,
             scm_diff: None,
+            code_apply: None,
+            test_commands: None,
             info_notice: String::new(),
             tick_count: 0,
             palette_files: None,
@@ -1836,6 +1843,7 @@ impl Render for Workbench {
         .children(status_bar.then(|| self.view_statusbar(window, cx)))
         .children(self.view_toasts(cx))
         .children(self.view_scm_diff_popup(window, cx))
+        .children(self.view_code_apply(window, cx))
         .children(self.view_palette(window, cx))
         .children(self.view_go_to_line(cx))
         .children(self.view_rename_box(cx))

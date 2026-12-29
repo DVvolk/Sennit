@@ -483,6 +483,9 @@ impl Workbench {
                 foot = foot.child(p);
             }
         }
+        if let Some(n) = self.next_steps(window, cx) {
+            foot = foot.child(n);
+        }
         if let Some(r) = self.retry_bar(cx) {
             foot = foot.child(r);
         }

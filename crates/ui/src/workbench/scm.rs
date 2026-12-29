@@ -818,42 +818,14 @@ impl Workbench {
             .scm_diff
             .as_ref()
             .filter(|d| d.commit || self.sidebar == SidebarMode::Git)?;
-        let theme = cx.theme().clone();
-        let size = window.viewport_size();
-        // Never larger than the window, however small it is.
-        let (vw, vh) = (f32::from(size.width), f32::from(size.height));
-        let w = (vw - if vw < 700. { 24. } else { 120. }).clamp(200., 1100.);
-        let h = (vh - if vh < 500. { 24. } else { 140. }).clamp(150., 800.);
-        Some(
-            div()
-                .id("scm-diff-overlay")
-                .absolute()
-                .inset_0()
-                .flex()
-                .justify_center()
-                .items_center()
-                .bg(theme.overlay)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.scm_diff = None;
-                        cx.notify();
-                    }),
-                )
-                .child(
-                    div()
-                        .w(px(w))
-                        .h(px(h))
-                        .corners_xl()
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.popover)
-                        .overflow_hidden()
-                        .on_mouse_down(MouseButton::Left, |_, _w, cx| cx.stop_propagation())
-                        .child(self.scm_diff_view(d, cx)),
-                )
-                .into_any_element(),
-        )
+        let content = self.scm_diff_view(d, cx);
+        Some(super::reply_acts::over_everything(
+            "scm-diff-overlay",
+            content,
+            window,
+            cx,
+            |this, _| this.scm_diff = None,
+        ))
     }
 
     fn scm_diff_view(&self, d: &ScmDiff, cx: &mut Context<Self>) -> AnyElement {

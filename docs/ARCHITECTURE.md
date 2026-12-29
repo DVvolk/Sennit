@@ -280,6 +280,13 @@ The log shows a run of three or more calls as one line (`tool_view.rs`, words fr
 
 Claude's to-do tools are off without a terminal, so `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` is set when `agent_todos` is on. They change one item at a time (`TodoChange`); the calls themselves are not shown or saved. The timers are redrawn once a second by `tick_chat`. The CLI does not send a command's output while it still runs.
 
+### Acting on a reply
+`reply_links::linkify` turns paths in a reply into links with our own scheme `sennit-file:` before the text is parsed; `linked_place` reads them back on a click, and everything else goes to the browser. Only words with a known file ending count as a path. The file is looked for in the chat's folder, then as the end of any path in the project (`with_reply_file` in `workbench/reply_acts.rs`; on a server only as written).
+
+"Apply" picks the file from what the reply names before the block, nearest first, and takes the first one the block fits. `apply_code::apply` finds the lines the block is a new version of by comparing it with every stretch of the file; patches are matched by their text, since agents get line numbers wrong. A block that leaves code out ("... existing code ...") is refused. The change is always shown first and goes into the editor as one undo step; saving stays with the user's own setting.
+
+The buttons for selected text act on the mouse press: pressing anywhere clears the selection, and the bar with it. The steps after a reply (`next_steps`) use the test command from the Proof view, or the same guess.
+
 ### Usage figures
 `refresh_usage` (`workbench/accounts.rs`) asks each signed-in account's own CLI, without using tokens: Claude through `claude -p /usage`, OpenAI through `codex app-server` and its `account/rateLimits/read` (`agents/src/codex/usage.rs`). Cursor's CLI has no such thing. Both give a `UsageReport`. OpenAI's windows differ per plan, so they are placed by their length, and a window the account does not have is left out instead of shown empty.
 

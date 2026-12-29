@@ -1696,6 +1696,11 @@ const STOPPED: &str = "\n\n[stopped]";
 /// Ends a reply that the app was closed on.
 const CLOSED: &str = "\n\n[stopped: the app was closed]";
 
+/// Whether the user, or closing the app, ended this reply early.
+pub(crate) fn was_stopped(reply: &str) -> bool {
+    reply.ends_with(STOPPED) || reply.ends_with(CLOSED)
+}
+
 /// Whether `account_id` gave the last reply, so its CLI session has the whole conversation.
 pub(crate) fn continues_on(msgs: &[ChatMessage], account_id: i64) -> bool {
     msgs.iter()

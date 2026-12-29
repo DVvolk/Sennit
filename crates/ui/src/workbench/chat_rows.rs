@@ -79,6 +79,23 @@ impl Rows {
         })
     }
 
+    /// The text the user has selected, once they let go of the mouse.
+    pub(super) fn selection(&self, cx: &App) -> Option<String> {
+        self.texts.values().find_map(|(text, _)| {
+            let text = text.read(cx);
+            let selected = (!text.is_selecting()).then(|| text.selected_text())?;
+            (!selected.trim().is_empty()).then_some(selected)
+        })
+    }
+
+    pub(super) fn clear_selection(&self, cx: &mut Context<ChatLog>) {
+        for (text, _) in self.texts.values() {
+            if !text.read(cx).selected_text().is_empty() {
+                text.update(cx, |text, cx| text.clear_selection(cx));
+            }
+        }
+    }
+
     /// The parsed text of a message.
     pub(super) fn text(
         &mut self,

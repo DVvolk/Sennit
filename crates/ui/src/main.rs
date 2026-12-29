@@ -4,6 +4,7 @@
 )]
 mod account_colors;
 mod agent_view;
+mod apply_code;
 mod attempts;
 mod bars;
 mod brand;
@@ -33,6 +34,7 @@ mod provider;
 mod recent;
 mod recovery;
 mod reorder;
+mod reply_links;
 mod session;
 mod settings;
 mod shape;
