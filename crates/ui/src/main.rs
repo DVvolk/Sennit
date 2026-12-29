@@ -16,6 +16,7 @@ mod ext_completions;
 mod ext_info;
 mod format;
 mod git;
+mod grammars;
 mod indent;
 mod keymap;
 mod launch;
@@ -108,6 +109,7 @@ fn main() {
     app.run(move |cx| {
         cx.set_app_identity(brand::WINDOWS_ID, brand::APP_NAME);
         gpui_kit::init(cx);
+        grammars::register();
         theme::install(cx);
         // Shortcuts are installed by the workbench once it has read the user's changes.
         // The size (and maximized state) the app was closed with, else a default.

@@ -31,3 +31,5 @@ Working notes on where the project is going. Not a promise.
 - Cursor allows one login per machine (it keeps it in the system keyring), so one Cursor account.
 - By default Claude runs commands without asking; deleting is always asked (optionally also each account's first command on a PC). Cursor and Codex cannot ask for permission during a reply. Claude can, except in the assistant on screen, in a chat started with its own `--settings`, and with an older Claude Code: there the app asks after the reply and then resumes the session.
 - Release binaries are large (~58 MB) mostly because of tree-sitter grammars and the GPU stack.
+- Rattle (`.rt`) is read with the Rust grammar, so the AnTT text inside contracts is mostly not colored, and folding can be off
+  around it. AnTT files are not formatted: `antt fmt` needs the file's place in its project and does not take unsaved text (its language server does).

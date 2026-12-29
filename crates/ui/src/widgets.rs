@@ -241,7 +241,9 @@ pub fn file_icon(name: &str) -> IconName {
     let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
     match ext {
         "rs" | "py" | "js" | "ts" | "tsx" | "jsx" | "go" | "c" | "h" | "cpp" | "hpp" | "java"
-        | "cs" | "sh" | "html" | "css" | "sql" | "php" | "phtml" => IconName::FileCode,
+        | "cs" | "sh" | "html" | "css" | "sql" | "php" | "phtml" | "rt" | "antt" => {
+            IconName::FileCode
+        }
         "md" | "txt" => IconName::FileText,
         "toml" | "json" | "yaml" | "yml" | "lock" => IconName::FileCog,
         _ => IconName::File,
@@ -255,7 +257,7 @@ pub fn file_icon_color(name: &str, theme: &Theme) -> Option<Hsla> {
         "rs" | "java" | "html" | "htm" | "rb" | "swift" => theme.red,
         "js" | "jsx" | "mjs" | "cjs" | "py" | "sql" => theme.yellow,
         "ts" | "tsx" | "c" | "h" | "cpp" | "hpp" | "cc" | "go" | "md" => theme.blue,
-        "css" | "scss" | "cs" | "kt" | "php" | "phtml" | "lua" => theme.magenta,
+        "css" | "scss" | "cs" | "kt" | "php" | "phtml" | "lua" | "rt" | "antt" => theme.magenta,
         "sh" | "bash" | "zsh" | "fish" | "ps1" | "vue" | "csv" => theme.green,
         "toml" | "json" | "yaml" | "yml" | "xml" | "ini" | "png" | "jpg" | "jpeg" | "gif"
         | "webp" | "svg" => theme.cyan,

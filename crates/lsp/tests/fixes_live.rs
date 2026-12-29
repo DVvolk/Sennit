@@ -180,3 +180,20 @@ async fn php_reports_problems_and_shows_parameters() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[tokio::test]
+async fn antt_reports_problems_and_shows_types() {
+    let dir = scratch("antt");
+    std::fs::write(dir.join("antt-project.json"), "{\"name\": \"demo\"}").unwrap();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    let file = dir.join("src").join("Lib.antt");
+    let text = "data Two : Type 0 where\n  one : Two\n  two : Two\n\n\
+                swap : Two → Two\nswap one = two\nswap two = missing\n";
+    if let Some((server, _events, found)) = open("antt", &dir, &file, text).await {
+        assert!(found.iter().any(|d| d.range.start.line == 6), "{found:?}");
+        let hover = server.hover(&file, Position::new(5, 1)).await.unwrap();
+        assert!(format!("{hover:?}").contains("Two → Two"), "{hover:?}");
+        server.shutdown().await;
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

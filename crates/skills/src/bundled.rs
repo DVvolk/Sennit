@@ -19,6 +19,10 @@ const FILES: &[(&str, &str)] = &[
         include_str!("../bundled/lang-csharp/SKILL.md"),
     ),
     ("lang-php", include_str!("../bundled/lang-php/SKILL.md")),
+    (
+        "lang-rattle",
+        include_str!("../bundled/lang-rattle/SKILL.md"),
+    ),
     ("lang-sql", include_str!("../bundled/lang-sql/SKILL.md")),
     ("lang-shell", include_str!("../bundled/lang-shell/SKILL.md")),
     (

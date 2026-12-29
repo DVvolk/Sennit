@@ -8005,6 +8005,7 @@ dependencies = [
  "agents",
  "anyhow",
  "base64 0.22.1",
+ "cc",
  "desktop",
  "directories",
  "embed-resource",
@@ -8024,6 +8025,7 @@ dependencies = [
  "terminal",
  "tokio",
  "trash",
+ "tree-sitter-language",
  "voice",
 ]
 
