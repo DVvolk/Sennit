@@ -29,6 +29,8 @@ impl Workbench {
             Some(id) => self.db.messages(id).unwrap_or_default(),
             None => Vec::new(),
         };
+        self.read_versions();
+        self.read_file_log();
     }
 
     pub(crate) fn delete_chat(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
@@ -619,6 +621,7 @@ impl Workbench {
     pub(crate) fn show_message(&mut self, m: ChatMessage) {
         if self.current == Some(m.chat_id) {
             self.messages.push(m);
+            self.read_versions();
         }
     }
 
@@ -669,6 +672,7 @@ impl Workbench {
         } else {
             without_attached_images(&text)
         };
+        let text = super::file_versions::tell_agent(text, &prior);
         let turns = turns_of(&prior);
         let quick = (assistant
             && !approved
@@ -742,6 +746,8 @@ impl Workbench {
             extra_args: self.chat_args(chat_id, provider),
             images,
         };
+        // Before its list of changes goes: a queued message starts the next reply at once.
+        self.record_files(chat_id, Duration::ZERO, cx);
         if !self.proofs.turn_starts(chat_id) {
             self.drop_changes(chat_id);
         }
@@ -1028,6 +1034,7 @@ impl Workbench {
         self.record_session_use(chat_id, &run);
         // A CLI with commands in the background gets time to end them.
         let ending = if run.commands.is_empty() { 1 } else { 6 };
+        self.record_files(chat_id, Duration::from_secs(ending), cx);
         self.find_changes(chat_id, true, Duration::from_secs(ending), cx);
         // Stored even without text: a chat only goes on in its session after a reply.
         if !run.waiting && (session.is_some() || !run.buf.trim().is_empty()) {
@@ -1046,6 +1053,7 @@ impl Workbench {
     /// Keeps what the running replies wrote so far, for when the app closes.
     pub(crate) fn save_running(&mut self, cx: &mut Context<Self>) {
         for id in self.runs.keys().copied().collect::<Vec<_>>() {
+            self.record_files_now(id);
             self.cut_off(id, CLOSED, cx);
         }
     }
@@ -1379,6 +1387,7 @@ impl Workbench {
                 }
                 // A queued message may have started the next run already.
                 if !self.runs.contains_key(&chat_id) {
+                    self.record_files(chat_id, Duration::ZERO, cx);
                     self.find_changes(chat_id, true, Duration::ZERO, cx);
                 }
                 self.attempt_turn_ended(chat_id, window, cx);
@@ -1400,6 +1409,7 @@ impl Workbench {
                 self.chat_notice(chat_id, e);
                 // A queued message may have started the next run already.
                 if !self.runs.contains_key(&chat_id) {
+                    self.record_files(chat_id, Duration::ZERO, cx);
                     self.find_changes(chat_id, true, Duration::ZERO, cx);
                 }
                 self.attempt_turn_ended(chat_id, window, cx);

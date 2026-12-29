@@ -255,7 +255,7 @@ fn is_copy(p: &Path) -> bool {
 }
 
 /// The copies hold the user's text: only they may read them.
-fn private_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn private_dir(dir: &Path) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
     #[cfg(unix)]
     {
@@ -265,7 +265,7 @@ fn private_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn private_file(path: &Path) -> io::Result<File> {
+pub(crate) fn private_file(path: &Path) -> io::Result<File> {
     let mut o = File::options();
     o.write(true).create(true).truncate(true);
     #[cfg(unix)]

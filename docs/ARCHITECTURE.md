@@ -297,6 +297,16 @@ The buttons for selected text act on the mouse press: pressing anywhere clears t
 
 What a row adds is either an attachment (a path, or `path:from-to` for lines, which the agent reads itself) or text. Short text goes into the message as a code block; longer text is written to `chat-context/` in the data folder and attached, and files there older than 30 days are removed when a new one is written. Selected code is attached as lines only when the file is saved, since the agent reads the disk. "Fix with AI" writes the message and leaves sending to the user. Saved prompts are one JSON setting (`prompts`).
 
+### Versions of a chat
+Messages form a tree: `messages.parent_id` is the message before (0 for a first one) and `chats.head_id` the end of the version on screen. `Db::messages` walks from there to the start, so everything that reads a chat sees one version, in order. Editing or regenerating only moves the head back (`rewind_chat`); the next message then becomes a version beside the old one, and nothing is deleted. Moving the head forgets the CLI sessions, which hold other turns. `join_loose_messages` runs at every start: an app from before versions writes messages without a parent, and they go to the end of their chat.
+
+`workbench/versions.rs` decides under which message `‹ 2/3 ›` goes (`place`), since a version can start with a tool call or a note that is not drawn. If the chat was gone back in and nothing took its place, a line below offers what was left. A new chat from a message (`branch_chat`) copies the messages; recorded files stay with the old chat.
+
+### Putting files back
+After a reply `workbench/file_versions.rs` records for each changed file what it held before and after: from the folder's `Baseline` (all that changed, whoever did it), and for files outside git or ignored by it from what the CLI reported. The table `file_versions` holds the hashes, `file-versions/` in the data folder the contents, once per content, 200 MB at most (`Contents::prune` at startup). Writing happens off the UI thread, except when the app closes during a reply.
+
+Records are ordered by the newest message of the chat, over all versions, when the reply began. So "before message X" is, for each file, what the first record from X on had before, whatever version it came from; "after a reply" also takes files that only changed earlier, for when somebody else changed them since. `plan` compares that with the disk. A file that changed since, between replies, or may be someone else's is shown but not picked. `put_back` checks once more that the file is as it was shown, keeps what it holds now, and is itself recorded, which is what Undo on the note goes by. The next prompt tells the agent (`tell_agent`).
+
 ### Usage figures
 `refresh_usage` (`workbench/accounts.rs`) asks each signed-in account's own CLI, without using tokens: Claude through `claude -p /usage`, OpenAI through `codex app-server` and its `account/rateLimits/read` (`agents/src/codex/usage.rs`). Cursor's CLI has no such thing. Both give a `UsageReport`. OpenAI's windows differ per plan, so they are placed by their length, and a window the account does not have is left out instead of shown empty.
 

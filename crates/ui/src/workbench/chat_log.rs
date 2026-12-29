@@ -268,7 +268,7 @@ impl Render for ChatLog {
                 .messages
                 .iter()
                 .rev()
-                .find(|m| m.role != Role::Tool)
+                .find(|m| m.role != Role::Tool && !super::file_versions::is_note(m))
                 .is_some_and(|m| m.role == Role::Assistant);
             let first = wb.messages.len().saturating_sub(wb.chat_visible);
             let show_tools = wb.settings.bool("show_tool_calls");
@@ -422,11 +422,17 @@ impl Render for ChatLog {
                 }
             };
             let acts = RowActions {
+                idle,
                 edit: idle && m.role == Role::User,
                 regenerate: idle && Some(m.id) == last_reply,
             };
             children.push(Some(m.id));
-            log = log.child(message_row(m, acts, &look, &mut self.rows, &self.wb, cx));
+            let row = message_row(m, acts, &look, &mut self.rows, &self.wb, cx);
+            log = log.child(super::versions::with_versions(row, m, idle, &self.wb, cx));
+        }
+        if let Some(line) = super::versions::left_behind(idle, &self.wb, cx) {
+            children.push(None);
+            log = log.child(line);
         }
         if self.finder.find.is_some() && self.rows.text_count() != texts {
             self.finder.stale = true;
@@ -586,6 +592,8 @@ enum Shown {
 /// Which extra buttons a message shows on hover.
 #[derive(Clone, Copy)]
 struct RowActions {
+    /// Nothing is running in the chat.
+    idle: bool,
     edit: bool,
     regenerate: bool,
 }
@@ -648,7 +656,7 @@ fn message_row(
                     .into_any_element()
             };
             let id = m.id;
-            let mut extra: Vec<AnyElement> = Vec::new();
+            let mut extra = super::versions::buttons(m, acts.idle, wb, cx);
             if acts.edit {
                 extra.push(
                     icon_button(
@@ -803,6 +811,7 @@ impl Workbench {
         if let Some(last) = self.messages.last() {
             (last.id, last.content.len()).hash(&mut h);
         }
+        self.versions.hash(&mut h);
         for p in self.waiting_messages() {
             (p.text, p.queued).hash(&mut h);
         }

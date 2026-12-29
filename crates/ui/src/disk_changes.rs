@@ -185,7 +185,7 @@ impl State {
         }
     }
 
-    fn text(&self) -> Option<&str> {
+    pub(crate) fn text(&self) -> Option<&str> {
         match self {
             Self::File { bytes: Some(b), .. } if !b.contains(&0) => std::str::from_utf8(b).ok(),
             _ => None,
@@ -629,6 +629,54 @@ impl Baseline {
         Ok(scan)
     }
 
+    /// Hands `each` every file that is not what it was, with what it was and what it is, whoever
+    /// changed it. One by one: together they can be a lot.
+    pub fn everything(&self, mut each: impl FnMut(PathBuf, State, State)) -> Result<(), Unseen> {
+        let git = Git {
+            folder: &self.folder,
+            index: Some(self.index.path()),
+            until: Instant::now() + SCAN_LIMIT,
+        };
+        let mut names = git.differing()?;
+        let new: Vec<String> = names
+            .iter()
+            .filter(|n| !self.differing.contains_key(*n))
+            .cloned()
+            .collect();
+        let mut indexed = git.indexed(&new)?;
+        names.extend(self.differing.keys().cloned());
+        let rules = |n: &String| n == ".gitignore" || n.ends_with("/.gitignore");
+        let mut unignored = false;
+        // The rules first: files git ignored until now are not new because it stopped that.
+        let (first, rest): (Vec<_>, Vec<_>) = names.into_iter().partition(rules);
+        for name in first.into_iter().chain(rest) {
+            let before = self
+                .differing
+                .get(&name)
+                .cloned()
+                .or_else(|| indexed.remove(&name))
+                .unwrap_or(State::Missing);
+            let path = proof::file_in(&self.folder, &name);
+            let now = State::read_unless(&path, Some(&before));
+            if before.same(&now) {
+                continue;
+            }
+            unignored |= rules(&name);
+            if unignored && before == State::Missing && !touched_since(&path, self.taken) {
+                continue;
+            }
+            each(path, before, now);
+        }
+        Ok(())
+    }
+
+    /// Where this path is when it is in the folder, however a CLI writes it.
+    pub fn path_of(&self, path: &Path) -> Option<PathBuf> {
+        let canon = self.folder.canonicalize().ok();
+        let name = self.name_of(path, canon.as_deref())?;
+        Some(proof::file_in(&self.folder, &name))
+    }
+
     /// A path as git names it here, if it is in the folder.
     fn name_of(&self, path: &Path, canon: Option<&Path>) -> Option<String> {
         let rel = match path.strip_prefix(&self.folder) {
@@ -980,7 +1028,7 @@ impl Undo {
 }
 
 /// Never writes over a file that appeared meanwhile.
-fn create(path: &Path, bytes: &[u8], exec: bool) -> std::io::Result<()> {
+pub(crate) fn create(path: &Path, bytes: &[u8], exec: bool) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }

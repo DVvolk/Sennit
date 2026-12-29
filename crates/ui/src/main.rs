@@ -16,6 +16,7 @@ mod encoding;
 mod export;
 mod ext_completions;
 mod ext_info;
+mod file_versions;
 mod format;
 mod git;
 mod grammars;
