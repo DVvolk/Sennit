@@ -767,7 +767,7 @@ impl Workbench {
             ))
             .children(from_project(command).map(|t| banner(t, theme.warning)))
             .child(small(
-                "It works in the folder of the open project. From then on Claude can open it and use \
+                "It works in the folder of the open project. From then on Claude can open and reload it and use \
                  its tools there without asking. If this command changes, you are asked again. \
                  Changes inside the program's own files are not noticed.",
             ))

@@ -255,6 +255,10 @@ says what the program is for ("Backtest lab" rather than "Lab"). Asked about a b
 in the same reply. The user is asked in the chat the first time, when the command changed, and when another
 program has to end for it.
 
+**After a change to its code**, Claude starts the program again itself (`restart`) and gets its changed
+tools in the same reply. If it ends right away, Claude gets the last lines of its output, so write errors to
+stderr. Keep what should survive this in `data_dir`.
+
 **Who gets them:** chats with Claude that belong to the open project and work in its folder. Not: Cursor
 and OpenAI, attempts, the assistant on screen, chats of other projects, folders on a server. The
 program has to be ready when Claude starts on a reply, unless Claude opened it. When the user opens it

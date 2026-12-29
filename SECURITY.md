@@ -31,7 +31,8 @@ acknowledgement within a few days. Until a fix is released please keep details p
   user's rights**: files, network, other programs. Protection is the question before one runs. The
   exact command, with hidden characters written out, is shown when a program is added and again
   before a start when the command in its `pane.toml` changed. The same question comes in the chat when
-  Claude wants to open one; after a yes, Claude can open that program and use its tools without asking. In scope: a program that starts
+  Claude wants to open one; after a yes, Claude can open that program, start it again and use its tools without asking.
+  So a Claude that may edit the program's own files can run what it wrote there. In scope: a program that starts
   without that yes, or with another command than the one shown; an open project that adds or
   starts one; a file of the open project that runs in the place of the program's own, except after
   `-m` and where the question says so; a removed program that starts again; one that keeps
