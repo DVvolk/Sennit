@@ -100,15 +100,19 @@ pub(crate) struct Watch {
     /// Tells this reply from the chat's next one.
     turn: Arc<()>,
     /// `None` until the folder was looked at.
-    base: Option<Arc<Result<Baseline, Unseen>>>,
+    pub(super) base: Option<Arc<Result<Baseline, Unseen>>>,
     /// Files the user or another chat wrote meanwhile: how many writes there were before, and
     /// what they left (`None` until it is read).
-    others: HashMap<PathBuf, (u64, Option<State>)>,
+    pub(super) others: HashMap<PathBuf, (u64, Option<State>)>,
     /// The parts and the lines of rows that were there when the reply began.
-    kept: HashMap<PathBuf, (usize, usize)>,
+    pub(super) kept: HashMap<PathBuf, (usize, usize)>,
     /// The agent used a tool that can change files.
-    worked: bool,
-    unsure: bool,
+    pub(super) worked: bool,
+    /// The newest message of the chat when the reply began.
+    pub(super) after_message: i64,
+    /// `file_versions.rs` has taken note of the reply.
+    pub(super) recorded: bool,
+    pub(super) unsure: bool,
     /// Counts what makes a comparison under way outdated.
     changes: u64,
 }
@@ -157,6 +161,8 @@ impl Workbench {
             others: HashMap::new(),
             kept: kept.collect(),
             worked: false,
+            after_message: self.db.newest_message_id(chat_id).unwrap_or(0),
+            recorded: false,
             // Something that chat started may still be writing.
             unsure: self
                 .watches

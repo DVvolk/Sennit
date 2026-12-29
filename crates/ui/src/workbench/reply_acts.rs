@@ -515,7 +515,7 @@ impl Workbench {
     }
 
     /// A file as the user knows it: from the open folder on.
-    fn shown_name(&self, path: &Path) -> String {
+    pub(super) fn shown_name(&self, path: &Path) -> String {
         let open = self.workspace.as_deref();
         let rel = open.and_then(|w| path.strip_prefix(w).ok());
         rel.unwrap_or(path).to_string_lossy().replace('\\', "/")

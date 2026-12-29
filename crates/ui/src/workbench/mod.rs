@@ -59,6 +59,7 @@ pub(crate) use zen::ToggleZen;
 mod editor_view;
 mod ext_page;
 mod ext_settings;
+mod file_versions;
 mod files;
 mod focus;
 mod found_changes;
@@ -107,6 +108,7 @@ mod tool_card;
 mod tool_view;
 mod usage_card;
 mod usage_page;
+mod versions;
 mod voice_view;
 mod watch;
 mod welcome;
@@ -471,6 +473,10 @@ pub struct Workbench {
     pub(crate) chats: Vec<Chat>,
     pub(crate) current: Option<i64>,
     pub(crate) messages: Vec<ChatMessage>,
+    /// Other versions of the chat on screen, and its recorded files.
+    versions: versions::ChatVersions,
+    /// Chats whose last reply's files are being recorded.
+    files_recording: Vec<i64>,
     pub(crate) chat_input: Entity<TextareaState>,
     pub(crate) search_input: Entity<InputState>,
     /// The account of the chat on screen (the others keep theirs, see `chat_account`).
@@ -596,6 +602,8 @@ pub struct Workbench {
     pub(crate) scm_diff: Option<scm::ScmDiff>,
     /// A code block of a reply about to be put in a file.
     pub(crate) code_apply: Option<reply_acts::CodeApply>,
+    /// The question whether to put files back.
+    put_back: Option<file_versions::PutBack>,
     /// How to run the tests of this folder, once looked up.
     pub(crate) test_commands: Option<(PathBuf, Option<String>)>,
     /// Plain (non-error) message shown as a pop-up.
@@ -1118,6 +1126,8 @@ impl Workbench {
             chats,
             current: None,
             messages: Vec::new(),
+            versions: Default::default(),
+            files_recording: Vec::new(),
             chat_input,
             search_input,
             selected: None,
@@ -1195,6 +1205,7 @@ impl Workbench {
             scm_ai_busy: false,
             scm_diff: None,
             code_apply: None,
+            put_back: None,
             test_commands: None,
             info_notice: String::new(),
             tick_count: 0,
@@ -1422,6 +1433,7 @@ impl Workbench {
         .detach();
         this.sync_all_skills(window, cx);
         let _ = this.db.prune_tool_details(tool_card::MAX_KEPT);
+        this.prune_file_versions(cx);
         // Developer aid: `SENNIT_CHAT=<id>` opens that chat at startup.
         #[cfg(debug_assertions)] // developer aid: compiled out of release builds
         if let Some(id) = std::env::var("SENNIT_CHAT")
@@ -1859,6 +1871,7 @@ impl Render for Workbench {
         .children(self.view_toasts(cx))
         .children(self.view_scm_diff_popup(window, cx))
         .children(self.view_code_apply(window, cx))
+        .children(self.view_put_back(window, cx))
         .children(self.view_palette(window, cx))
         .children(self.view_go_to_line(cx))
         .children(self.view_rename_box(cx))

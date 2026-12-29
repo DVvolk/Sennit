@@ -71,8 +71,11 @@ reply), chats you can rename, usage meters and a Usage page in Settings (for Cla
 CLI's own `/limit-reset`), retry on another account, and an account switch that replays a
 condensed transcript so the new account has the context. Pick the model for each provider,
 and the effort level for Claude and OpenAI, right in the composer. Paste a screenshot or
-image into the chat and Claude or OpenAI sees it. Edit and resend an earlier message,
-regenerate the last reply, and copy any code block.
+image into the chat and Claude or OpenAI sees it. Copy any code block.
+Edit and resend an earlier message or regenerate the last reply: the old version stays, and `‹ 2/3 ›`
+switches between them. The branch button on a message starts a new chat from there. The round arrow
+puts files back to how they were before a message, or after a reply. It first shows what would change,
+leaves files you changed yourself unticked, and can be undone. Switching versions does not touch your files.
 Type `@` to add things to your message: files, folders, functions and types by name, the open file,
 the selected code, problems, uncommitted git changes, terminal output, or files from anywhere. Type `/`
 for skills and saved prompts. Both lists work with the arrow keys and Enter. The bookmark button saves
@@ -245,7 +248,8 @@ the permissions you approve. See [docs/EXTENSIONS.md](EXTENSIONS.md).
 - Chat history is stored locally in a SQLite file in your user data folder (not encrypted). That includes
   what tool calls printed, up to 200 MB in total, after which the oldest goes first. Turn off "Keep what
   tools returned" in Settings if you do not want that. Longer text you add with `@`, like terminal
-  output, is kept as a file there too, for about 30 days.
+  output, is kept as a file there too, for about 30 days. What files held before and after each reply is
+  kept as well, up to 200 MB; the setting is "Keep earlier versions of files".
 - **Vendor terms:** there is no automatic account rotation. Switching accounts is always your
   own action; Sennit never changes accounts by itself, for example to get around usage limits.
   Each account still falls under its vendor's terms of use, and it is up to you to use them within

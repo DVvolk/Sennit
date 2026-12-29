@@ -54,8 +54,8 @@ pub(crate) fn rank_files(files: &[PathBuf], root: &Path, query: &str, n: usize) 
 }
 
 impl Workbench {
-    /// Puts a sent message back in the composer (with its attachments). Sending it then
-    /// replaces that message and everything after it.
+    /// Puts a sent message back in the composer (with its attachments). Sending it then goes on
+    /// from there; the message and everything after it stay as another version.
     pub(crate) fn edit_message(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         if self.run_here().is_some() || self.draft_in_the_way(cx) {
             return;
@@ -104,23 +104,24 @@ impl Workbench {
         }
     }
 
-    /// Before sending an edited message: drops the original and everything after it.
-    /// Returns false if that failed (nothing is sent then).
+    /// Before sending an edited message: goes back to before the original, which stays as a
+    /// version beside it. Returns false if that failed (nothing is sent then).
     pub(crate) fn apply_pending_edit(&mut self, cx: &mut Context<Self>) -> bool {
         let (Some(id), Some(chat)) = (self.editing.take(), self.current) else {
             return true;
         };
-        if let Err(e) = self.db.truncate_chat(chat, id) {
+        if let Err(e) = self.db.rewind_chat(chat, id) {
             self.notice = format!("Could not edit the message: {e}");
             cx.notify();
             return false;
         }
         self.messages.retain(|m| m.id < id);
+        self.read_versions();
         true
     }
 
-    /// Runs the last message again in place of its reply, on the account picked now. Files
-    /// the agent changed are left as they are (undo them from the changes panel).
+    /// Runs the last message again, on the account picked now. The reply stays as another
+    /// version, and files the agent changed are left as they are.
     pub(crate) fn regenerate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(chat), None) = (self.current, self.run_here()) else {
             return;
@@ -128,19 +129,24 @@ impl Workbench {
         let Some(user) = self.messages.iter().rposition(|m| m.role == Role::User) else {
             return;
         };
-        let Some(account) = self.selected else {
-            self.notice = "Pick an account first.".into();
+        let ready = |id: &i64| {
+            let row = self.accounts.iter().find(|r| r.account.id == *id);
+            row.is_some_and(|r| r.status == super::Status::Ready)
+        };
+        let Some(account) = self.selected.filter(ready) else {
+            self.notice = "Pick an account that is signed in first.".into();
             cx.notify();
             return;
         };
         // Everything after the question: the reply and its tool lines.
         if let Some(first) = self.messages.get(user + 1).map(|m| m.id) {
-            if let Err(e) = self.db.truncate_chat(chat, first) {
-                self.notice = format!("Could not remove the old reply: {e}");
+            if let Err(e) = self.db.rewind_chat(chat, first) {
+                self.notice = format!("Could not go back to the message: {e}");
                 cx.notify();
                 return;
             }
             self.messages.truncate(user + 1);
+            self.read_versions();
         }
         self.retry_on(account, window, cx);
     }

@@ -319,6 +319,7 @@ pub const DEFS: &[Def] = &[
     },
     b("show_tool_calls", "Chat and agent", "Show tool calls", "List the files the agent read and the commands it ran in the conversation. Click one to see all of it.", true),
     b("keep_tool_output", "Chat and agent", "Keep what tools returned", "Stores the output of commands, the files the agent read and its thinking with the chat on this computer, so you can open them later too. The oldest go once it is more than 200 MB. Off keeps only one line per tool call.", true),
+    b("keep_file_versions", "Chat and agent", "Keep earlier versions of files", "Stores what files held before and after each reply on this computer, so you can put them back to how they were at any message. The oldest go once it is more than 200 MB. Does not cover folders on a server.", true),
     b("agent_todos", "Chat and agent", "To-do list of the agent", "Lets Claude keep a to-do list for bigger tasks and shows it above the message box. It costs a few extra tokens per reply.", true),
     b("notify_replies", "Chat and agent", "Notify when a chat needs you", "Shows a system notification when a chat finishes, fails or waits for your OK while another window is in front. It shows the chat's name, not the reply. Click it to go to the chat.", true),
     b("notify_sound", "Chat and agent", "Sound with the notification", "Also plays the system's alert sound.", false),

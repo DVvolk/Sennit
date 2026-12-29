@@ -35,6 +35,8 @@ Working notes on where the project is going. Not a promise.
 - The output of a command appears when it is done, not while it runs: the CLIs do not send it earlier. The to-do list is Claude only.
 - "Apply" on a code block needs something in the file that looks like the block. New code goes in with "Insert at cursor".
 - In a folder on a server, `@` does not list files or folders. Finding functions and types with `@` needs a running language server.
+- Putting files back covers replies from now on, not older ones, and not folders on a server. Files over 512 KB are not kept. Outside git, and for files git ignores, only what the CLI reported counts. If the app crashes during a reply, that reply's files are not recorded. Going back to before a message you sent while a reply was running leaves what that reply changed.
+- Searching all chats also finds text in versions that are not on screen, without saying so.
 - Cursor allows one login per machine (it keeps it in the system keyring), so one Cursor account.
 - By default Claude runs commands without asking; deleting is always asked (optionally also each account's first command on a PC). Cursor and Codex cannot ask for permission during a reply. Claude can, except in the assistant on screen, in a chat started with its own `--settings`, and with an older Claude Code: there the app asks after the reply and then resumes the session.
 - Release binaries are large (~58 MB) mostly because of tree-sitter grammars and the GPU stack.
