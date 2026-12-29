@@ -935,12 +935,7 @@ impl Workbench {
             cx.notify();
             return;
         }
-        let mut rules = Vec::new();
-        for d in &p.denials {
-            if lasting_rules_for(choice, d).is_empty() {
-                rules.push(d.once_rule());
-            }
-        }
+        let mut rules = rules_for_turn(choice, &p.denials);
         rules.retain(|r| !is_pane_rule(r) || self.is_rule_of_given(chat_id, r));
         self.remember_choice(chat_id, choice, &p.denials, p.account.id, window, cx);
         if p.worked_around && choice != Approval::Once {
@@ -1797,6 +1792,16 @@ fn lasting_rules_for(choice: Approval, d: &agents::Denial) -> Vec<String> {
     }
 }
 
+/// Rules for the turn that follows an answer, for what the saved ones do not cover. Those for a
+/// pane always: a program that is not in the list has no saved ones.
+fn rules_for_turn(choice: Approval, denials: &[agents::Denial]) -> Vec<String> {
+    denials
+        .iter()
+        .filter(|d| lasting_rules_for(choice, d).is_empty() || is_pane_rule(&d.once_rule()))
+        .map(|d| d.once_rule())
+        .collect()
+}
+
 /// What the bar says about a call the agent waits with.
 pub(crate) fn question_title(call: &agents::Denial, account: &str, first_command: bool) -> String {
     if call.is_removal() {
@@ -1997,6 +2002,20 @@ mod tests {
         assert!(refused_again(&[again], &[a, b]));
         assert!(!refused_again(&[denial("1", "make")], &[]));
         assert!(!refused_again(&[], &[]));
+    }
+
+    #[core::prelude::v1::test]
+    fn every_yes_to_a_tool_of_a_pane_counts_for_the_turn_that_follows() {
+        let tool = |name: &str| agents::Denial {
+            tool: name.into(),
+            detail: String::new(),
+            tool_use_id: String::new(),
+        };
+        let calls = [tool("mcp__pane-map__look"), tool("mcp__github__list")];
+        let both = ["mcp__pane-map__look", "mcp__github__list"];
+        assert_eq!(rules_for_turn(Approval::Once, &calls), both);
+        assert_eq!(rules_for_turn(Approval::Everything, &calls), both);
+        assert_eq!(rules_for_turn(Approval::Always, &calls), both[..1]);
     }
 
     #[core::prelude::v1::test]
