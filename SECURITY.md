@@ -28,14 +28,19 @@ acknowledgement within a few days. Until a fix is released please keep details p
   permission dialogs is in scope. That a page on screen can try to mislead the model is a known risk
   of any such tool: the app warns about it and does not claim to prevent it.
 - **Git import** (skills, extensions) clones with hooks and unusual transports disabled.
+- **Downloads**: updates, language servers and the speech model. Each is fetched only after the user asks for
+  it. An update needs a valid signature from the project's release key and a matching checksum; the speech
+  model and language servers fetched as a file must match a SHA-256 built into the app, and those from npm are
+  installed with install scripts off. Getting around any of this is in scope.
 
 ## Releases and updates
 
 Releases are built by the workflow in `.github/workflows/release.yml` from a version tag, published
-as a draft that a maintainer reviews, and come with `SHA256SUMS` and GitHub build-provenance
-attestations (`gh attestation verify <file> --repo <owner>/<repo>`). The app never updates itself.
-The optional update check reports only the existence of a newer release and opens its GitHub page;
-it rejects any link outside the project's repository. Code signing for Windows and macOS is planned
+as a draft that a maintainer reviews, and come with `SHA256SUMS`, its signature and GitHub build-provenance
+attestations (`gh attestation verify <file> --repo <owner>/<repo>`). The app never updates by itself.
+The optional check at startup only reports that a newer release exists. An update is downloaded and installed
+only when the user presses "Check for updates" or "Update now", and only if the signature on `SHA256SUMS` and the
+file's checksum verify. Links outside the project's repository are rejected. See [docs/RELEASING.md](docs/RELEASING.md). Code signing for Windows and macOS is planned
 but not in place yet.
 
 ## Out of scope
@@ -47,4 +52,4 @@ but not in place yet.
 
 ## Supported versions
 
-The project is pre-1.0: only the latest commit on the default branch is supported.
+The project is pre-1.0: only the latest release is supported, and fixes go into the next one.

@@ -10,6 +10,9 @@ rustup show            # installs the pinned nightly from rust-toolchain.toml
 cargo run -p ui
 ```
 
+You also need a C++ compiler, CMake and, on Linux, some system packages:
+[Build and run](docs/GUIDE.md#build-and-run) lists them per system.
+
 Before you open a pull request, these must pass:
 
 ```sh
@@ -33,9 +36,16 @@ The architecture rules in [CLAUDE.md](CLAUDE.md) are binding, in short:
 - **Extensions run only in the WebAssembly sandbox.** The install-time checks and the integrity
   re-check are security boundaries: keep them strict and tested.
 - No `unwrap()`/`expect()` outside tests; public items in `store` and `agents` get doc comments;
-  no hardcoded colors outside `theme.rs`; keep dependencies minimal and justify new ones.
+  no hardcoded colors, they come from the theme (`crates/ui/assets/theme.json` and `themes.json`); keep dependencies minimal and justify new ones.
 - Code must stay portable: no `std::os::unix` or hardcoded `/tmp`, `$HOME`, `/bin/sh` outside a
   `cfg` guard; use `std::env::home_dir()` and `std::env::temp_dir()`; build paths with `Path`.
+
+## Docs and commits
+
+- Update the docs your change touches; the table "Where things go" in [CLAUDE.md](CLAUDE.md) says which.
+- Commit messages: a plain sentence saying what changes for the user, details in the body. No AI
+  co-author lines.
+- Leave the version number, tags and release notes to the maintainer.
 
 ## Tests and fixtures
 

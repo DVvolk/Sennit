@@ -75,8 +75,8 @@ Work and personal account? Switch whenever you like and carry on in the same cha
 Windows and macOS warn you the first time, because the app isn't signed yet.
 [Here is how to open it](docs/GUIDE.md#install), along with other ways to install.
 
-> **Sennit is young.** It is used every day on Linux. The Windows and macOS versions pass the automatic tests, but
-> we haven't run them by hand yet. If you try one, [tell us how it went](https://github.com/NotExenis/Sennit/issues)!
+> **Sennit is young.** It is used every day on Linux. The Windows and macOS versions work too, but
+> get much less use. If you try one, [tell us how it went](https://github.com/NotExenis/Sennit/issues)!
 
 ## Private by design
 

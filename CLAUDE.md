@@ -8,7 +8,7 @@ Guidance for AI coding assistants (and humans) working in this repository.
 
 Core constraint: **no API keys and no direct calls to vendor HTTP APIs.** All AI access goes through the vendors' official CLIs run as subprocesses, each with its own isolated config/auth directory per account.
 
-The app was called `claude-ide` up to 0.1.12. The old name stays only where existing installs need it (data folder, signing namespace, release file copies); do not use it for anything new.
+The app was called `claude-ide` up to 0.1.12. The old name stays only where existing installs need it (data folder, signing namespace, clean-up in the Windows installer); do not use it for anything new.
 
 ## Session workflow
 
