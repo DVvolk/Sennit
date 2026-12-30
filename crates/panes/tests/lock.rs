@@ -61,7 +61,16 @@ async fn a_locked_program_has_no_network_and_only_its_folders() {
         env: Vec::new(),
         hello: ToProgram::Shown,
         lock: Some(Lock {
-            read: vec![scratch.at("read")],
+            // A folder can be there twice, and written differently.
+            read: vec![
+                scratch.at("read"),
+                scratch.at("read"),
+                scratch
+                    .at("read")
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .into(),
+            ],
             write: vec![scratch.at("write")],
         }),
         tools: Some(tools.clone()),

@@ -151,7 +151,7 @@ mod system {
         let (appdata, local) = (env("APPDATA"), env("LOCALAPPDATA"));
         let own = folders_of(program, appdata.as_deref(), local.as_deref());
         let read = own.iter().chain(&lock.read).map(|f| (f, READ));
-        let mut capabilities = Vec::new();
+        let mut capabilities: Vec<Capability> = Vec::new();
         for (folder, access) in read.chain(lock.write.iter().map(|f| (f, WRITE))) {
             if !can_open(folder) {
                 let name = folder.display();
@@ -159,6 +159,12 @@ mod system {
                 continue;
             }
             let capability = Capability::new(folder, access)?;
+            // Windows starts nothing with the same one twice.
+            // SAFETY: both are valid SIDs.
+            let same = |c: &Capability| unsafe { EqualSid(c.sid(), capability.sid()) } != 0;
+            if capabilities.iter().any(same) {
+                continue;
+            }
             match open(folder, capability.sid(), access) {
                 Ok(()) => capabilities.push(capability),
                 // Those of Windows and of programs installed for all are open to every container.
