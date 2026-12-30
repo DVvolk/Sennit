@@ -319,7 +319,7 @@ table, a small tutor, anything it draws. Claude can get its tools too, so you bo
 - **Keyboard:** when a program that draws its own pane has the keyboard, Shift+Escape gives it back.
 
 - **No internet:** a pane program cannot use the network; Claude still can, and hands it what it needs. On Windows it can also only read its own
-  folder, the open project and folders you pick for it (**Choose folder** in the pane; Settings > Panes shows them). On Linux and macOS it can read and
+  folder, the open project and folders you pick for it (**Choose folder** in the pane, or **Allow** when Claude suggests one in the chat; Settings > Panes shows them). On Linux and macOS it can read and
   change your files, so add only what you trust.
 
 Not available in the Flatpak version. Used in the real app on Windows only so far. To write one, see [PANES.md](PANES.md).

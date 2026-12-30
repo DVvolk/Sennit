@@ -1,16 +1,16 @@
 //! Claude opens a program in the pane during its reply. The user is asked in the chat, unless they
-//! agreed to the command before and nothing else has to make room. Claude waits until the program is
-//! ready and then has its tools.
+//! agreed to the command before, nothing else has to make room and it gets no new folder. Claude waits
+//! until the program is ready and then has its tools.
 use super::super::chat::Approval;
 use super::super::Workbench;
 use super::card::{changed_elsewhere, name_for};
 use super::command::{command_now, shown_command};
 use super::servers::{other_servers, server_rule};
-use super::{made, rights, Spec};
+use super::{folders, made, rights, Spec};
 use crate::shape::Corners as _;
 use crate::widgets::banner;
 use ::panes::manifest::{hidden, server_name};
-use ::panes::{Saved, Source};
+use ::panes::{lock, Saved, Source};
 use agents::mcp::McpServer;
 use agents::{
     Answer, NewPane, PaneCall, PaneProgram, PaneWish, Question, RunRequest, PANES_SERVER,
@@ -19,6 +19,7 @@ use gpui_kit::component::button::*;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::Duration;
 use store::Provider;
 
@@ -36,6 +37,8 @@ struct Wish {
     ends: Option<String>,
     /// Claude wrote it, and its files are written after the yes.
     new: Option<NewPane>,
+    /// What it is to read from now on, by the names it has for them.
+    folders: Vec<(String, PathBuf)>,
 }
 
 impl Wish {
@@ -61,6 +64,8 @@ pub(crate) struct Openings {
     agreed: HashMap<String, Result<Vec<String>, String>>,
     /// Calls for which the CLI is being given the tools, by their ids.
     giving: HashMap<String, (PaneCall, McpServer)>,
+    /// The names of programs that got a folder. They have it once they are started again.
+    richer: Vec<String>,
     tasks: Vec<Task<()>>,
 }
 
@@ -176,12 +181,12 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let read = self.panes.programs.read(&self.db);
-        let name = match q.pane() {
+        let (name, folders) = match q.pane() {
             Some(PaneWish::Create(new)) => {
                 self.claude_wrote_pane(chat_id, q, new, read, window, cx);
                 return;
             }
-            Some(PaneWish::Open(name)) => name,
+            Some(PaneWish::Open { name, folders }) => (name, folders),
             None => return,
         };
         let program = self.panes.programs.find(&name).cloned();
@@ -195,12 +200,17 @@ impl Workbench {
             let wish = match program {
                 Ok(program) => {
                     let source = program.source.clone();
-                    let command = cx.background_spawn(async move { command_now(&source) });
-                    command.await.map(|command| Wish {
+                    let asked = program.clone();
+                    let looked = cx.background_spawn(async move {
+                        let command = command_now(&source)?;
+                        Ok((command, folders::suggested(&asked, folders)?))
+                    });
+                    looked.await.map(|(command, folders)| Wish {
                         program,
                         command,
                         ends: None,
                         new: None,
+                        folders,
                     })
                 }
                 Err(e) => Err(e),
@@ -241,6 +251,7 @@ impl Workbench {
             command,
             ends: None,
             new: Some(new),
+            folders: Vec::new(),
         });
         run.panes.looking.push(q.id.clone());
         self.pane_wish(chat_id, name, q, wish, window, cx);
@@ -267,7 +278,7 @@ impl Workbench {
         };
         run.panes.looking.remove(at);
         let agreed = match wish {
-            Ok(wish) if wish.is_new() || ends.is_some() => {
+            Ok(wish) if wish.is_new() || ends.is_some() || !wish.folders.is_empty() => {
                 run.panes.wishes.insert(q.id.clone(), Wish { ends, ..wish });
                 if let Some(news) = self.ask_user(chat_id, q, window, cx) {
                     self.notify_away(chat_id, news, window, cx);
@@ -328,6 +339,7 @@ impl Workbench {
         // The user may have agreed in the pane or another window meanwhile.
         let _ = self.panes.programs.read(&self.db);
         let now = self.panes.programs.find(&name);
+        let richer = (!wish.folders.is_empty()).then(|| name.clone());
         let saved = if !now.is_some_and(|s| s.is_approved(&wish.command)) {
             let mut program = wish.program.clone();
             program.approved = Some(wish.command.clone());
@@ -341,11 +353,16 @@ impl Workbench {
         } else {
             Ok(())
         };
+        let saved = match wish.folders.is_empty() {
+            true => saved,
+            false => saved.and_then(|()| self.give_folders(&name, wish.folders)),
+        };
         let sent = self.let_claude_open(chat_id, q, name, saved.map(|()| wish.command));
         // The new permission is no reason to start a run of its own for the next message.
         let setup = self.run_setup(chat_id, &account);
         if let Some(run) = self.runs.get_mut(&chat_id) {
             run.setup = setup;
+            run.panes.richer.extend(richer);
         }
         Some(sent)
     }
@@ -365,6 +382,10 @@ impl Workbench {
             // By everything it was called with: only what the user saw has a name.
             let made = run.panes.made.iter().position(|(m, _)| m == new);
             call.name = made.map_or_else(String::new, |i| run.panes.made.remove(i).1);
+        }
+        if run.panes.richer.contains(&call.name) {
+            run.panes.richer.retain(|n| *n != call.name);
+            call.restart = true;
         }
         // A rule of the project can let the call through without a question.
         let agreed = run.panes.agreed.remove(&call.name);
@@ -546,8 +567,38 @@ impl Workbench {
         let title = &wish.program.title;
         let title = match &wish.new {
             Some(_) => format!("Claude wrote “{title}” for the pane. Open it?"),
-            None => format!("Claude wants to open “{title}”. Allow it?"),
+            None if wish.is_new() || wish.folders.is_empty() => {
+                format!("Claude wants to open “{title}”. Allow it?")
+            }
+            None => format!("Let “{title}” read this?"),
         };
+        let folders = (!wish.folders.is_empty()).then(|| {
+            let line = |(id, folder): &(String, PathBuf)| {
+                div()
+                    .min_w_0()
+                    .text_color(theme.foreground)
+                    .child(format!("{id}: {}", folder.display()))
+            };
+            let what = if lock::LIMITS_FILES {
+                "It can read everything in there, change nothing and has no internet."
+            } else {
+                "It has no internet."
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .children(wish.folders.iter().map(line))
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!(
+                            "{what} It is remembered. You can take it away under Settings > Panes."
+                        )),
+                )
+        });
         let new = wish.new.as_ref().map(|new| {
             let purpose: String = new
                 .purpose
@@ -603,11 +654,15 @@ impl Workbench {
                 .label(label)
                 .on_click(cx.listener(move |this, _, w, cx| this.answer_question(choice, w, cx)))
         };
+        let allow = match wish.is_new() || ends.is_some() || wish.folders.is_empty() {
+            true => "Allow and open",
+            false => "Allow",
+        };
         let buttons = div()
             .flex()
             .flex_wrap()
             .gap_1p5()
-            .child(answer("pane-open", "Allow and open", Approval::Once, cx).primary())
+            .child(answer("pane-open", allow, Approval::Once, cx).primary())
             .child(answer("pane-no", "No", Approval::Deny, cx).danger());
         Some(
             banner(title, theme.warning)
@@ -616,6 +671,7 @@ impl Workbench {
                 .gap_1p5()
                 .children(new)
                 .children(details)
+                .children(folders)
                 .children(ends)
                 .child(buttons)
                 .into_any_element(),
@@ -690,6 +746,7 @@ mod tests {
             command: vec!["lab".into()],
             ends: None,
             new: None,
+            folders: Vec::new(),
         };
         assert!(wish.is_new());
         wish.program.approved = Some(vec!["lab".into()]);

@@ -217,6 +217,8 @@ The same goes for packages: install them before.
 - **`pick_folder`** asks the user for a folder that is elsewhere, such as one with market data. The program is started
   again and has it in `folders` of `hello`, under the same `id`. The user sees the folders in the settings and can take them
   away. Whole drives and the user's own folder are refused.
+- **Claude can suggest a folder** when it opens the program (`folders` of its tool `open`, by the same `id`). The user sees the real path in the
+  chat and has to agree. So write the `id` where Claude reads it, such as in what a tool returns while the folder is missing.
 - **Its own folder** is the one with the `pane.toml`, all of an extension, or for a command added by hand the folders of the files it names.
 - **A project that is a whole drive or the user's own folder** is not opened to it on Windows. The program then works in `data_dir`.
 - **The access lists of these folders** get an entry on Windows that lets only this kind of program in. It stays there. Adding it takes up to a minute for a big folder, once. A file that
@@ -276,8 +278,8 @@ changes or the program is removed. It can be taken back under Settings, in the l
 
 **Claude can open the program itself.** It is told the title of every program in the list, so choose one that
 says what the program is for ("Backtest lab" rather than "Lab"). Asked about a backtest, Claude opens it
-in the same reply. The user is asked in the chat the first time, when the command changed, and when another
-program has to end for it.
+in the same reply. The user is asked in the chat the first time, when the command changed, when another
+program has to end for it, and when Claude suggests a folder for it.
 
 **Claude can also write a program.** It is told when a pane helps, reads a guide first
 (`guide.md` of the extension Panes in `pane-sdk`, and `drawing.md` for programs that move) and hands over a title, a sentence for the user and one Python file. The

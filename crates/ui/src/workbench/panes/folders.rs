@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 /// The most folders a program can ask for.
 const MOST: usize = 10;
 const MAX_NAME: usize = 60;
+const TOO_MUCH: &str = "has too much in it, such as a whole drive. Pick one inside.";
 
 /// Where a program itself is.
 pub(super) fn own(spec: &Spec) -> Vec<PathBuf> {
@@ -60,7 +61,66 @@ fn check_name(program: &Saved, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The folders Claude suggests for a program, without those it has. The paths are the real ones, as the
+/// user decides by them. Looks at the disk: for worker threads.
+pub(super) fn suggested(
+    program: &Saved,
+    folders: Vec<(String, String)>,
+) -> Result<Vec<(String, PathBuf)>, String> {
+    let mut program = program.clone();
+    let mut new = Vec::new();
+    for (id, path) in folders {
+        check_name(&program, &id)?;
+        let folder = real_folder(&path)?;
+        if program.folders.get(&id) != Some(&folder) {
+            program.folders.insert(id.clone(), folder.clone());
+            new.push((id, folder));
+        }
+    }
+    Ok(new)
+}
+
+fn real_folder(path: &str) -> Result<PathBuf, String> {
+    // Only looking at a folder on a server can already sign the user in there.
+    let on_server = |p: &str| p.starts_with("\\\\") || p.starts_with("//");
+    if path.chars().any(manifest::hidden) || on_server(path) || !Path::new(path).is_absolute() {
+        return Err(format!(
+            "“{}” is not the full path of a folder on this computer.",
+            path.escape_debug()
+        ));
+    }
+    let real = Path::new(path).canonicalize().ok().filter(|p| p.is_dir());
+    let real = real.ok_or_else(|| format!("There is no folder {path}."))?;
+    if !lock::can_open(&real) {
+        return Err(format!("{path} {TOO_MUCH}"));
+    }
+    let shown = real.to_str().ok_or("The path is not Unicode.")?;
+    // Windows writes real paths as `\\?\C:\…`.
+    let shown = shown.strip_prefix(r"\\?\").unwrap_or(shown);
+    if shown.chars().any(manifest::hidden) || shown.starts_with("UNC\\") {
+        return Err(format!("{path} leads to a folder that cannot be used."));
+    }
+    Ok(shown.into())
+}
+
 impl Workbench {
+    /// The user agreed to the folders Claude suggested.
+    pub(super) fn give_folders(
+        &mut self,
+        name: &str,
+        folders: Vec<(String, PathBuf)>,
+    ) -> Result<(), String> {
+        self.change_programs(|list| {
+            let program = list.iter_mut().find(|s| s.name == name);
+            let program = program.ok_or("The program is no longer in the list.")?;
+            for (id, folder) in folders {
+                check_name(program, &id)?;
+                program.folders.insert(id, folder);
+            }
+            Ok(())
+        })
+    }
+
     /// The program asks for a folder: the user picks one, or none.
     pub(super) fn pick_pane_folder(
         &mut self,
@@ -95,9 +155,8 @@ impl Workbench {
                 if fits {
                     this.set_pane_folder(&name, id, Some(folder), window, cx);
                 } else {
-                    let text =
-                        "This folder has too much in it, such as a whole drive. Pick one inside.";
-                    this.panes.send(ToProgram::Error { text: text.into() });
+                    let text = format!("This folder {TOO_MUCH}");
+                    this.panes.send(ToProgram::Error { text });
                 }
             })
             .ok();
@@ -152,9 +211,8 @@ mod tests {
         assert_eq!(named(&given).collect::<Vec<_>>(), [here, &dir]);
     }
 
-    #[core::prelude::v1::test]
-    fn names_of_folders_can_be_read() {
-        let mut program = Saved {
+    fn lab() -> Saved {
+        Saved {
             name: "lab".into(),
             title: "Lab".into(),
             source: Source::Command(Vec::new()),
@@ -162,7 +220,51 @@ mod tests {
             approved: None,
             project: None,
             folders: Default::default(),
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn claude_suggests_real_folders_only() {
+        let temp = std::env::temp_dir().join(format!("sennit-suggest-{}", std::process::id()));
+        let (data, file) = (temp.join("data"), temp.join("file"));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(&file, "").unwrap();
+        let ask = |program: &Saved, path: &str| {
+            suggested(program, vec![("Market data".into(), path.into())])
         };
+        let mut program = lab();
+        // Shown as it is, not by the way it was written.
+        let around = temp.join("data").join("..").join("data");
+        let new = ask(&program, around.to_str().unwrap()).unwrap();
+        let [(id, folder)] = &new[..] else {
+            panic!("{new:?}");
+        };
+        assert_eq!(id, "Market data");
+        assert!(folder.is_absolute() && folder.ends_with("data"));
+        assert!(!folder.to_str().unwrap().contains(".."));
+        assert!(!folder.to_str().unwrap().starts_with(r"\\"));
+        // Nothing to ask about when it has it.
+        program.folders.insert(id.clone(), folder.clone());
+        assert_eq!(ask(&program, data.to_str().unwrap()), Ok(vec![]));
+
+        let root = temp.ancestors().last().unwrap();
+        let gone = temp.join("gone");
+        for bad in [root, &file, &gone, Path::new("data"), Path::new("")] {
+            assert!(ask(&program, bad.to_str().unwrap()).is_err(), "{bad:?}");
+        }
+        for bad in [r"\\server\share", "//server/share", "/a\u{202e}b"] {
+            let why = ask(&program, bad).unwrap_err();
+            assert!(why.contains("not the full path") && !why.contains('\u{202e}'));
+        }
+        assert!(suggested(&program, vec![("".into(), data.to_str().unwrap().into())]).is_err());
+        let many = (0..=MOST).map(|i| (i.to_string(), data.to_str().unwrap().to_owned()));
+        assert!(suggested(&lab(), many.collect()).is_err());
+        std::fs::remove_dir_all(&temp).unwrap();
+    }
+
+    #[core::prelude::v1::test]
+    fn names_of_folders_can_be_read() {
+        let mut program = lab();
         assert!(check_name(&program, "Market data").is_ok());
         for bad in ["", " ", "a\u{202e}b", "a\nb", &"x".repeat(MAX_NAME + 1)] {
             assert!(check_name(&program, bad).is_err(), "{bad:?}");

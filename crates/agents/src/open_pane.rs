@@ -58,9 +58,28 @@ impl NewPane {
 /// What the agent asks the user for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PaneWish {
-    /// The program with this name.
-    Open(String),
+    /// The program with this name. `folders`: what it is to read elsewhere, by the names it has for them.
+    Open {
+        name: String,
+        folders: Vec<(String, String)>,
+    },
     Create(NewPane),
+}
+
+impl PaneWish {
+    pub(crate) fn open(input: &Value) -> Self {
+        // What is no text is kept as it is, to be refused with a reason.
+        let path = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+        let folders = match &input["folders"] {
+            Value::Null => Vec::new(),
+            Value::Object(map) => map.iter().map(|(id, v)| (id.clone(), path(v))).collect(),
+            other => vec![(String::new(), path(other))],
+        };
+        Self::Open {
+            name: text(input, "name"),
+            folders,
+        }
+    }
 }
 
 pub(crate) fn text(input: &Value, field: &str) -> String {
@@ -174,6 +193,11 @@ pub(crate) fn parse_request(v: &Value, offer: &PaneOffer) -> Option<AgentEvent> 
                 "properties": {
                     "name": { "type": "string", "description": "The name of the program, such as backtest-lab" },
                     "restart": { "type": "boolean", "description": "Starts it again if it is open. For after its files were changed. What it shows and has not saved is lost." },
+                    "folders": {
+                        "type": "object",
+                        "additionalProperties": { "type": "string" },
+                        "description": "Folders elsewhere for it to read, as full paths by the names the program has for them, such as {\"Market data\": \"D:/data\"}. When it lacks one and you know or can find where that is, give it here instead of sending the user to look for it. The user is asked, and it is remembered.",
+                    },
                 },
                 "required": ["name"],
             },
@@ -351,6 +375,20 @@ mod tests {
             json!({ "id": 2, "method": "prompts/list" }),
         )));
         assert!(other["response"]["response"]["mcp_response"]["error"].is_object());
+    }
+
+    #[test]
+    fn folders_are_read_as_they_were_given() {
+        let folders = |v: Value| match PaneWish::open(&json!({ "name": "lab", "folders": v })) {
+            PaneWish::Open { name, folders } if name == "lab" => folders,
+            w => panic!("{w:?}"),
+        };
+        let one = |id: &str, path: &str| vec![(id.to_owned(), path.to_owned())];
+        assert_eq!(folders(json!({ "Data": "/d" })), one("Data", "/d"));
+        assert!(folders(Value::Null).is_empty());
+        // Nothing is dropped without a word: these are refused later.
+        assert_eq!(folders(json!({ "Data": 1 })), one("Data", "1"));
+        assert_eq!(folders(json!("/d")), one("", "/d"));
     }
 
     #[test]

@@ -442,7 +442,7 @@ impl Question {
     /// What the agent wants to have in the pane, if that is the question.
     pub fn pane(&self) -> Option<PaneWish> {
         match self.call.tool.as_str() {
-            open_pane::TOOL => Some(PaneWish::Open(open_pane::text(&self.input, "name"))),
+            open_pane::TOOL => Some(PaneWish::open(&self.input)),
             open_pane::CREATE_TOOL => Some(PaneWish::Create(NewPane::read(&self.input))),
             _ => None,
         }

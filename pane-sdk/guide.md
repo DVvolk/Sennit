@@ -61,7 +61,7 @@ Only here:
 - `st.tests("python -m unittest -v")` runs the project's tests and shows each, failed first, with the reason. It needs output that names each test: unittest, pytest, Go (all with `-v`), Rust, TAP, Jest (`--verbose`), Vitest (`--reporter=verbose`).
 - `st.checks([(passed, cell, cell, ...)], columns=[...])`: your own cases in the same way; `passed` is True, False or None for not run. Returns the one that was clicked, or None.
 - `st.tests(log="file")`: the same from a file with what such a command printed.
-- `st.folder("Market data")`: a folder elsewhere, once the user picked it, else None.
+- `st.folder("Market data")`: a folder elsewhere, once the user picked it, else None. If you know where it is, call `open` with `folders={"Market data": path}`: the user only has to agree.
 - `st.load("old.py")`: another version of a file as a module, to compare with. `st.run(command)`: as `subprocess.run`, remembered until a file changes.
 - `st.watch(paths)`: files in the project that Python opens, and its code, are noticed when they change. Name the rest: files elsewhere, databases, and data that only a command reads.
 - `st.heatmap(rows, x, y, mark=(row, column), middle=0)`, `st.hist_chart(values, mark={"yours": 110})`. `st.image(list, captions, columns=6, on_select="rerun")` returns the number of the clicked picture; for a single picture, the place.
