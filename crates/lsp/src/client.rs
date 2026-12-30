@@ -600,7 +600,7 @@ fn client_capabilities() -> Value {
             "synchronization": { "didSave": true, "dynamicRegistration": false },
             "completion": {
                 "completionItem": {
-                    "snippetSupport": false,
+                    "snippetSupport": true,
                     "documentationFormat": ["markdown", "plaintext"],
                 },
                 "contextSupport": true,

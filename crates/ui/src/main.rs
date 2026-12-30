@@ -7,6 +7,7 @@ mod agent_view;
 mod apply_code;
 mod attempts;
 mod bars;
+mod basics;
 mod brand;
 mod bridge;
 mod chat_times;

@@ -20,7 +20,10 @@ Language servers (rust-analyzer, clangd, pyright, typescript-language-server,
 gopls, intelephense or phpactor for PHP, and others) give problems, completion, hover, go to definition, find references, rename,
 quick fixes (Ctrl+.), parameter hints while you type a call, an outline of the file (Ctrl+Shift+O)
 and a search for any function or type in the project (Ctrl+T). Install them on the Extensions page, or click the server's name
-in the status bar; one that is on your `PATH` already works by itself. Also: split editor (Ctrl+\: the file shows in both halves, each with its own cursor and scroll position; click another tab for another file on the left), Markdown preview, format document (rustfmt, prettier, ruff, Pint or Mago for PHP...),
+in the status bar; one that is on your `PATH` already works by itself. The list of suggestions shows the description of the selected
+one next to it (scroll it with the mouse wheel). It also offers whole blocks, such as a function, class or loop, in Rust, Python, JavaScript,
+TypeScript, Go, C, C++, Java, C#, PHP and shell scripts, with or without a language server: type `def`, `fn` or `for`, press Enter, and use Tab to go from one place to fill in
+to the next. These are fixed templates and cost no tokens. Also: split editor (Ctrl+\: the file shows in both halves, each with its own cursor and scroll position; click another tab for another file on the left), Markdown preview, format document (rustfmt, prettier, ruff, Pint or Mago for PHP...),
 multiple cursors with Ctrl+D, go to line, toggle comment, and move, duplicate or delete lines.
 Early support for [Rattle](https://github.com/anthropics/rattle), Anthropic's verified language: `.rt` files and
 their AnTT proofs (`.antt`) are highlighted, and with `antt` on your `PATH` its language server shows problems,
@@ -319,14 +322,14 @@ the permissions you approve. See [docs/EXTENSIONS.md](EXTENSIONS.md).
 
 | | Linux | Windows | macOS |
 |---|---|---|---|
-| Editor, chat, terminal, skills, extensions | mostly tested (developed here) | builds; **untested** | builds; **untested** |
+| Editor, chat, terminal, skills, extensions | used every day (developed here) | yes, less used | yes, less used |
 | Claude CLI | yes | yes (native installer) | yes |
 | Cursor CLI | yes | **no** (Cursor ships no Windows CLI) | yes |
-| OpenAI Codex CLI (ChatGPT sign-in) | yes (**not yet tried with a real account**) | OpenAI calls native Windows experimental | yes |
+| OpenAI Codex CLI (ChatGPT sign-in) | yes | OpenAI calls native Windows experimental | yes |
 | SSH remote (files, search, terminal) | yes | yes, **key/agent logins only** (OpenSSH for Windows cannot share a connection) | yes |
 | AI on remote folders (`sshfs`) | yes | no | needs macFUSE (untested) |
 
-Windows and macOS are the next focus. If you try one, bug reports with details are very welcome.
+Sennit is developed on Linux. If you use it on Windows or macOS, bug reports with details are very welcome.
 
 ## Install
 
@@ -350,11 +353,11 @@ file against `SHA256SUMS`; releases also carry GitHub build-provenance attestati
 - **Linux**: `sennit-<version>-x86_64.AppImage`. `chmod +x` it
   and run it. For the icon in your taskbar, run it once from the AppImage menu entry of your
   launcher or use `packaging/linux/install-desktop.sh`.
-- **Windows** (**untested**, please report what breaks): `sennit-<version>-windows-x64-setup.exe`
+- **Windows**: `sennit-<version>-windows-x64-setup.exe`
   (installs for your user, no administrator rights). The builds are **not code-signed yet**, so
   Windows SmartScreen will warn ("unrecognized app"): choose *More info* -> *Run anyway*, or build from
   source.
-- **macOS** (**untested**, please report what breaks; macOS 11 or newer, Apple Silicon and Intel):
+- **macOS** (macOS 11 or newer, Apple Silicon and Intel):
   `sennit-<version>-macos-universal.dmg`. Open it and drag Sennit to Applications. The app is
   **not signed with an Apple Developer ID or notarized yet**, so macOS blocks the first launch: open it
   once, then choose *System Settings -> Privacy & Security -> Open Anyway*.
@@ -369,7 +372,8 @@ Checking only reports that a newer release exists.
 If one exists, **Update now** downloads it, but installs it only if the release's `SHA256SUMS` carry
 a valid signature from the project's release key (built into the app) and the download matches its
 checksum; otherwise it is discarded and your installed copy is untouched. It works for the AppImage
-(replaced in place, then "Restart now") and on Windows (runs the verified installer). Other installs
+(replaced in place, then "Restart now"), on Windows (runs the verified installer) and on macOS (the app is swapped
+and restarted; move it to Applications first). Other installs
 get a link to the release page. After an update, Sennit shows the bigger changes once; Settings -> About
 shows them again. They are part of the app, so nothing is fetched for it. Details and the maintainer setup: [docs/RELEASING.md](RELEASING.md).
 

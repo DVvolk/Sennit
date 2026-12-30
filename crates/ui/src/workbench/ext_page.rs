@@ -1,6 +1,7 @@
 //! Extensions in the app: installing (with a review of what the checks found), loading what
 //! enabled extensions contribute (themes, snippets, completions, hover, definitions, commands), and the page.
 use super::market::{matches, Show};
+use super::suggestions::Suggest;
 use super::{Screen, Workbench};
 use crate::bridge;
 use crate::ext_completions::ExtCompletions;
@@ -231,6 +232,7 @@ impl Workbench {
             .cloned()
             .unwrap_or_default();
         snippets.extend(self.ext.snippets.get("*").cloned().unwrap_or_default());
+        let basics = crate::basics::of(&language);
         let source = |languages: fn(&ExtModule) -> &Vec<String>| {
             let mods = self.ext.modules.iter();
             let mods: Vec<&ExtModule> = mods
@@ -250,17 +252,24 @@ impl Workbench {
         self.install_code_info(editor, path, some(hover), some(definitions), cx);
         let completions = source(|m| &m.completions);
         let provider: Option<Rc<dyn gpui_kit::component::input::CompletionProvider>> =
-            if snippets.is_empty() && completions.modules.is_empty() {
+            if snippets.is_empty() && basics.is_empty() && completions.modules.is_empty() {
                 None
             } else {
                 Some(Rc::new(ExtCompletions {
                     source: completions,
                     snippets,
+                    basics,
                     editor: editor.entity_id(),
                     offers: self.snippets.offers.clone(),
                 }))
             };
-        let provider = self.completion_hook(path, provider);
+        let provider = self.completion_hook(path, provider).map(|from| {
+            Rc::new(Suggest {
+                from,
+                wb: cx.entity().downgrade(),
+                editor: editor.downgrade(),
+            }) as Rc<dyn gpui_kit::component::input::CompletionProvider>
+        });
         editor.update(cx, |e, _| e.lsp_mut().completion_provider = provider);
     }
 

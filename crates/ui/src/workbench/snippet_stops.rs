@@ -289,7 +289,7 @@ impl Workbench {
             return;
         };
         let e = editor.read(cx);
-        let open = e.completion_menu_state().open || e.code_action_menu_state().open;
+        let open = self.suggestions.is_some() || e.code_action_menu_state().open;
         if !open && self.hints.is_none() {
             self.snippets.active = None;
         }

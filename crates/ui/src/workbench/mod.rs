@@ -61,6 +61,7 @@ pub(crate) use lsp_glue::{FindReferences, QuickFix, RenameSymbol, ShowProblems};
 mod appearance;
 mod rail;
 mod signature;
+mod suggestions;
 pub(crate) use appearance::ResetAppearance;
 pub(crate) use blame::ToggleBlame;
 pub(crate) use rail::ToggleRail;
@@ -661,6 +662,8 @@ pub struct Workbench {
     pub(crate) blame: blame::BlameState,
     /// Parameter hints at the cursor, while it is inside a call.
     pub(crate) hints: Option<signature::Hints>,
+    /// The list of suggestions, while it is open.
+    suggestions: Option<suggestions::Suggestions>,
     /// Snippets on offer, and the tab stops of the one just inserted.
     snippets: snippet_stops::SnippetState,
     /// When each pop-up message first showed (for the auto-dismiss).
@@ -1289,6 +1292,7 @@ impl Workbench {
             save_as: None,
             blame: Default::default(),
             hints: None,
+            suggestions: None,
             snippets: Default::default(),
             toast_since: Vec::new(),
             tabs: Vec::new(),
@@ -1791,6 +1795,7 @@ impl Render for Workbench {
         let root = div().id("workbench").key_context("Workbench");
         let root = editor_cmds::register(root, cx);
         let root = snippet_stops::register(root, cx);
+        let root = suggestions::register(root, cx);
         let root = save_as::register(root, cx);
         let root = blame::register(root, cx);
         let root = zen::register(root, cx);
@@ -1965,6 +1970,7 @@ impl Render for Workbench {
         .children(self.view_rename_box(cx))
         .children(self.view_save_as(cx))
         .children(self.view_hints(window, cx))
+        .children(self.view_suggestions(window, cx))
         .children(self.dev_search_preview(cx))
         .children(self.view_model_picker(window, cx))
         .children(self.view_remote_dialog(window, cx))

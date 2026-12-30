@@ -1,4 +1,5 @@
-//! Code completion from extensions: their snippets plus whatever their WASM modules offer.
+//! Code completion from extensions (their snippets plus whatever their WASM modules offer) and the
+//! app's own code blocks (`basics`).
 use crate::bridge;
 use crate::ext_info::ExtSource;
 use crate::workbench::{Offer, Offers};
@@ -15,6 +16,8 @@ pub struct ExtCompletions {
     /// The extensions whose modules complete for this language, and the file.
     pub source: ExtSource,
     pub snippets: Vec<Snippet>,
+    /// The app's own, left out where something else has the same name.
+    pub basics: Vec<Snippet>,
     pub editor: EntityId,
     /// Where offered snippets are noted, for their tab stops.
     pub offers: Offers,
@@ -32,6 +35,12 @@ pub fn word_before(text: &str, offset: usize) -> (usize, String) {
     (start, head[start..].to_string())
 }
 
+/// Whether a word behind `before` stands on its own, and is not a member of something
+/// (`a.b`, `a->b`, `a::b`), where a loop or a function makes no sense.
+fn starts_a_name(before: &str) -> bool {
+    ![".", "->", "::"].iter().any(|s| before.ends_with(s))
+}
+
 /// Snippets whose prefix starts with what was typed (case-insensitive). Nothing typed: none.
 pub fn matching_snippets<'a>(snippets: &'a [Snippet], typed: &str) -> Vec<&'a Snippet> {
     if typed.is_empty() {
@@ -42,6 +51,26 @@ pub fn matching_snippets<'a>(snippets: &'a [Snippet], typed: &str) -> Vec<&'a Sn
         .iter()
         .filter(|s| s.prefix.to_lowercase().starts_with(&t) && s.prefix.len() >= typed.len())
         .collect()
+}
+
+/// Marks the app's own code blocks in a list.
+const BASIC: &str = "basic";
+
+pub fn is_basic(item: &CompletionItem) -> bool {
+    item.data.as_ref().is_some_and(|d| d == BASIC)
+}
+
+/// A code block's text as its description.
+fn shown_code(language: &str, code: &str) -> lsp_types::Documentation {
+    // Longer than any fence in the code, which so cannot end it.
+    let mut fence = String::from("```");
+    while code.contains(&fence) {
+        fence.push('`');
+    }
+    lsp_types::Documentation::MarkupContent(lsp_types::MarkupContent {
+        kind: lsp_types::MarkupKind::Markdown,
+        value: format!("{fence}{language}\n{code}\n{fence}"),
+    })
 }
 
 fn kind_of(k: Option<&str>) -> CompletionItemKind {
@@ -84,9 +113,16 @@ impl gpui_kit::component::input::CompletionProvider for ExtCompletions {
                 character: end,
             },
         };
-        let _ = start_in_line;
         let edit = |new_text: String| Some(CompletionTextEdit::Edit(TextEdit { range, new_text }));
-        let found = matching_snippets(&self.snippets, &word);
+        let mut found = matching_snippets(&self.snippets, &word);
+        let extensions = found.len();
+        let ours = match starts_a_name(&line_text[..start_in_line]) {
+            true => self.basics.as_slice(),
+            false => &[],
+        };
+        let basics = matching_snippets(ours, &word).into_iter();
+        let basics = basics.filter(|b| self.snippets.iter().all(|s| s.prefix != b.prefix));
+        found.extend(basics.collect::<Vec<_>>());
         let (editor, offers) = (self.editor, self.offers.clone());
         let replaced = offset - word.len()..offset;
         let offer = move |body| Offer {
@@ -97,7 +133,8 @@ impl gpui_kit::component::input::CompletionProvider for ExtCompletions {
         *offers.borrow_mut() = found.iter().map(|s| offer(s.body.clone())).collect();
         let mut items: Vec<CompletionItem> = found
             .into_iter()
-            .map(|s| CompletionItem {
+            .enumerate()
+            .map(|(i, s)| CompletionItem {
                 label: s.prefix.clone(),
                 kind: Some(CompletionItemKind::SNIPPET),
                 detail: Some(if s.description.is_empty() {
@@ -105,8 +142,9 @@ impl gpui_kit::component::input::CompletionProvider for ExtCompletions {
                 } else {
                     s.description.clone()
                 }),
-                documentation: Some(lsp_types::Documentation::String(s.body.text.clone())),
+                documentation: Some(shown_code(&self.source.language, &s.body.text)),
                 text_edit: edit(s.body.text.clone()),
+                data: (i >= extensions).then(|| BASIC.into()),
                 ..Default::default()
             })
             .collect();
@@ -185,6 +223,20 @@ mod tests {
             description: String::new(),
             body: expand_snippet(prefix),
         }
+    }
+
+    #[core::prelude::v1::test]
+    fn members_are_not_the_start_of_a_block() {
+        assert!(starts_a_name("") && starts_a_name("    x = ") && starts_a_name("a > "));
+        assert!(!starts_a_name("list.") && !starts_a_name("p->") && !starts_a_name("a::"));
+    }
+
+    #[core::prelude::v1::test]
+    fn code_cannot_leave_its_block() {
+        let lsp_types::Documentation::MarkupContent(m) = shown_code("md", "```\nx\n```") else {
+            panic!("not markdown");
+        };
+        assert_eq!(m.value, "````md\n```\nx\n```\n````");
     }
 
     #[core::prelude::v1::test]
