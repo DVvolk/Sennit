@@ -461,8 +461,8 @@ class Pane:
 
     def _failed(self):
         """Nobody waits for the function that failed: for the log, and for the next `look`."""
-        traceback.print_exc()
         self._errors.append(traceback.format_exc(limit=-3).strip())
+        traceback.print_exc()
 
     def _thread_failed(self, args):
         if args.exc_type is not SystemExit:
