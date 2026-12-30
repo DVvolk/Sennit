@@ -11,9 +11,8 @@ name: Distribute
 #      manifest and the AppStream metainfo at the release, and commits that to main.
 #   2. pacman:  builds sennit-bin-<v>-1-x86_64.pkg.tar.zst and adds it to `packages`.
 #   3. winget:  opens a pull request on microsoft/winget-pkgs.         Needs WINGET_TOKEN.
-# Flathub is not done here: its external data checker watches the GitHub releases and opens a pull
-# request on flathub/io.github.NotExenis.Sennit by itself. Jobs whose secrets are missing are
-# skipped with a warning. One-time setup: packaging/README.md.
+# Flathub is on hold (packaging/README.md says why); the Flatpak manifest is still kept up to date.
+# Jobs whose secrets are missing are skipped with a warning. One-time setup: packaging/README.md.
 on:
   release:
     types: [published]

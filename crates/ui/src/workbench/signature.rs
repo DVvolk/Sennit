@@ -144,7 +144,7 @@ impl Workbench {
     fn escape_hints(&mut self, cx: &mut Context<Self>) {
         let Some(h) = &self.hints else { return };
         let e = h.editor.read(cx);
-        if h.help.is_none() || e.completion_menu_state().open || e.code_action_menu_state().open {
+        if h.help.is_none() || self.suggestions.is_some() || e.code_action_menu_state().open {
             return;
         }
         self.hints = None;

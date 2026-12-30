@@ -2,15 +2,17 @@
 //! definition (merged with what extensions answer) and quick fixes. Each request first sends the
 //! server the editor's current text, so answers never lag behind typing.
 use crate::bridge;
+use crate::ext_completions::is_basic;
 use crate::ext_info::{merge_hover, ExtSource};
 use crate::workbench::Workbench;
 use gpui_kit::component::input::{CodeActionProvider, CompletionProvider, EditorState};
 use gpui_kit::component::{Rope, RopeExt};
 use gpui_kit::*;
 use lsp_types::{
-    CodeAction, CompletionContext, CompletionItem, CompletionResponse, Diagnostic, Hover,
-    LocationLink,
+    CodeAction, CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse,
+    Diagnostic, Hover, LocationLink,
 };
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -56,11 +58,19 @@ pub struct LspCompletion {
     pub extensions: Option<Rc<dyn CompletionProvider>>,
 }
 
-fn items_of(r: CompletionResponse) -> Vec<CompletionItem> {
+pub fn items_of(r: CompletionResponse) -> Vec<CompletionItem> {
     match r {
         CompletionResponse::Array(v) => v,
         CompletionResponse::List(l) => l.items,
     }
+}
+
+/// The names of the snippets a server offers itself.
+fn blocks_in(items: &[CompletionItem]) -> HashSet<String> {
+    let snippets = items
+        .iter()
+        .filter(|i| i.kind == Some(CompletionItemKind::SNIPPET));
+    snippets.map(|i| i.label.trim().to_string()).collect()
 }
 
 impl CompletionProvider for LspCompletion {
@@ -87,7 +97,9 @@ impl CompletionProvider for LspCompletion {
                 .unwrap_or_default();
             if let Some(ext) = ext {
                 if let Ok(r) = ext.await {
-                    items.extend(items_of(r));
+                    let theirs = blocks_in(&items);
+                    let ours = items_of(r).into_iter();
+                    items.extend(ours.filter(|i| !(is_basic(i) && theirs.contains(&i.label))));
                 }
             }
             Ok(CompletionResponse::Array(items))

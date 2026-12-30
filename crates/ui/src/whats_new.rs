@@ -14,6 +14,36 @@ pub struct Notes {
 /// Newest first. Every release has an entry (a test compares the first one with `Cargo.toml`).
 pub const RELEASES: &[Notes] = &[
 Notes {
+    version: "0.1.31",
+    items: &[
+        (
+            "Ask, Plan or Edit",
+            "The first button below the message box says what the agent may do in a chat: only \
+             answer, write a plan you can change first, or edit files.",
+        ),
+        (
+            "Nothing gets lost",
+            "Editing a message or redoing a reply keeps the old version. The buttons on a message \
+             also start a new chat from there, or put your files back to how they were.",
+        ),
+        (
+            "Get a second opinion",
+            "The button with two people on a reply asks another of your accounts what it thinks \
+             of it. It can read your files, but not edit them.",
+        ),
+        (
+            "Keep your chats in order",
+            "Right-click a chat in the list to pin, tag or archive it. Bookmark a message and \
+             find it again with Ctrl+Shift+B.",
+        ),
+        (
+            "See how full a chat is",
+            "Claude chats show how much the agent has in mind. Click it to go on in a fresh \
+             session from a summary, which saves tokens in long chats.",
+        ),
+    ],
+},
+Notes {
     version: "0.1.30",
     items: &[
         (

@@ -253,6 +253,14 @@ into `<data>/servers/<id>`: filled in a hidden folder next to it and renamed whe
 (without that file it does not count as installed). A different version in the catalog shows as an update; nothing is
 updated by itself. The status bar's server entry opens the page at the right card, which shows the full error of a server that failed.
 
+The list of suggestions is ours (`workbench/suggestions.rs`), because the component's draws a description at its full
+height, which pushed the list to the top of the window. `Suggest` wraps an editor's completion source: it hands the answer
+to the workbench and an empty one to the component, so that list never opens. Ours filters and sorts (servers may leave that to the
+editor), narrows while a newer answer is on its way, and puts in what is picked: with the indentation of the line, the
+server's changes elsewhere (an import), and tab stops. Servers are told we take snippets, so a call comes with its arguments.
+`basics.rs` adds fixed code blocks per language (`assets/basics.json`, VS Code's snippet format, steps as tabs), left out where the server or
+an extension has one of the same name. No AI is involved in any of this.
+
 Quick fixes use the editor component's own menu (Ctrl+.); `LspCodeActions` fills it and
 `Workbench::run_code_action` does the picked one: resolve it, make its edit, run its command.
 Many servers do a command's work by asking us for an edit (`workspace/applyEdit`). Such a request
@@ -746,8 +754,8 @@ path is inside the open folder. Hover text is plain (`escape_markdown`), because
 or picture could carry the user's code to a server.
 
 Tab stops: `extensions::expand_snippet` parses a body into text and stops. The editor component
-knows no snippets and does not say which completion was accepted, so the completion source notes
-its offers and `workbench/snippet_stops.rs` recognizes the edit that inserts one. It then keeps
+knows no snippets, so the list of suggestions notes the one it is about to insert and
+`workbench/snippet_stops.rs` recognizes that edit. It then keeps
 the ranges in place through every edit (`Stops::edit`) and catches Tab, Shift+Tab and Escape before
 the editor does. An edit outside the current stop ends it.
 
@@ -833,7 +841,7 @@ Debug builds start a program in the pane with `SENNIT_PANE="python demo.py"`, wi
 
 ## Platform notes
 
-Windows and macOS support is tracked in the README. Code that touches the OS is guarded with `cfg`
+What works on Windows and macOS is in the table under Platforms in [GUIDE.md](GUIDE.md). Code that touches the OS is guarded with `cfg`
 (Unix permissions and sockets, `/proc`, `fusermount`, symlinks) and has Windows/macOS
 alternatives or a clear "unavailable". Remote paths are POSIX strings even on Windows: the
 `remote` crate converts separators before a path reaches the server.

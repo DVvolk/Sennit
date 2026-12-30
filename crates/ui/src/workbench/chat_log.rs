@@ -1175,7 +1175,7 @@ fn bubble(
 
 /// Markdown that shows `text` exactly as typed: punctuation escaped, line breaks kept,
 /// leading spaces kept (so an indented line is not read as a code block).
-fn literal_markdown(text: &str) -> String {
+pub(super) fn literal_markdown(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let mut out = String::with_capacity(text.len() + text.len() / 4);
     for (i, line) in lines.iter().enumerate() {

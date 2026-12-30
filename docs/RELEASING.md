@@ -18,7 +18,7 @@
   is copied with `ditto` next to the running `.app`, must pass `codesign --verify --strict`, and is then
   swapped in (the old bundle is put back if the swap fails) and restarted with `open -n`. A Mac copy run
   from the mounted dmg or from App Translocation (not moved out of Downloads) is not updated in place:
-  the user is told to move it to Applications first. The macOS path has not been tried on a real Mac yet.
+  the user is told to move it to Applications first. This path has had little testing on real Macs.
 - A hash from the same place as the file would not protect against a compromised release, which is why the
   signature (made with a key that is *not* stored in the repository) is required.
 
@@ -33,7 +33,7 @@
 3. Add the **private** key as a GitHub Actions secret named `RELEASE_SIGNING_KEY` (Settings -> Secrets and
    variables -> Actions): paste the whole contents of `~/sennit-release-key`. Keep an offline backup, then
    delete the file from your home folder. Never commit it.
-4. Fill in `packaging/appimage/appimagetool.sha256` (see `packaging/README.md`).
+4. Check that `packaging/appimage/appimagetool.sha256` fits the version CI downloads (see `packaging/README.md`).
 
 ## Cutting a release
 

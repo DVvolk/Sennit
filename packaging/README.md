@@ -8,8 +8,7 @@
   `install -Dm755 target/release/ui ~/.local/bin/sennit`,
   `install -Dm644 packaging/linux/sennit.desktop ~/.local/share/applications/`,
   `install -Dm644 packaging/icons/icon-256.png ~/.local/share/icons/hicolor/256x256/apps/sennit.png`.
-- Windows: embed `icons/icon.ico` in the executable when building the installer
-  (not wired into the build yet). The macOS `.icns` is made from the PNGs by `macos/build-app.sh`.
+- Windows: `crates/ui/build.rs` embeds the icon in the executable. The macOS `.icns` is made from the PNGs by `macos/build-app.sh`.
 
 ## Release packages (built by `.github/workflows/release.yml`)
 
@@ -18,10 +17,10 @@ Tag `vX.Y.Z` (it must equal `version` in `Cargo.toml`) and push the tag. CI buil
 
 - **AppImage** (`appimage/build-appimage.sh`): built on Ubuntu 22.04 so the glibc requirement stays
   low; GPU/Vulkan/Wayland libraries are not bundled (they must match the host).
-  *One-time step:* CI downloads `appimagetool` 1.9.0 and checks it against
-  `appimage/appimagetool.sha256`. Fill that file in once, from a download you trust:
+  CI downloads `appimagetool` 1.9.0 and checks it against `appimage/appimagetool.sha256`.
+  For another version, change that hash too, from a download you trust:
   `curl -fsSLO https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage`
-  then `sha256sum appimagetool-x86_64.AppImage` and paste the hash. CI refuses to run while it is a placeholder.
+  then `sha256sum appimagetool-x86_64.AppImage` and paste the hash.
 - **Windows** (`windows/installer.iss`, Inno Setup): a per-user installer. The exe
   embeds the icon, a DPI-aware manifest and version info (`crates/ui/build.rs`). Unsigned for now;
   signing options for open source projects (for example SignPath Foundation) are listed in

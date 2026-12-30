@@ -1,4 +1,4 @@
-<!-- 0.1.30 -->
+<!-- 0.1.31 -->
 | Your system | Download |
 |---|---|
 | Windows | the `.exe` |
@@ -7,47 +7,34 @@
 
 `SHA256SUMS` and `SHA256SUMS.sig` are for Sennit's own updater, which uses them to check a download. You don't need them.
 
-This release also has everything from 0.1.29, which was never published.
+## Decide what the agent may do
 
-## The chat
+- **Ask, Plan or Edit**, for each chat: the first button below the message box, or Ctrl+Shift+E. Ask only reads and answers. Plan writes a plan first, which you can change before it runs. Edit works as before. Settings has "New chats start in".
+- **A second opinion.** The button with two people on a reply asks another of your accounts what it thinks of that reply. It answers in a chat of its own, may read your files but not edit them, and uses that account's limits.
+- **A suggested message.** After a reply, the empty message box can show a next message in grey; Tab takes it. Off by default: Settings > Chat and agent > Suggest what to write next. Claude accounts only, and it costs one more small request per reply.
 
-- **Unfinished replies survive a crash.** What the agent had written is saved about once a second and is back in the chat at the next start. Up to a second of text, the output of its tool calls, and unfinished text in subagents' own chats are not.
-- **Smoother replies.** Text flows in evenly instead of in chunks, the chat follows it until you scroll up, and there is a scroll bar.
-- **Your message is there at once**, also while the agent is busy. Until the agent has it, it has a dashed border; a queued one can be sent now, edited or removed.
-- **Search in a chat** with Ctrl+F. A chat opened from a search of the chat list opens at what was found.
-- **Alt+PageUp and Alt+PageDown** go to your previous and next message. A "New messages" button appears when something comes in while you read further up.
+## Nothing gets lost
 
-## Do more with a reply
+- **Every version stays.** Editing a message or redoing a reply keeps the old one. `‹ 2/3 ›` below the message switches between them.
+- **New chat from any message**, with everything said up to there.
+- **Put files back** to how they were before a message or after a reply. You see the differences first, and it can be undone. Works for replies from now on, not for folders on a server.
 
-- **Click a path** like `src/main.rs:42` to open the file at that line.
-- **Code blocks** can be applied to their file (you see the change first), inserted at the cursor, put in a new file or run in a terminal.
-- **Click a tool call** to see the whole command and its output, or the diff. Several calls in a row fold into one line.
-- While a reply runs you see the current step, a timer and Claude's to-do list.
-- **Select text** to quote it or have it explained. After a reply that changed files there are buttons to run the tests, review and commit.
+## See what happens
 
-## Write messages faster
+- **The answer stands apart** from what the agent said while it was working.
+- **Code changes in the chat**: the first changed lines in color instead of only the file name. Off by default: Settings > Chat and agent > Show code changes in the chat.
+- **What a reply took**: time and tokens next to the name. OpenAI accounts show only the time.
+- **How full the agent's memory is**, for Claude. "Summarize and continue in a fresh session" goes on from a summary, so a long chat costs less.
 
-- **`@`** adds files, folders, functions, the selected code, problems, git changes or terminal output. **`/`** lists skills and saved prompts.
-- **Ctrl+L** in the editor sends the selected code to the chat. **Fix with AI**, in the right-click menu, writes a message about the problem at the cursor.
-- **Up** in an empty box brings back earlier messages. Messages can be saved as prompts, and the box can be made bigger.
+## Find your way
 
-## Language servers you can install
-
-- The **Extensions page** lists servers to install for Rust, TypeScript, Python, C++, Go, PHP and more. They give problems, completion, hover text, go to definition and more. Until now Sennit only used servers that were already on your computer, and for many people none worked.
-- Looking at the list connects to nothing. Only **Install** and **Update** go online, and **Remove** deletes a server again. Some need Node.js or Go.
-- **Click the server's name in the status bar** to see why it does not work.
-
-## Also new
-
-- **Paste in the terminal with Ctrl+V** (Cmd+V on macOS), or choose another key in Settings > Keyboard. Ctrl+Shift+V works again too.
-- **OpenAI accounts** show how much of their limits is used: Settings > Usage.
-- **PHP**: colors, language servers, formatting with Pint or Mago, and a skill for the agent.
-- **Rattle**, early support: colors, AnTT's language server for proofs, and a skill for the agent.
+- **Pin, tag and archive chats** with a right-click in the list. **Bookmark** messages, and find them with Ctrl+Shift+B.
+- Replies show when they were written, and a line marks each new day.
+- **The whole chat from the keyboard**: Ctrl+J reads the messages, and Enter lists what you can do with one. Ctrl+Shift+J goes to a chat, Ctrl+Shift+H searches all chats, Ctrl+Shift+A answers the agent.
+- **Arrange the left bar**: drag its buttons, or right-click it for names, sizes and the side it is on. It also counts changed files and chats that wait for you.
 
 ## Good to know
 
-- The new things were tried by hand on Linux only. If something fails on Windows or macOS, please report it.
-- The limits of OpenAI accounts have not been tried with a real account yet: please report figures that look wrong.
-- On Linux, Node.js set up through nvm may not be found when Sennit is started from the menu. Starting `sennit` from a terminal helps.
+- The new things were tried by hand on Linux only, and mostly without a real account. If something does not work as described, please report it.
 - On Windows with 0.1.25 or 0.1.26, updating from inside Sennit does not work: download the `.exe` here once. Your accounts, chats and settings stay. Versions up to 0.1.12 need this on every system.
 - macOS asks you to allow the app once: System Settings > Privacy & Security > Open Anyway.

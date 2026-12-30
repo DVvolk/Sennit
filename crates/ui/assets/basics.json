@@ -1,0 +1,990 @@
+{
+  "rust": {
+    "Function": {
+      "prefix": "fn",
+      "body": [
+        "fn ${1:name}(${2}) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Function"
+    },
+    "Struct": {
+      "prefix": "struct",
+      "body": [
+        "struct ${1:Name} {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Struct"
+    },
+    "Enum": {
+      "prefix": "enum",
+      "body": [
+        "enum ${1:Name} {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Enum"
+    },
+    "Implementation": {
+      "prefix": "impl",
+      "body": [
+        "impl ${1:Name} {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Implementation"
+    },
+    "Trait": {
+      "prefix": "trait",
+      "body": [
+        "trait ${1:Name} {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Trait"
+    },
+    "Match": {
+      "prefix": "match",
+      "body": [
+        "match ${1:value} {",
+        "\t${2:_} => $0,",
+        "}"
+      ],
+      "description": "Match"
+    },
+    "If": {
+      "prefix": "if",
+      "body": [
+        "if ${1:condition} {",
+        "\t$0",
+        "}"
+      ],
+      "description": "If"
+    },
+    "If let": {
+      "prefix": "iflet",
+      "body": [
+        "if let ${1:Some(x)} = ${2:value} {",
+        "\t$0",
+        "}"
+      ],
+      "description": "If let"
+    },
+    "For loop": {
+      "prefix": "for",
+      "body": [
+        "for ${1:item} in ${2:items} {",
+        "\t$0",
+        "}"
+      ],
+      "description": "For loop"
+    },
+    "While loop": {
+      "prefix": "while",
+      "body": [
+        "while ${1:condition} {",
+        "\t$0",
+        "}"
+      ],
+      "description": "While loop"
+    },
+    "Test": {
+      "prefix": "test",
+      "body": [
+        "#[test]",
+        "fn ${1:name}() {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Test"
+    },
+    "Main function": {
+      "prefix": "main",
+      "body": [
+        "fn main() {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Main function"
+    }
+  },
+  "python": {
+    "Function": {
+      "prefix": "def",
+      "body": [
+        "def ${1:name}(${2}):",
+        "\t${0:pass}"
+      ],
+      "description": "Function"
+    },
+    "Method": {
+      "prefix": "defm",
+      "body": [
+        "def ${1:name}(self${2}):",
+        "\t${0:pass}"
+      ],
+      "description": "Method"
+    },
+    "Constructor": {
+      "prefix": "init",
+      "body": [
+        "def __init__(self${1}):",
+        "\t${0:pass}"
+      ],
+      "description": "Constructor"
+    },
+    "Async function": {
+      "prefix": "adef",
+      "body": [
+        "async def ${1:name}(${2}):",
+        "\t${0:pass}"
+      ],
+      "description": "Async function"
+    },
+    "Class": {
+      "prefix": "class",
+      "body": [
+        "class ${1:Name}:",
+        "\tdef __init__(self${2}):",
+        "\t\t${0:pass}"
+      ],
+      "description": "Class"
+    },
+    "If": {
+      "prefix": "if",
+      "body": [
+        "if ${1:condition}:",
+        "\t${0:pass}"
+      ],
+      "description": "If"
+    },
+    "If and else": {
+      "prefix": "ifelse",
+      "body": [
+        "if ${1:condition}:",
+        "\t${2:pass}",
+        "else:",
+        "\t${0:pass}"
+      ],
+      "description": "If and else"
+    },
+    "For loop": {
+      "prefix": "for",
+      "body": [
+        "for ${1:item} in ${2:items}:",
+        "\t${0:pass}"
+      ],
+      "description": "For loop"
+    },
+    "While loop": {
+      "prefix": "while",
+      "body": [
+        "while ${1:condition}:",
+        "\t${0:pass}"
+      ],
+      "description": "While loop"
+    },
+    "With": {
+      "prefix": "with",
+      "body": [
+        "with ${1:open(path)} as ${2:f}:",
+        "\t${0:pass}"
+      ],
+      "description": "With"
+    },
+    "Try and except": {
+      "prefix": "tryexcept",
+      "body": [
+        "try:",
+        "\t${1:pass}",
+        "except ${2:Exception} as ${3:e}:",
+        "\t${0:raise}"
+      ],
+      "description": "Try and except"
+    },
+    "Run as a program": {
+      "prefix": "main",
+      "body": [
+        "def main():",
+        "\t${0:pass}",
+        "",
+        "",
+        "if __name__ == \"__main__\":",
+        "\tmain()"
+      ],
+      "description": "Run as a program"
+    }
+  },
+  "javascript": {
+    "Function": {
+      "prefix": "function",
+      "body": [
+        "function ${1:name}(${2}) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Function"
+    },
+    "Async function": {
+      "prefix": "afunction",
+      "body": [
+        "async function ${1:name}(${2}) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Async function"
+    },
+    "Arrow function": {
+      "prefix": "arrow",
+      "body": [
+        "const ${1:name} = (${2}) => {",
+        "\t$0",
+        "};"
+      ],
+      "description": "Arrow function"
+    },
+    "Class": {
+      "prefix": "class",
+      "body": [
+        "class ${1:Name} {",
+        "\tconstructor(${2}) {",
+        "\t\t$0",
+        "\t}",
+        "}"
+      ],
+      "description": "Class"
+    },
+    "If": {
+      "prefix": "if",
+      "body": [
+        "if (${1:condition}) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "If"
+    },
+    "If and else": {
+      "prefix": "ifelse",
+      "body": [
+        "if (${1:condition}) {",
+        "\t$2",
+        "} else {",
+        "\t$0",
+        "}"
+      ],
+      "description": "If and else"
+    },
+    "Counting loop": {
+      "prefix": "for",
+      "body": [
+        "for (let ${1:i} = 0; $1 < ${2:count}; $1++) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Counting loop"
+    },
+    "Loop over items": {
+      "prefix": "forof",
+      "body": [
+        "for (const ${1:item} of ${2:items}) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Loop over items"
+    },
+    "While loop": {
+      "prefix": "while",
+      "body": [
+        "while (${1:condition}) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "While loop"
+    },
+    "Switch": {
+      "prefix": "switch",
+      "body": [
+        "switch (${1:value}) {",
+        "\tcase ${2:1}:",
+        "\t\t$0",
+        "\t\tbreak;",
+        "\tdefault:",
+        "}"
+      ],
+      "description": "Switch"
+    },
+    "Try and catch": {
+      "prefix": "trycatch",
+      "body": [
+        "try {",
+        "\t$1",
+        "} catch (${2:error}) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Try and catch"
+    },
+    "Print to the console": {
+      "prefix": "log",
+      "body": [
+        "console.log($1);$0"
+      ],
+      "description": "Print to the console"
+    }
+  },
+  "typescript": {
+    "Function": {
+      "prefix": "function",
+      "body": [
+        "function ${1:name}(${2}): ${3:void} {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Function"
+    },
+    "Interface": {
+      "prefix": "interface",
+      "body": [
+        "interface ${1:Name} {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Interface"
+    },
+    "Object type": {
+      "prefix": "type",
+      "body": [
+        "type ${1:Name} = {",
+        "\t$0",
+        "};"
+      ],
+      "description": "Object type"
+    },
+    "Enum": {
+      "prefix": "enum",
+      "body": [
+        "enum ${1:Name} {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Enum"
+    }
+  },
+  "go": {
+    "Function": {
+      "prefix": "func",
+      "body": [
+        "func ${1:name}(${2}) ${3:error} {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Function"
+    },
+    "Method": {
+      "prefix": "method",
+      "body": [
+        "func (${1:r} *${2:Type}) ${3:Name}(${4}) ${5:error} {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Method"
+    },
+    "Struct": {
+      "prefix": "struct",
+      "body": [
+        "type ${1:Name} struct {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Struct"
+    },
+    "Interface": {
+      "prefix": "interface",
+      "body": [
+        "type ${1:Name} interface {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Interface"
+    },
+    "If": {
+      "prefix": "if",
+      "body": [
+        "if ${1:condition} {",
+        "\t$0",
+        "}"
+      ],
+      "description": "If"
+    },
+    "If there is an error": {
+      "prefix": "iferr",
+      "body": [
+        "if err != nil {",
+        "\t${0:return err}",
+        "}"
+      ],
+      "description": "If there is an error"
+    },
+    "Counting loop": {
+      "prefix": "for",
+      "body": [
+        "for ${1:i} := 0; $1 < ${2:n}; $1++ {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Counting loop"
+    },
+    "Loop over items": {
+      "prefix": "forr",
+      "body": [
+        "for ${1:_}, ${2:v} := range ${3:items} {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Loop over items"
+    },
+    "Switch": {
+      "prefix": "switch",
+      "body": [
+        "switch ${1:value} {",
+        "case ${2:1}:",
+        "\t$0",
+        "}"
+      ],
+      "description": "Switch"
+    },
+    "Main function": {
+      "prefix": "main",
+      "body": [
+        "func main() {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Main function"
+    }
+  },
+  "c": {
+    "Function": {
+      "prefix": "func",
+      "body": [
+        "${1:void} ${2:name}(${3:void}) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Function"
+    },
+    "Main function": {
+      "prefix": "main",
+      "body": [
+        "int main(int argc, char *argv[]) {",
+        "\t$0",
+        "\treturn 0;",
+        "}"
+      ],
+      "description": "Main function"
+    },
+    "If": {
+      "prefix": "if",
+      "body": [
+        "if (${1:condition}) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "If"
+    },
+    "If and else": {
+      "prefix": "ifelse",
+      "body": [
+        "if (${1:condition}) {",
+        "\t$2",
+        "} else {",
+        "\t$0",
+        "}"
+      ],
+      "description": "If and else"
+    },
+    "Counting loop": {
+      "prefix": "for",
+      "body": [
+        "for (int ${1:i} = 0; $1 < ${2:count}; $1++) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Counting loop"
+    },
+    "While loop": {
+      "prefix": "while",
+      "body": [
+        "while (${1:condition}) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "While loop"
+    },
+    "Switch": {
+      "prefix": "switch",
+      "body": [
+        "switch (${1:value}) {",
+        "\tcase ${2:1}:",
+        "\t\t$0",
+        "\t\tbreak;",
+        "\tdefault:",
+        "\t\tbreak;",
+        "}"
+      ],
+      "description": "Switch"
+    },
+    "Struct": {
+      "prefix": "struct",
+      "body": [
+        "struct ${1:name} {",
+        "\t$0",
+        "};"
+      ],
+      "description": "Struct"
+    }
+  },
+  "cpp": {
+    "Function": {
+      "prefix": "func",
+      "body": [
+        "${1:void} ${2:name}(${3}) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Function"
+    },
+    "Main function": {
+      "prefix": "main",
+      "body": [
+        "int main(int argc, char *argv[]) {",
+        "\t$0",
+        "\treturn 0;",
+        "}"
+      ],
+      "description": "Main function"
+    },
+    "If": {
+      "prefix": "if",
+      "body": [
+        "if (${1:condition}) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "If"
+    },
+    "If and else": {
+      "prefix": "ifelse",
+      "body": [
+        "if (${1:condition}) {",
+        "\t$2",
+        "} else {",
+        "\t$0",
+        "}"
+      ],
+      "description": "If and else"
+    },
+    "Counting loop": {
+      "prefix": "for",
+      "body": [
+        "for (int ${1:i} = 0; $1 < ${2:count}; $1++) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Counting loop"
+    },
+    "While loop": {
+      "prefix": "while",
+      "body": [
+        "while (${1:condition}) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "While loop"
+    },
+    "Switch": {
+      "prefix": "switch",
+      "body": [
+        "switch (${1:value}) {",
+        "\tcase ${2:1}:",
+        "\t\t$0",
+        "\t\tbreak;",
+        "\tdefault:",
+        "\t\tbreak;",
+        "}"
+      ],
+      "description": "Switch"
+    },
+    "Struct": {
+      "prefix": "struct",
+      "body": [
+        "struct ${1:Name} {",
+        "\t$0",
+        "};"
+      ],
+      "description": "Struct"
+    },
+    "Class": {
+      "prefix": "class",
+      "body": [
+        "class ${1:Name} {",
+        "public:",
+        "\t$1($2);",
+        "\t$0",
+        "};"
+      ],
+      "description": "Class"
+    },
+    "Loop over items": {
+      "prefix": "fore",
+      "body": [
+        "for (const auto &${1:item} : ${2:items}) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Loop over items"
+    },
+    "Try and catch": {
+      "prefix": "trycatch",
+      "body": [
+        "try {",
+        "\t$1",
+        "} catch (const ${2:std::exception} &${3:e}) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Try and catch"
+    }
+  },
+  "java": {
+    "Method": {
+      "prefix": "method",
+      "body": [
+        "${1:public} ${2:void} ${3:name}(${4}) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Method"
+    },
+    "Class": {
+      "prefix": "class",
+      "body": [
+        "public class ${1:Name} {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Class"
+    },
+    "Interface": {
+      "prefix": "interface",
+      "body": [
+        "public interface ${1:Name} {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Interface"
+    },
+    "Main method": {
+      "prefix": "main",
+      "body": [
+        "public static void main(String[] args) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Main method"
+    },
+    "If": {
+      "prefix": "if",
+      "body": [
+        "if (${1:condition}) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "If"
+    },
+    "If and else": {
+      "prefix": "ifelse",
+      "body": [
+        "if (${1:condition}) {",
+        "\t$2",
+        "} else {",
+        "\t$0",
+        "}"
+      ],
+      "description": "If and else"
+    },
+    "Counting loop": {
+      "prefix": "for",
+      "body": [
+        "for (int ${1:i} = 0; $1 < ${2:count}; $1++) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Counting loop"
+    },
+    "While loop": {
+      "prefix": "while",
+      "body": [
+        "while (${1:condition}) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "While loop"
+    },
+    "Try and catch": {
+      "prefix": "trycatch",
+      "body": [
+        "try {",
+        "\t$1",
+        "} catch (${2:Exception} ${3:e}) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Try and catch"
+    },
+    "Loop over items": {
+      "prefix": "fore",
+      "body": [
+        "for (${1:var} ${2:item} : ${3:items}) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Loop over items"
+    }
+  },
+  "csharp": {
+    "Method": {
+      "prefix": "method",
+      "body": [
+        "${1:public} ${2:void} ${3:Name}(${4})",
+        "{",
+        "\t$0",
+        "}"
+      ],
+      "description": "Method"
+    },
+    "Class": {
+      "prefix": "class",
+      "body": [
+        "public class ${1:Name}",
+        "{",
+        "\t$0",
+        "}"
+      ],
+      "description": "Class"
+    },
+    "Interface": {
+      "prefix": "interface",
+      "body": [
+        "public interface ${1:IName}",
+        "{",
+        "\t$0",
+        "}"
+      ],
+      "description": "Interface"
+    },
+    "Property": {
+      "prefix": "prop",
+      "body": [
+        "public ${1:int} ${2:Name} { get; set; }$0"
+      ],
+      "description": "Property"
+    },
+    "If": {
+      "prefix": "if",
+      "body": [
+        "if (${1:condition})",
+        "{",
+        "\t$0",
+        "}"
+      ],
+      "description": "If"
+    },
+    "Counting loop": {
+      "prefix": "for",
+      "body": [
+        "for (int ${1:i} = 0; $1 < ${2:count}; $1++)",
+        "{",
+        "\t$0",
+        "}"
+      ],
+      "description": "Counting loop"
+    },
+    "Loop over items": {
+      "prefix": "foreach",
+      "body": [
+        "foreach (var ${1:item} in ${2:items})",
+        "{",
+        "\t$0",
+        "}"
+      ],
+      "description": "Loop over items"
+    },
+    "While loop": {
+      "prefix": "while",
+      "body": [
+        "while (${1:condition})",
+        "{",
+        "\t$0",
+        "}"
+      ],
+      "description": "While loop"
+    },
+    "Try and catch": {
+      "prefix": "trycatch",
+      "body": [
+        "try",
+        "{",
+        "\t$1",
+        "}",
+        "catch (${2:Exception} ${3:e})",
+        "{",
+        "\t$0",
+        "}"
+      ],
+      "description": "Try and catch"
+    }
+  },
+  "php": {
+    "Function": {
+      "prefix": "function",
+      "body": [
+        "function ${1:name}(${2}): ${3:void}",
+        "{",
+        "\t$0",
+        "}"
+      ],
+      "description": "Function"
+    },
+    "Method": {
+      "prefix": "method",
+      "body": [
+        "${1:public} function ${2:name}(${3}): ${4:void}",
+        "{",
+        "\t$0",
+        "}"
+      ],
+      "description": "Method"
+    },
+    "Class": {
+      "prefix": "class",
+      "body": [
+        "class ${1:Name}",
+        "{",
+        "\t$0",
+        "}"
+      ],
+      "description": "Class"
+    },
+    "Constructor": {
+      "prefix": "construct",
+      "body": [
+        "public function __construct(${1})",
+        "{",
+        "\t$0",
+        "}"
+      ],
+      "description": "Constructor"
+    },
+    "If": {
+      "prefix": "if",
+      "body": [
+        "if (${1:condition}) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "If"
+    },
+    "Counting loop": {
+      "prefix": "for",
+      "body": [
+        "for (\\$${1:i} = 0; \\$$1 < ${2:count}; \\$$1++) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Counting loop"
+    },
+    "Loop over items": {
+      "prefix": "foreach",
+      "body": [
+        "foreach (${1:\\$items} as ${2:\\$item}) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Loop over items"
+    },
+    "While loop": {
+      "prefix": "while",
+      "body": [
+        "while (${1:condition}) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "While loop"
+    },
+    "Try and catch": {
+      "prefix": "trycatch",
+      "body": [
+        "try {",
+        "\t$1",
+        "} catch (${2:Exception} ${3:\\$e}) {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Try and catch"
+    }
+  },
+  "bash": {
+    "Function": {
+      "prefix": "func",
+      "body": [
+        "${1:name}() {",
+        "\t$0",
+        "}"
+      ],
+      "description": "Function"
+    },
+    "If": {
+      "prefix": "ifthen",
+      "body": [
+        "if ${1:[ \"\\$1\" = \"x\" ]}; then",
+        "\t$0",
+        "fi"
+      ],
+      "description": "If"
+    },
+    "Loop over items": {
+      "prefix": "forin",
+      "body": [
+        "for ${1:item} in ${2:*}; do",
+        "\t$0",
+        "done"
+      ],
+      "description": "Loop over items"
+    },
+    "While loop": {
+      "prefix": "whiledo",
+      "body": [
+        "while ${1:condition}; do",
+        "\t$0",
+        "done"
+      ],
+      "description": "While loop"
+    },
+    "Case": {
+      "prefix": "casein",
+      "body": [
+        "case \"${1:\\$1}\" in",
+        "\t${2:start})",
+        "\t\t$0",
+        "\t\t;;",
+        "\t*)",
+        "\t\t;;",
+        "esac"
+      ],
+      "description": "Case"
+    }
+  }
+}
