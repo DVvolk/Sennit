@@ -8,7 +8,8 @@ use crate::bridge;
 use crate::colors::hex;
 use ::panes::messages::{SavedBy, PROTOCOL};
 use ::panes::{
-    limits, Event, FromProgram, Lock, Program, Source, Start, Theme as PaneTheme, ToProgram, Widget,
+    limits, lock, Event, FromProgram, Lock, Program, Source, Start, Theme as PaneTheme, ToProgram,
+    Widget,
 };
 use gpui_kit::component::*;
 use gpui_kit::*;
@@ -212,7 +213,11 @@ impl Workbench {
             kept: Default::default(),
             offer: None,
             visible: false,
-            note: "Starting…".into(),
+            note: if lock::LIMITS_FILES {
+                "Starting… The first time can take a minute.".into()
+            } else {
+                "Starting…".into()
+            },
             _events: Task::ready(()),
             _ready: Task::ready(()),
             reload: None,
@@ -322,18 +327,6 @@ impl Workbench {
                 }
             }
         });
-        let name = running.spec.name.clone();
-        running._ready = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(READY_TIME).await;
-            this.update(cx, |this, cx| {
-                let late = |r: &Running| !r.ready && r.spec.name == name;
-                if this.panes.running.as_ref().is_some_and(late) {
-                    this.end_pane("The program did not say it was ready in time.".into());
-                    cx.notify();
-                }
-            })
-            .ok();
-        });
         self.panes.running = Some(running);
         cx.notify();
     }
@@ -348,6 +341,18 @@ impl Workbench {
             return;
         }
         r.program = Some(program);
+        let name = r.spec.name.clone();
+        r._ready = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(READY_TIME).await;
+            this.update(cx, |this, cx| {
+                let late = |r: &Running| !r.ready && r.spec.name == name;
+                if this.panes.running.as_ref().is_some_and(late) {
+                    this.end_pane("The program did not say it was ready in time.".into());
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
         // What it would have been told in the meantime.
         r.size = None;
         r.visible = false;

@@ -219,7 +219,7 @@ The same goes for packages: install them before.
   away. Whole drives and the user's own folder are refused.
 - **Its own folder** is the one with the `pane.toml`, all of an extension, or for a command added by hand the folders of the files it names.
 - **A project that is a whole drive or the user's own folder** is not opened to it on Windows. The program then works in `data_dir`.
-- **The access lists of these folders** get an entry on Windows that lets only this kind of program in. It stays there. A file that
+- **The access lists of these folders** get an entry on Windows that lets only this kind of program in. It stays there. Adding it takes up to a minute for a big folder, once. A file that
   is moved into such a folder from elsewhere on the drive keeps its old list, so the program cannot read it: copy it instead.
 - **If the network cannot be refused,** the program is not started.
 - **On Linux and macOS** a program that means harm could still change files that something else runs later, with network.

@@ -38,6 +38,15 @@ pub struct Lock {
 }
 
 impl Lock {
+    /// Opens the folders already, so that the guard has nothing left to do. Slow the first time: Windows
+    /// changes every file in them. If it is interrupted, it begins again the next time.
+    pub(crate) fn open(&self, program: &Path) {
+        #[cfg(windows)]
+        let _ = system::open_all(self, program, &|_| ());
+        #[cfg(not(windows))]
+        let _ = program;
+    }
+
     /// Starts the program locked in. `tell` gets what the user should know.
     pub(crate) fn spawn(&self, command: &mut Command, tell: &dyn Fn(&str)) -> io::Result<Child> {
         system::spawn(self, command, tell)
@@ -136,11 +145,11 @@ mod system {
     const WRITE: u32 = READ | FILE_GENERIC_WRITE | DELETE | FILE_DELETE_CHILD;
     const SE_GROUP_ENABLED: u32 = 4;
 
-    pub fn spawn(lock: &Lock, command: &mut Command, tell: &dyn Fn(&str)) -> Result<Child> {
-        let program = Path::new(command.get_program()).to_path_buf();
+    /// Returns the capabilities for the folders that are open to the program now.
+    pub fn open_all(lock: &Lock, program: &Path, tell: &dyn Fn(&str)) -> Result<Vec<Capability>> {
         let env = |name| std::env::var_os(name).map(std::path::PathBuf::from);
         let (appdata, local) = (env("APPDATA"), env("LOCALAPPDATA"));
-        let own = folders_of(&program, appdata.as_deref(), local.as_deref());
+        let own = folders_of(program, appdata.as_deref(), local.as_deref());
         let read = own.iter().chain(&lock.read).map(|f| (f, READ));
         let mut capabilities = Vec::new();
         for (folder, access) in read.chain(lock.write.iter().map(|f| (f, WRITE))) {
@@ -157,6 +166,11 @@ mod system {
                 Err(e) => tell(&format!("{} stays closed: {e}", folder.display())),
             }
         }
+        Ok(capabilities)
+    }
+
+    pub fn spawn(lock: &Lock, command: &mut Command, tell: &dyn Fn(&str)) -> Result<Child> {
+        let capabilities = open_all(lock, Path::new(command.get_program()), tell)?;
         let container = Container::new()?;
         let mut list: Vec<_> = capabilities
             .iter()
@@ -232,7 +246,7 @@ mod system {
     }
 
     /// Stands for the right to use one folder.
-    struct Capability {
+    pub struct Capability {
         sids: Vec<Local>,
         _lists: [Local; 2],
     }

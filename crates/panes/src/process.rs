@@ -157,6 +157,10 @@ pub fn start_with_guard(
     if !start.folder.is_dir() {
         return Err(Error::NoFolder(start.folder));
     }
+    // Before the guard runs, as its caller may only wait so long for the program.
+    if let Some(lock) = &start.lock {
+        lock.open(Path::new(&agents::program(name)));
+    }
     let mut cmd = Command::new(guard);
     let lock = start.lock.map(|lock| serde_json::to_string(&lock));
     let lock = lock
