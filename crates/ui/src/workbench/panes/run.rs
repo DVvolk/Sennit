@@ -3,13 +3,16 @@
 use super::super::{data_root, ActiveRun, Workbench};
 use super::canvas::{decode_frame, Canvas, Place};
 use super::widgets::children;
-use super::{decode, Picture, Running, Spec};
+use super::{decode, folders, Picture, Running, Spec};
 use crate::bridge;
 use crate::colors::hex;
 use ::panes::messages::{SavedBy, PROTOCOL};
-use ::panes::{limits, Event, FromProgram, Program, Start, Theme as PaneTheme, ToProgram, Widget};
+use ::panes::{
+    limits, Event, FromProgram, Lock, Program, Source, Start, Theme as PaneTheme, ToProgram, Widget,
+};
 use gpui_kit::component::*;
 use gpui_kit::*;
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -196,6 +199,7 @@ impl Workbench {
             project: self.project(),
             program: None,
             ready: false,
+            has_tools: false,
             stuck: false,
             starting: true,
             stopping: false,
@@ -215,38 +219,55 @@ impl Workbench {
             spec,
         };
         let cwd = self.agent_cwd();
-        let access = self
-            .panes
-            .access
-            .entry(running.spec.name.clone())
-            .or_default();
-        if access.token.is_empty() {
-            // Without one, the program offers no tools.
-            access.token = ::panes::token::new().unwrap_or_default();
+        let tools = match self.panes.tools.entry(running.spec.name.clone()) {
+            Entry::Occupied(there) => Some(there.get().clone()),
+            Entry::Vacant(none) => {
+                let _guard = bridge::enter();
+                match ::panes::Tools::start() {
+                    Ok(tools) => Some(none.insert(tools).clone()),
+                    Err(e) => {
+                        running.log(&format!("Claude gets no tools: {e}"));
+                        None
+                    }
+                }
+            }
+        };
+        let picked = self.panes.programs.find(&running.spec.name);
+        let picked = picked.map(|s| s.folders.clone()).unwrap_or_default();
+        let mut env = Vec::new();
+        let mut read = folders::own(&running.spec);
+        if matches!(running.spec.source, Source::Extension { .. }) {
+            env = self.ext.panes.env();
+            read.extend(self.ext.panes.helper_place());
         }
-        let start = Start {
+        read.extend(picked.values().cloned());
+        let mut start = Start {
             command: running.spec.command.clone(),
             folder: cwd,
-            env: if running.spec.of_extension {
-                self.ext.panes.env()
-            } else {
-                Vec::new()
-            },
+            env,
+            lock: Some(Lock {
+                read,
+                // Of all projects: a program may keep something for every one.
+                write: data.parent().map(Path::to_path_buf).into_iter().collect(),
+            }),
+            tools,
             hello: ToProgram::Hello {
                 protocol: PROTOCOL,
                 app: format!("{} {}", crate::brand::APP_NAME, crate::update::CURRENT),
                 os: std::env::consts::OS.into(),
                 folder: folder.map(|f| f.to_string_lossy().into_owned()),
                 data_dir: data.to_string_lossy().into_owned(),
+                folders: (picked.iter())
+                    .map(|(id, f)| (id.clone(), f.to_string_lossy().into_owned()))
+                    .collect(),
                 theme: pane_theme(theme),
-                mcp_token: access.token.clone(),
-                mcp_port: access.port,
             },
         };
         // Looks for folders and the program: slow on some drives.
         let started = cx.background_spawn(async move {
             std::fs::create_dir_all(&data)
                 .map_err(|e| format!("Could not create the folder for its files: {e}"))?;
+            folders::prepare(&mut start, data);
             let _guard = bridge::enter();
             ::panes::start(start).map_err(|e| format!("The program was not started: {e}."))
         });
@@ -377,7 +398,7 @@ impl Workbench {
             // It was told to end; what it still says does not count.
             Event::Message(..) if r.stopping => return,
             Event::Message(message, _) => match message {
-                FromProgram::Ready { protocol, mcp_port } => {
+                FromProgram::Ready { protocol, tools } => {
                     if protocol != PROTOCOL {
                         let why = format!(
                             "The program speaks version {protocol} of the protocol, and {} speaks version {PROTOCOL}.",
@@ -387,9 +408,7 @@ impl Workbench {
                     } else {
                         r.ready = true;
                         r.note = "Nothing to show yet.".into();
-                        if let Some(access) = self.panes.access.get_mut(&r.spec.name) {
-                            access.port = mcp_port;
-                        }
+                        r.has_tools = tools;
                     }
                 }
                 FromProgram::Title { title } => {
@@ -416,7 +435,11 @@ impl Workbench {
                 FromProgram::Offer { text, image } if after_input => {
                     self.pane_offers(&text, image.as_deref())
                 }
+                FromProgram::PickFolder { id } if after_input => {
+                    self.pick_pane_folder(id, window, cx)
+                }
                 FromProgram::Copy { .. }
+                | FromProgram::PickFolder { .. }
                 | FromProgram::OpenFile { .. }
                 | FromProgram::Offer { .. } => self.panes.send(ToProgram::Error {
                     text: "This works only right after the user clicked in the pane.".into(),

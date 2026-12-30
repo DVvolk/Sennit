@@ -36,6 +36,28 @@ impl Workbench {
                 .truncate()
                 .child(text)
         };
+        let folders: Vec<_> = (s.folders.iter().enumerate())
+            .map(|(n, (id, folder))| {
+                let (name, id) = (s.name.clone(), id.clone());
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(line(format!("Folder “{id}”: {}", folder.display())).min_w_0())
+                    .child(
+                        icon_button(
+                            ("pane-folder-rm", i * 100 + n),
+                            IconName::Close,
+                            "Take away",
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.set_pane_folder(&name, id.clone(), None, window, cx)
+                            },
+                        )),
+                    )
+            })
+            .collect();
         let name = s.name.clone();
         div()
             .flex()
@@ -61,7 +83,8 @@ impl Workbench {
                     .child(line(shown_command(
                         s.approved.as_deref().unwrap_or_default(),
                     )))
-                    .child(line(from)),
+                    .child(line(from))
+                    .children(folders),
             )
             .child(
                 div()
@@ -187,8 +210,7 @@ impl Workbench {
             )
             .child(small(
                 "Your own programs can show their content in a pane beside the editor or the chat. \
-                 They run with all your rights, outside the sandbox. A project never adds or starts \
-                 one by itself. Start with project opens a program again in the projects where you \
+                 They have no internet. A project never adds or starts one by itself. Start with project opens a program again in the projects where you \
                  used it last."
                     .into(),
             ));

@@ -93,6 +93,7 @@ pub(super) fn plan(
         on: false,
         approved: None,
         project,
+        folders: Default::default(),
     };
     Ok((program, command))
 }

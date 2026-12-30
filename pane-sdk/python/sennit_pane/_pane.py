@@ -12,7 +12,7 @@ import threading
 import time
 import traceback
 
-from . import _code, _mcp, _pictures, _stdio, _widgets
+from . import _code, _pictures, _stdio, _widgets
 from ._lock import Lock
 from ._tools import Tool, WrongArgument
 
@@ -87,17 +87,7 @@ class Pane:
                 hello = json.loads(next(lines))
             except (StopIteration, ValueError):
                 raise SystemExit("Sennit did not say hello.") from None
-            ready = {"type": "ready", "protocol": PROTOCOL}
-            if hello.get("mcp_token"):
-                try:
-                    server = _mcp.start(
-                        hello.get("mcp_port"), hello["mcp_token"], self._tools, self._call_tool
-                    )
-                    threading.Thread(target=server.serve_forever, daemon=True).start()
-                    ready["mcp_port"] = server.server_port
-                except OSError as e:
-                    _log(f"The agent gets no tools: {e}")
-            self._write(ready)
+            self._write({"type": "ready", "protocol": PROTOCOL, "tools": True})
             self._hello = hello
             threading.Thread(target=self._read, args=(lines,), daemon=True).start()
             if not self._own_watch:
@@ -121,6 +111,13 @@ class Pane:
                 continue
             if kind == "bye":
                 break
+            if kind == "list_tools":
+                # Not `self._tools` itself: the program may be adding to it.
+                self._answer(message, {"tools": [t.listed() for t in list(self._tools.values())]})
+                continue
+            if kind == "call":
+                self._call_tool(message)
+                continue
             if kind == "drawn":
                 self._answered(message.get("seq"))
             self._put(message)
@@ -354,6 +351,17 @@ class Pane:
             message["line"] = int(line)
         self.send(message)
 
+    def folder_of(self, name):
+        """The folder the user picked for `pick_folder(name)`, or None."""
+        self._start()
+        picked = self._hello.get("folders", {}).get(name)
+        return pathlib.Path(picked) if picked else None
+
+    def pick_folder(self, name):
+        """Asks the user for a folder that this program may read, and starts it again with it. Works
+        only within a second after the user did something in the pane, as `offer` does."""
+        self.send({"type": "pick_folder", "id": str(name)})
+
     def copy(self, text):
         """Puts text on the clipboard. Works only within a second after the user did something in
         the pane, as `offer` does."""
@@ -480,23 +488,29 @@ class Pane:
             pictures = [self._pictures[i] for i in shown if i in self._pictures]
             return [_widgets.describe(self._root), *pictures]
 
-    def _call_tool(self, name, arguments):
-        tool, future = self._tools[name], concurrent.futures.Future()
+    def _call_tool(self, message):
+        tool = self._tools.get(message["name"])
+        if tool is None:
+            self._answer(message, {"error": f"There is no tool {message['name']!r}."})
+            return
 
         def work():
-            if future.set_running_or_notify_cancel():
-                result = _result(tool, arguments)
-                if self._outdated:
-                    result["content"].append({"type": "text", "text": OLD})
-                future.set_result(result)
+            result = _result(tool, message["arguments"])
+            if self._outdated:
+                result["content"].append({"type": "text", "text": OLD})
+            self._answer(message, result)
 
-        if tool.function == self.look:
-            work()  # also while the program is busy
-        elif tool.background:
+        # `look` works also while the program is busy.
+        if tool.background or tool.function == self.look:
             threading.Thread(target=work, daemon=True).start()
         else:
             self._put(work)
-        return future
+
+    def _answer(self, question, answer):
+        data = json.dumps(answer, separators=(",", ":")).encode()
+        if len(data) > MAX_BYTES:
+            data = b'{"error":"The answer is larger than 64 MB."}'
+        self._write({"type": "answer", "id": question["id"]}, data)
 
 
 def _merges(message):
@@ -514,7 +528,8 @@ def _merges(message):
 
 def _check_size(message, data):
     """Sennit would refuse more, or stop the program."""
-    most = MAX_BYTES if message.get("format") in ("bgra", "rgba") else MAX_PICTURE
+    large = message["type"] == "answer" or message.get("format") in ("bgra", "rgba")
+    most = MAX_BYTES if large else MAX_PICTURE
     if len(data) > most:
         raise ValueError(f"a {message['type']} can have {most >> 20} MB, not {len(data):,} bytes")
 

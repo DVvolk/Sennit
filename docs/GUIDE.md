@@ -315,8 +315,11 @@ table, a small tutor, anything it draws. Claude can get its tools too, so you bo
   loose plug that it does not. If Claude only waits for background work, click the plug to end that; your next message has the tools. Attempts, the assistant on screen, Cursor and OpenAI do not have them.
 - **Keyboard:** when a program that draws its own pane has the keyboard, Shift+Escape gives it back.
 
-A pane program runs outside the sandbox with all your rights, also one that an extension brings, so add only what you trust. Not available in the
-Flatpak version. Used in the real app on Windows only so far. To write one, see [PANES.md](PANES.md).
+- **No internet:** a pane program cannot use the network; Claude still can, and hands it what it needs. On Windows it can also only read its own
+  folder, the open project and folders you pick for it (**Choose folder** in the pane; Settings > Panes shows them). On Linux and macOS it can read and
+  change your files, so add only what you trust.
+
+Not available in the Flatpak version. Used in the real app on Windows only so far. To write one, see [PANES.md](PANES.md).
 
 ## Privacy and safety
 
@@ -344,7 +347,7 @@ Flatpak version. Used in the real app on Windows only so far. To write one, see 
   those terms (some plans are meant for one person, for example).
 - The module of an extension runs only in a WebAssembly sandbox: no network, no programs, files only inside
   the folder you have open and only if you approved it. See [SECURITY.md](../SECURITY.md).
-- Programs for the pane, yours or of an extension, run with all your rights and may use the network. Sennit starts one only after you saw its command.
+- Programs for the pane, yours or of an extension, have no internet. Sennit starts one only after you saw its command. On Linux and macOS they can otherwise do what you can.
 
 ## Platforms
 

@@ -6,7 +6,9 @@ mod queue;
 
 use crate::guard::{GUARD_ARG, REPORT};
 use crate::io::{read, ReadError};
+use crate::lock::Lock;
 use crate::messages::{FromProgram, ToProgram};
+use crate::tools::Tools;
 use queue::Queue;
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -59,10 +61,14 @@ pub struct Start {
     pub command: Vec<String>,
     /// The folder it works in.
     pub folder: PathBuf,
+    /// Keeps it off the internet. `None` only for the tests of this crate.
+    pub lock: Option<Lock>,
     /// Set for it on top of the environment of the app.
     pub env: Vec<(String, OsString)>,
     /// Its first message.
     pub hello: ToProgram,
+    /// Where the agent asks for its tools.
+    pub tools: Option<Arc<Tools>>,
 }
 
 /// What comes from the program.
@@ -152,8 +158,13 @@ pub fn start_with_guard(
         return Err(Error::NoFolder(start.folder));
     }
     let mut cmd = Command::new(guard);
+    let lock = start.lock.map(|lock| serde_json::to_string(&lock));
+    let lock = lock
+        .transpose()
+        .map_err(|e| Error::Start(name.clone(), e.into()))?;
     cmd.arg(GUARD_ARG)
         .arg(std::process::id().to_string())
+        .arg(lock.unwrap_or_default())
         .arg(agents::program(name))
         .args(args)
         .current_dir(&start.folder)
@@ -181,6 +192,11 @@ pub fn start_with_guard(
         stopping: watch::Sender::new(false),
     });
     shared.queue.push(&start.hello);
+    let tools = start.tools.map(|tools| {
+        let to = shared.clone();
+        let number = tools.connect(Box::new(move |message| to.queue.push(message)));
+        (tools, number)
+    });
     // Small, as each may carry a picture.
     let (events, events_rx) = mpsc::channel(2);
     let (stop, stopped) = oneshot::channel();
@@ -198,6 +214,7 @@ pub fn start_with_guard(
     let out = Out {
         events: events.clone(),
         stopping: shared.stopping.subscribe(),
+        tools: tools.clone(),
     };
     let reading = tokio::spawn(read_messages(stdout, out));
     let logging = tokio::spawn(read_log(stderr, events.clone()));
@@ -206,6 +223,9 @@ pub fn start_with_guard(
     tokio::spawn(async move {
         let (why, log) = watch(processes, &watched, stopped, reading, logging).await;
         writing.abort();
+        if let Some((tools, number)) = tools {
+            tools.disconnect(number);
+        }
         // Takes nothing more.
         watched.bye();
         drop(running);
@@ -320,6 +340,8 @@ enum End {
 struct Out {
     events: mpsc::Sender<Event>,
     stopping: watch::Receiver<bool>,
+    /// Where answers go, and the number of the program there.
+    tools: Option<(Arc<Tools>, u64)>,
 }
 
 impl Out {
@@ -341,6 +363,12 @@ async fn read_messages(stdout: ChildStdout, mut out: Out) -> End {
     let mut from = BufReader::with_capacity(256 * 1024, stdout);
     loop {
         let event = match read(&mut from).await {
+            Ok(Some((FromProgram::Answer { id }, bytes))) => {
+                if let Some((tools, number)) = &out.tools {
+                    tools.answered(*number, id, &bytes);
+                }
+                continue;
+            }
             Ok(Some((message, bytes))) => Event::Message(message, bytes),
             Err(ReadError::Unusable { why, line, seq }) => Event::Unusable { why, line, seq },
             // Also in the middle of a message: the guard knows more about why.

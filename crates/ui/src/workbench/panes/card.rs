@@ -6,7 +6,7 @@ use super::command::{
     check_title, command_now, from_project, join_command, read_manifest, shown_command,
     typed_command,
 };
-use super::Spec;
+use super::{rights, Spec};
 use crate::shape::Corners as _;
 use crate::widgets::{banner, empty_state, section_label};
 use ::panes::{saved, Saved, Source};
@@ -232,7 +232,7 @@ impl Programs {
 }
 
 impl Workbench {
-    fn change_programs<T>(
+    pub(super) fn change_programs<T>(
         &mut self,
         change: impl FnOnce(&mut Vec<Saved>) -> Result<T, String>,
     ) -> Result<T, String> {
@@ -474,7 +474,7 @@ impl Workbench {
             name: program.name.clone(),
             title: program.title.clone(),
             command,
-            of_extension: matches!(program.source, Source::Extension { .. }),
+            source: program.source.clone(),
         };
         self.start_pane(spec, window, cx);
     }
@@ -525,7 +525,7 @@ impl Workbench {
                 .map_err(|e| e.to_string()),
         })?;
         if another {
-            self.panes.access.remove(&name);
+            self.panes.tools.remove(&name);
             self.forget_pane_permission(&name);
         }
         if agreed {
@@ -553,7 +553,7 @@ impl Workbench {
             .err()
             .unwrap_or_default();
         self.forget_pane_permission(name);
-        self.panes.access.remove(name);
+        self.panes.tools.remove(name);
         self.panes.next.take_if(|s| s.name == name);
         let programs = &mut self.panes.programs;
         programs.reading = None;
@@ -600,6 +600,7 @@ impl Workbench {
                         on: false,
                         approved: None,
                         project: None,
+                        folders: Default::default(),
                     };
                     (program, command, None)
                 }));
@@ -715,6 +716,7 @@ impl Workbench {
                     on: false,
                     approved: None,
                     project: None,
+                    folders: Default::default(),
                 };
                 Ok(Some((program, command, None)))
             }
@@ -780,8 +782,7 @@ impl Workbench {
             }))
             .child(code(command))
             .child(banner(
-                "It runs with all your rights, outside the sandbox: it can read, change and \
-                 delete your files and use the internet. Go on only if you trust it.",
+                format!("{} Go on only if you trust it.", rights()),
                 theme.warning,
             ))
             .children(from_project(command).map(|t| banner(t, theme.warning)))
@@ -1052,6 +1053,7 @@ mod tests {
             on: false,
             approved: Some(command),
             project: None,
+            folders: Default::default(),
         }
     }
 
@@ -1118,7 +1120,7 @@ mod tests {
             name: name.into(),
             title: "Tutor".into(),
             command: vec![command.into()],
-            of_extension: false,
+            source: Source::Command(Vec::new()),
         };
         let asked = spec("tutor", "tutor");
         assert_eq!(refusal(false, &asked, Some(&tutor)), None);

@@ -262,7 +262,8 @@ Exports: `memory`; `ide_alloc(size)->ptr` (the host copies inputs there); `ide_c
 ## Programs for the pane
 
 An extension can bring finished [pane programs](PANES.md) and tell Claude what they are for. This is the only
-code of an extension that runs **outside the sandbox, with all the rights of the user**, and the review says so.
+code of an extension that runs as a program on the computer, and the review says so. It has **no internet**, and on Windows only
+[a few folders](PANES.md#what-a-program-cannot-do).
 
 ```toml
 id = "yourname.lab"

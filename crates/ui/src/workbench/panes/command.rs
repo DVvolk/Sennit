@@ -195,6 +195,7 @@ mod tests {
             on: false,
             approved: None,
             project: None,
+            folders: Default::default(),
         };
         assert!(!program.is_approved(&command));
         program.approved = Some(command);

@@ -110,7 +110,19 @@ def train(epochs: int):
 
 `look` is always there. It gives the agent the text and pictures the user sees, or the last frame of a canvas. Your tools can return `look()` too.
 
-The tools listen on `127.0.0.1` only and want the token Sennit made. The helper takes care of both.
+Sennit passes the calls through the program's stdin; the program needs no network for them.
+
+## No internet, and which files
+
+The program and all it starts have no network. On Windows it can read only its own folder, the open project and folders the user picked, and write only to `data_dir()`. For a folder elsewhere:
+
+```python
+data = pane.folder_of("Market data")       # None until the user picked one
+if data is None:
+    pane.show(pane.button("Choose folder…", on_click=lambda: pane.pick_folder("Market data")))
+```
+
+The program is then started again. In a script with `st`, `st.folder("Market data")` does both.
 
 ## Change the program
 
@@ -127,7 +139,7 @@ with Sennit("dice.py") as app:
     print(app.call("roll", sides=20).text)
 ```
 
-As in the app, `offer`, `open_file` and `copy` are refused when the user did nothing in the last second. What was refused is in `app.refused`.
+As in the app, `offer`, `open_file`, `pick_folder` and `copy` are refused when the user did nothing in the last second. What was refused is in `app.refused`.
 
 For a canvas, `app.size(width, height)` resizes the pane and `app.frames` holds what was drawn. `Sennit(..., answer_frames=False)` refuses frames; with `None` each waits until `app.drawn()`.
 

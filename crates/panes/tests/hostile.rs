@@ -113,7 +113,7 @@ async fn random() {
         [&b"{\"type\":\"image\",\"id\":\"a\",\"format\":\"png\",\"bytes\":29}\n"[..], png].concat(),
         [&b"{\"type\":\"image\",\"id\":\"a\",\"format\":\"jpeg\",\"bytes\":23}\n"[..], jpeg].concat(),
         b"{\"type\":\"frame\",\"seq\":1,\"format\":\"bgra\",\"width\":1,\"height\":1,\"bytes\":4}\nabcd".to_vec(),
-        b"{\"type\":\"ready\",\"protocol\":1,\"mcp_port\":80}\n".to_vec(),
+        b"{\"type\":\"ready\",\"protocol\":1,\"tools\":true}\n".to_vec(),
     ];
     let texts = [
         &b"name = \"a\"\ntitle = \"b\"\n[command]\nwindows = [\"a.exe\", \"./b\"]\nlinux = [\"./a\"]\nmacos = [\"a\"]"[..],

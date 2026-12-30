@@ -1,6 +1,6 @@
 # Programs that draw or move by themselves
 
-One Python file, using only the module `sennit_pane`, which comes with it. The packages of the user may be missing: check before you use one, and do not install any without asking. The program works in the folder of the project. After `create`, change its `main.py` and call `open` with `restart`.
+One Python file, using only the module `sennit_pane`, which comes with it. The packages of the user may be missing: check before you use one, and do not install any without asking. The program works in the folder of the project, without network and with few files and commands, as `guide` says. After `create`, change its `main.py` and call `open` with `restart`.
 
 ```python
 import subprocess, threading

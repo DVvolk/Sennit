@@ -12,9 +12,9 @@
 """
 from . import _stdio
 
+__version__ = "0.1.0"
 _stdio.take()
 
-from ._mcp import VERSION as __version__  # noqa: E402
 from ._pane import Pane as _Pane  # noqa: E402
 from ._pictures import png  # noqa: E402
 from ._widgets import (  # noqa: E402
@@ -38,12 +38,14 @@ copy = _pane.copy
 data_dir = _pane.data_dir
 figure = _pane.figure
 folder = _pane.folder
+folder_of = _pane.folder_of
 later = _pane.later
 lock = _pane.lock
 look = _pane.look
 offer = _pane.offer
 on = _pane.on
 open_file = _pane.open_file
+pick_folder = _pane.pick_folder
 picture = _pane.picture
 run = _pane.run
 send = _pane.send

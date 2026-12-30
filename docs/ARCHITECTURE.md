@@ -773,6 +773,10 @@ bytes; [PANES.md](PANES.md) describes them for authors. The `panes` crate runs t
   stdin, stdout and stderr. On Windows the guard puts itself in a job object before it starts the program, so everything ends with the guard, and
   it waits for the app's process. Elsewhere it leads a process group and checks twice a second whether the app is still its parent; stop the **group**, never
   the guard alone. How the program ended comes back as a marked line on stderr. It is started from `current_exe()`, not from the AppImage file.
+- **No internet** (`lock.rs`): the guard starts the program locked in. On Windows in the AppContainer `Sennit.Pane`, with one capability per
+  folder it may use, derived from the path, and an entry for it in the folder's access list, so nothing has to be taken back when it ends. That list is
+  only written the first time; for a large project this takes a moment. On Linux a seccomp filter, on macOS `sandbox-exec`. `folders.rs` in ui decides which folders.
+  Windows 10 does not let such a program open `NUL`, which Git and Cargo need; the Python helper puts an empty file in its place.
 - **Stopping:** `bye`, then 2 s. On quit all programs together get 150 ms (`end_all`), as gpui allows quit handlers only 200 ms; the guards end the rest.
 - **What may start** (`card.rs`, `command.rs`): the list is the setting `pane_programs`, with the command the user agreed to (`Saved::approved`). The command is worked out
   again before every start and compared; another one brings the question back. Exactly the command that was shown is saved and started.
@@ -784,10 +788,10 @@ bytes; [PANES.md](PANES.md) describes them for authors. The `panes` crate runs t
   `shown: false` for a frame of another size, although that is drawn. Its key context `PaneCanvas` gives up the same shortcuts as the terminal.
 - **Changed code:** a program that says `outdated` is started again with the same command when no reply runs in the project (`reload_when_free`), or when
   Claude opens it. This does not depend on what Claude was told: a chat that is resumed keeps the instructions and tools it began with.
-- **After input:** `offer`, `open_file` and `copy` work for 1 s after the user did something in the pane (`Panes::send` notes it).
+- **After input:** `offer`, `open_file`, `pick_folder` and `copy` work for 1 s after the user did something in the pane (`Panes::send` notes it).
 
-**Tools for Claude** (`servers.rs`). The program is an MCP server on `127.0.0.1` with a random token per program and window, kept in memory while the
-app runs and replaced when the command changes. `Case::gets_tools` decides who gets it: a Claude chat of the open local project, working in its folder, no attempt and
+**Tools for Claude** (`servers.rs`). The app is an MCP server on `127.0.0.1` for them (`panes/src/tools.rs`), with a random token per program and window, kept in memory while the
+app runs and replaced when the command changes. It passes `tools/list` and `tools/call` to the program as messages, which has no network. `Case::gets_tools` decides who gets it: a Claude chat of the open local project, working in its folder, no attempt and
 not the assistant, while the program that was started for this project is ready. Such a run gets a config file of its own with the user's MCP servers and
 `pane-<name>`, written just before the CLI starts to `<data>/mcp/runs/<random>/<random>.json` (mode 0600 on Linux and macOS) and passed with `--mcp-config`. So the token is never on a
 command line. The file is removed when the run ends and the folder when the app quits; a lock file in it tells the next start which folders were left by a crash.

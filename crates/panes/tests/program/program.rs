@@ -12,6 +12,9 @@ fn main() {
     let [mode, .., port] = &args[..] else {
         panic!("needs a mode and a port");
     };
+    if mode.starts_with("locked") {
+        return locked(&args);
+    }
     let mode = if mode == guard::GUARD_ARG {
         "guard"
     } else {
@@ -129,6 +132,51 @@ fn main() {
     }
 }
 
+/// For `tests/lock.rs`: tells what it can do, and answers one call of a tool.
+fn locked(args: &[String]) {
+    let [mode, root, udp, tcp] = args else {
+        panic!("needs a mode, a folder and two ports");
+    };
+    let yes = |can| if can { "yes" } else { "no" };
+    let address =
+        |port: &str| -> std::net::SocketAddr { format!("127.0.0.1:{port}").parse().unwrap() };
+    let connected = TcpStream::connect_timeout(&address(tcp), Duration::from_secs(1)).is_ok();
+    // On Windows it may look sent, and is dropped: the test looks for it.
+    let _ = std::net::UdpSocket::bind("127.0.0.1:0").and_then(|s| s.send_to(b"x", address(udp)));
+    let network = format!("tcp:{}", yes(connected));
+    if mode == "locked-child" {
+        return print!("{network}");
+    }
+    say(&log(&network));
+    let files = ["read", "write", "closed"].map(|name| {
+        let folder = std::path::Path::new(root).join(name);
+        let reads = std::fs::read(folder.join("there")).is_ok();
+        let writes = std::fs::write(folder.join("new"), "x").is_ok();
+        format!("{name}:{},{}", yes(reads), yes(writes))
+    });
+    say(&log(&files.join(" ")));
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["locked-child", root, udp, tcp])
+        // Not `null`, which some versions of Windows refuse there.
+        .stdin(Stdio::piped())
+        .output()
+        .unwrap();
+    say(&log(&format!(
+        "child {}",
+        String::from_utf8_lossy(&child.stdout)
+    )));
+    say(&log("done"));
+    for line in std::io::stdin().lock().lines() {
+        let line = line.unwrap();
+        if line.contains(r#""type":"call""#) {
+            let text = r#"{"content":[{"type":"text","text":"hello from inside"}]}"#;
+            println!(r#"{{"type":"answer","id":1,"bytes":{}}}"#, text.len());
+            print!("{text}");
+            std::io::stdout().flush().unwrap();
+        }
+    }
+}
+
 fn sleep() -> ! {
     loop {
         std::thread::sleep(Duration::from_secs(60));
@@ -170,6 +218,8 @@ async fn start(mode: &str, port: &str) -> (Program, tokio::sync::mpsc::Receiver<
         command: vec![exe.to_str().unwrap().into(), mode.into(), port.into()],
         folder: std::env::temp_dir(),
         hello: ToProgram::Shown,
+        lock: None,
+        tools: None,
     };
     let (program, mut events) = panes::start(start).unwrap();
     events.recv().await.unwrap();

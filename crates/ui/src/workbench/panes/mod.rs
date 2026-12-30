@@ -5,6 +5,7 @@ pub(super) mod by_claude;
 mod canvas;
 mod card;
 mod command;
+mod folders;
 pub(crate) mod from_ext;
 mod log;
 mod made;
@@ -15,7 +16,7 @@ mod settings_card;
 mod widgets;
 
 use super::Workbench;
-use ::panes::{Format, PointerKind, Program, ToProgram, Widget};
+use ::panes::{lock, Format, PointerKind, Program, Source, ToProgram, Tools, Widget};
 use agents::mcp::McpServer;
 use gpui_kit::*;
 use std::cell::Cell;
@@ -37,8 +38,7 @@ pub(crate) struct Spec {
     pub name: String,
     pub title: String,
     pub command: Vec<String>,
-    /// An extension brings it.
-    pub of_extension: bool,
+    pub source: Source,
 }
 
 impl Spec {
@@ -52,21 +52,27 @@ impl Spec {
 
     #[cfg(debug_assertions)] // developer aid: compiled out of release builds
     pub(crate) fn from_line(line: &str) -> Self {
+        let command: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
         Self {
             name: Self::DEV.into(),
             title: "Test".into(),
-            command: line.split_whitespace().map(str::to_owned).collect(),
-            of_extension: false,
+            source: Source::Command(command.clone()),
+            command,
         }
     }
 }
 
-/// How the tools of a program are reached. Kept while the app runs, so that a program that is
-/// started again has the same.
-#[derive(Clone, Default)]
-struct Access {
-    token: String,
-    port: Option<u16>,
+/// What a program may do, for the questions before one runs.
+pub(crate) fn rights() -> &'static str {
+    if let Some(problem) = lock::problem() {
+        problem
+    } else if lock::LIMITS_FILES {
+        "It has no internet. It can read its own folder, the open project and folders you pick for \
+         it, and write only to a folder of its own."
+    } else {
+        "It has no internet. Otherwise it runs with all your rights: it can read, change and delete \
+         your files."
+    }
 }
 
 /// A picture of the program, ready to draw.
@@ -84,6 +90,8 @@ struct Running {
     program: Option<Program>,
     /// It said so with its first message.
     ready: bool,
+    /// It also said that it has tools.
+    has_tools: bool,
     /// It has not read its messages for a while.
     stuck: bool,
     /// Its process is being started.
@@ -127,7 +135,9 @@ pub(crate) struct Panes {
     running: Option<Running>,
     /// Started as soon as the one that is there has ended.
     next: Option<Spec>,
-    access: HashMap<String, Access>,
+    /// The servers for the tools of the programs. Kept while the app runs, so that a program that
+    /// is started again has the same.
+    tools: HashMap<String, Arc<Tools>>,
     programs: card::Programs,
     files: servers::RunFiles,
     /// The server that the last run of a chat got.
@@ -152,7 +162,7 @@ impl Panes {
             area: area::Area::new(cx),
             running: None,
             next: None,
-            access: HashMap::new(),
+            tools: HashMap::new(),
             programs: Default::default(),
             files,
             given: HashMap::new(),

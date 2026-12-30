@@ -294,9 +294,8 @@ impl Panes {
     /// The server of the program, if it is running and offers tools.
     fn server(&self) -> Option<McpServer> {
         let r = self.running.as_ref()?;
-        let access = self.access.get(&r.spec.name)?;
-        let port = access.port.filter(|p| *p != 0)?;
-        (!access.token.is_empty()).then(|| server(&r.spec.name, port, &access.token))
+        let tools = self.tools.get(&r.spec.name).filter(|_| r.has_tools)?;
+        Some(server(&r.spec.name, tools.port(), tools.token()))
     }
 }
 
@@ -708,7 +707,7 @@ mod tests {
             name: "tutor".into(),
             title: "Tutor".into(),
             command: vec![command.into()],
-            of_extension: false,
+            source: ::panes::Source::Command(Vec::new()),
         };
         db.set_setting(settings::TOOLS_KEY, "mcp__pane-tutor")
             .unwrap();
@@ -721,6 +720,7 @@ mod tests {
             on: true,
             approved: Some(vec!["a".into()]),
             project: None,
+            folders: Default::default(),
         };
         let list = saved::write(&[program], &[]).unwrap();
         db.set_setting(LIST_KEY, &list).unwrap();

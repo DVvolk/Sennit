@@ -41,7 +41,7 @@ impl ReadError {
 }
 
 /// The next message and its bytes, or `None` at the end. What it returns is within all of
-/// [`limits`]. Only pictures and frames have bytes; those of other messages are left out.
+/// [`limits`]. Only pictures, frames and answers have bytes; those of other messages are left out.
 pub async fn read<R: AsyncBufRead + Unpin>(
     from: &mut R,
 ) -> Result<Option<(FromProgram, Vec<u8>)>, ReadError> {
@@ -83,7 +83,7 @@ pub async fn read<R: AsyncBufRead + Unpin>(
     };
     if !matches!(
         message,
-        FromProgram::Image { .. } | FromProgram::Frame { .. }
+        FromProgram::Image { .. } | FromProgram::Frame { .. } | FromProgram::Answer { .. }
     ) {
         skip(from, count).await?;
         return Ok(Some((message, Vec::new())));

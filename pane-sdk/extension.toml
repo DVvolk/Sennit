@@ -1,6 +1,6 @@
 id = "sennit.panes"
 name = "Panes"
-version = "0.1.0"
+version = "0.2.0"
 description = "Claude shows its work in a pane beside the chat: it opens your programs there and writes small ones for the task at hand. Other extensions build on it. Needs Python 3.9 or newer; charts need matplotlib."
 author = "Sennit"
 license = "MIT OR Apache-2.0"

@@ -852,7 +852,7 @@ impl Workbench {
                         .child(list)
                         .children(native.then(|| {
                             widgets::banner(
-                                "It runs programs on your computer. They can read, change and delete your files and use the internet. Install it only if you trust who made it.".to_string(),
+                                format!("It runs programs on your computer. For each: {} Install it only if you trust who made it.", super::panes::rights()),
                                 theme.warning,
                             )
                         }))

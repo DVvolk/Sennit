@@ -2,6 +2,7 @@
 use crate::manifest::{check_name, ManifestError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// Where a program comes from.
@@ -29,6 +30,9 @@ pub struct Saved {
     /// The project Claude wrote it for. In others Claude is not told about it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// The folders the user picked for it to read, by the names it gave them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub folders: BTreeMap<String, PathBuf>,
 }
 
 impl Saved {
@@ -126,6 +130,7 @@ mod tests {
             on: true,
             approved: None,
             project: None,
+            folders: Default::default(),
         }
     }
 

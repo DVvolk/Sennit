@@ -10,7 +10,7 @@ from sennit_pane.testing import Sennit
 
 
 class Script(unittest.TestCase):
-    def start(self, code, **files):
+    def start(self, code, folders=None, **files):
         for name in ("folder", "own"):
             scratch = tempfile.TemporaryDirectory()
             self.addCleanup(scratch.cleanup)
@@ -19,7 +19,7 @@ class Script(unittest.TestCase):
             (self.folder / f"{name}.py").write_text(textwrap.dedent(text), encoding="utf-8")
         self.main = self.own / "main.py"
         self.main.write_text("from sennit_pane import st\n" + textwrap.dedent(code), encoding="utf-8")
-        app = Sennit(self.main, folder=self.folder)
+        app = Sennit(self.main, folder=self.folder, folders=folders)
         self.addCleanup(app.close)
         return app
 
@@ -134,6 +134,39 @@ class Script(unittest.TestCase):
         app.wait_for("chosen (False, 'test_it.T.test_bad', '1 != 2')")
         (self.folder / "test_it.py").write_text("import nothing_like_this")
         app.wait_for("ModuleNotFoundError")
+
+    def test_tests_that_ran_elsewhere(self):
+        app = self.start("""
+            import os
+            st.tests(log=os.path.join(os.path.dirname(__file__), "log.txt"))
+            """)
+        app.wait_for("Not run yet")
+        log = self.own / "log.txt"
+        log.write_text("test a::adds ... ok\ntest a::reads ... FAILED\n")
+        app.wait_for("✗ 1 of 2 failed")
+        self.assertIn("From log.txt, written 2", app.text())
+        log.write_text("test a::adds ... ok\ntest a::reads ... ok\nmore\n")
+        app.wait_for("✓ 2 of 2 passed")
+        log.write_text("error: could not compile\n")
+        app.wait_for("could not compile")
+
+    def test_a_folder_the_user_picks(self):
+        code = """
+            folder = st.folder("Market data")
+            st.text(f"files {sorted(p.name for p in folder.iterdir())}" if folder else "none yet")
+            """
+        app = self.start(code)
+        app.wait_for("none yet")
+        app.click("Choose folder: Market data…")
+        app.wait_for(lambda: app.asked_folders == ["Market data"])
+        self.assertEqual(app.refused, [])
+        with tempfile.TemporaryDirectory() as data:
+            (pathlib.Path(data) / "es.csv").write_text("1")
+            app = self.start(code, folders={"Market data": data})
+            app.wait_for("files ['es.csv']")
+            app.wait_for(f"Market data: {pathlib.Path(data)}")
+            app.click("Change folder…")
+            app.wait_for(lambda: app.asked_folders)
 
     def test_code_and_data_nobody_named_are_noticed(self):
         app = self.start(

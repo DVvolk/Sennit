@@ -5,6 +5,7 @@
 //! Windows a job object that only the guard is put in, before it starts the program, so only
 //! what comes from the guard can be in it; elsewhere the process group that the app made for the
 //! guard. A program that leaves its group on purpose is not ended there.
+use crate::lock::Lock;
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::Path;
@@ -17,10 +18,18 @@ pub const GUARD_ARG: &str = "--pane-guard";
 pub(crate) const REPORT: &str = "[sennit-pane-guard] ";
 
 /// Runs the guard until its program ends. `args` is what follows [`GUARD_ARG`]: the process id
-/// of the app, then the program and its arguments. The caller has to exit right after.
+/// of the app, how to lock the program in ([`Lock`] in JSON, or nothing), then the program and its
+/// arguments. The caller has to exit right after.
 pub fn run(mut args: impl Iterator<Item = OsString>) -> i32 {
     let app = args.next().and_then(|a| a.to_str()?.parse::<u32>().ok());
-    let (Some(app), Some(program)) = (app, args.next()) else {
+    let lock = args.next().and_then(|a| a.into_string().ok());
+    // Never without the lock because it could not be read.
+    let lock = match lock.as_deref() {
+        Some("") => Some(None),
+        Some(text) => serde_json::from_str::<Lock>(text).ok().map(Some),
+        None => None,
+    };
+    let (Some(app), Some(lock), Some(program)) = (app, lock, args.next()) else {
         report("The guard was started without a program.");
         return 2;
     };
@@ -34,10 +43,14 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> i32 {
             return 2;
         }
     };
-    let mut child = match command.spawn() {
+    let started = match &lock {
+        Some(lock) => lock.spawn(&mut command, &|text| eprintln!("{text}")),
+        None => command.spawn(),
+    };
+    let mut child = match started {
         Ok(child) => child,
         Err(e) => {
-            report(&could_not_start(Path::new(&program), &e));
+            report(&could_not_start(Path::new(&program), &e, lock.is_some()));
             return 2;
         }
     };
@@ -56,7 +69,7 @@ fn report(text: &str) {
     let _ = std::io::stderr().write_all(line.as_bytes());
 }
 
-fn could_not_start(program: &Path, e: &std::io::Error) -> String {
+fn could_not_start(program: &Path, e: &std::io::Error, locked: bool) -> String {
     use std::io::ErrorKind;
     // Not the format of a program: ERROR_BAD_EXE_FORMAT and what 64-bit Windows says to a text
     // file, ENOEXEC.
@@ -72,6 +85,10 @@ fn could_not_start(program: &Path, e: &std::io::Error) -> String {
             if cfg!(target_os = "macos") && e.raw_os_error() == Some(EPERM) =>
         {
             format!("macOS blocked {name}.")
+        }
+        // Many programs installed for all users open their folder to these, but not all.
+        ErrorKind::PermissionDenied if locked && cfg!(windows) => {
+            format!("Windows does not let {name} run without internet, as its folder is closed to such programs.")
         }
         ErrorKind::PermissionDenied => format!("{name} is not executable."),
         _ if e.raw_os_error().is_some_and(|e| NOT_A_PROGRAM.contains(&e)) => {

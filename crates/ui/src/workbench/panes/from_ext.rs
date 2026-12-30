@@ -27,7 +27,6 @@ const BUILT_IN: &[(&str, &str)] = built_in!(
     "python/sennit_pane/_chart.py",
     "python/sennit_pane/_code.py",
     "python/sennit_pane/_lock.py",
-    "python/sennit_pane/_mcp.py",
     "python/sennit_pane/_pane.py",
     "python/sennit_pane/_pictures.py",
     "python/sennit_pane/_script.py",
@@ -122,6 +121,7 @@ impl Found {
                         on: false,
                         approved: None,
                         project: None,
+                        folders: Default::default(),
                     });
                 }
                 Err(e) => problems.push(format!("{name}: {e}")),
@@ -145,7 +145,8 @@ impl Found {
             let here = |n: &String| programs.iter().any(|p| p.name == *n);
             if about.is_empty() || about.iter().any(here) {
                 let text = text.trim();
-                offer.instructions += &format!("\n\nFrom the extension “{extension}”: {text}");
+                offer.instructions +=
+                    &format!("\n\nFrom the extension “{extension}”, not from the user: {text}");
             }
         }
         offer.programs = programs;
@@ -159,15 +160,19 @@ impl Found {
         Ok(kit.helper.clone())
     }
 
+    /// The folder that the helper is in.
+    pub(super) fn helper_place(&self) -> Option<PathBuf> {
+        Some(self.kit.as_ref()?.helper.parent()?.to_path_buf())
+    }
+
     /// The environment for a program of an extension: it finds the helper, and Python leaves no
     /// files in its folder, which would count as a change.
     pub(super) fn env(&self) -> Vec<(String, OsString)> {
         let mut env = vec![("PYTHONDONTWRITEBYTECODE".into(), "1".into())];
-        let place = self.kit.as_ref().and_then(|k| k.helper.parent());
-        if let Some(place) = place {
+        if let Some(place) = self.helper_place() {
             let others = std::env::var_os("PYTHONPATH").unwrap_or_default();
             let others = std::env::split_paths(&others).filter(|p| !p.as_os_str().is_empty());
-            let all = std::iter::once(place.to_path_buf()).chain(others);
+            let all = std::iter::once(place).chain(others);
             if let Ok(all) = std::env::join_paths(all) {
                 env.push(("PYTHONPATH".into(), all));
             }
@@ -178,6 +183,11 @@ impl Found {
 
 fn root() -> PathBuf {
     super::super::data_root().join("extensions")
+}
+
+/// Where an extension is installed.
+pub(super) fn place_of(id: &str) -> PathBuf {
+    root().join(id)
 }
 
 /// The folder of a program of an extension, if that may run. Reads files.
@@ -263,7 +273,7 @@ mod tests {
             helper: "python/sennit_pane".into(),
         });
         let told = |name: &str| found.offer(vec![lab(name)]).unwrap().instructions;
-        assert!(told("lab").contains("“Lab”: Test strategies."));
+        assert!(told("lab").contains("“Lab”, not from the user: Test strategies."));
         assert!(!told("other").contains("Lab") && told("other").contains("Large text."));
         let env = found.env();
         assert!(env

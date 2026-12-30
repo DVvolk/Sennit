@@ -6,11 +6,11 @@ use super::super::Workbench;
 use super::card::{changed_elsewhere, name_for};
 use super::command::{command_now, shown_command};
 use super::servers::{other_servers, server_rule};
-use super::{made, Spec};
+use super::{made, rights, Spec};
 use crate::shape::Corners as _;
 use crate::widgets::banner;
 use ::panes::manifest::{hidden, server_name};
-use ::panes::Saved;
+use ::panes::{Saved, Source};
 use agents::mcp::McpServer;
 use agents::{
     Answer, NewPane, PaneCall, PaneProgram, PaneWish, Question, RunRequest, PANES_SERVER,
@@ -528,8 +528,8 @@ impl Workbench {
         let spec = Spec {
             name: name.into(),
             title: String::new(),
+            source: Source::Command(Vec::new()),
             command,
-            of_extension: false,
         };
         self.saved_pane_rules(&spec)
     }
@@ -559,9 +559,10 @@ impl Workbench {
                 .flex()
                 .flex_col()
                 .gap_1p5()
-                .children((!purpose.trim().is_empty()).then(|| {
-                    div().min_w_0().text_color(theme.foreground).child(purpose)
-                }))
+                .children(
+                    (!purpose.trim().is_empty())
+                        .then(|| div().min_w_0().text_color(theme.foreground).child(purpose)),
+                )
                 .child(
                     div()
                         .id("pane-code")
@@ -587,10 +588,8 @@ impl Workbench {
                         .text_color(theme.muted_foreground)
                         .child(format!("Runs {}", shown_command(&wish.command))),
                 )
-                .child(
-                    "It runs with all your rights, outside the sandbox. Claude can change it, run it \
-                     again and use its tools later without asking.",
-                )
+                .child(rights())
+                .child("Claude can change it, run it again and use its tools later without asking.")
         });
         let ends = wish.ends.as_ref();
         let ends = ends.map(|t| format!("This ends “{t}”, which is in the pane now."));
@@ -627,7 +626,6 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ::panes::Source;
 
     #[core::prelude::v1::test]
     fn a_program_is_not_offered_when_its_name_is_taken() {
@@ -638,6 +636,7 @@ mod tests {
             on: false,
             approved: None,
             project: None,
+            folders: Default::default(),
         };
         let list = [program("lab"), program("tutor")];
         let names = |servers: &[&str]| {
@@ -686,6 +685,7 @@ mod tests {
                 on: false,
                 approved: None,
                 project: None,
+                folders: Default::default(),
             },
             command: vec!["lab".into()],
             ends: None,

@@ -27,8 +27,10 @@ acknowledgement within a few days. Until a fix is released please keep details p
   Anything that turns it on without the user, keeps it running after Stop, or goes around the system's
   permission dialogs is in scope. That a page on screen can try to mislead the model is a known risk
   of any such tool: the app warns about it and does not claim to prevent it.
-- **Pane programs** are the user's own software, or come with an extension. They run **outside any sandbox, with all the
-  user's rights**: files, network, other programs. Protection is the question before one runs. The
+- **Pane programs** are the user's own software, or come with an extension. They are native code, started **without internet and local
+  network**, also for what they start. On Windows they can also only read their own folder, the open project, folders the user picked and what
+  Windows opens to every AppContainer, and write only to a folder of their own; on Linux and macOS they have the user's rights for files.
+  There a program that means harm could change files that something else runs later. So the question before one runs still matters. The
   exact command, with hidden characters written out, is shown when a program is added and again
   before a start when the command in its `pane.toml` changed. The same question comes in the chat when
   Claude wants to open one; after a yes, Claude can open that program, start it again and use its tools without asking.
@@ -48,12 +50,13 @@ acknowledgement within a few days. Until a fix is released please keep details p
   or permission given to one program counting for another, or for a server of the same name that a
   project brings along;
   the token of its tools on a command line, in a log or in a file that stays; an offer that gets
-  into a message without the user or attaches a file; opening files outside the project.
+  into a message without the user or attaches a file; opening files outside the project;
+  a program that reaches the network, or on Windows a file it was not given.
   **Not noticed**, and not claimed to be: changes in the files of a program that no extension brought, or in what a plain
   name such as `python` stands for on `PATH`. On Linux and macOS a program can leave its process
   group on purpose and is then not ended with the app. The token keeps web pages and other
   programs from using the tools, but not software that already runs as the same user: that
-  could read the token, or take the port of a program that ended. A project's own Claude
+  could read the token. A project's own Claude
   settings (`.claude/settings.json`) can allow any tool by name, so also those of a pane. What a
   tool returns goes to the model, as with any MCP server.
 - **Git import** (skills, extensions) clones with hooks and unusual transports disabled.

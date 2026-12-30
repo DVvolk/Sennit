@@ -92,7 +92,7 @@ impl Permission {
                 "Say where “Go to definition” leads, inside the folder you have open"
             }
             Permission::PanePrograms => {
-                "Run programs on your computer, outside the sandbox and with all your rights. You are asked before one runs for the first time"
+                "Run programs on your computer, without internet. You are asked before one runs for the first time"
             }
             Permission::PaneInstructions => "Tell Claude how to work, in chats that have the pane",
         }

@@ -731,6 +731,15 @@ class Api:
 
     form_submit_button = button
 
+    def folder(self, label):
+        """A folder outside the project that the user picks for this program to read. None until then."""
+        path = self._app.pane.folder_of(label)
+        if path:
+            self.caption(f"{label}: {path}")
+        self.button("Change folder…" if path else f"Choose folder: {label}…", f"folder {label}",
+                    self._app.pane.pick_folder, (label,))
+        return path
+
     # Data.
 
     def dataframe(self, data, columns=None, key=None, on_select=None, **_):
@@ -771,17 +780,28 @@ class Api:
         event = self._rows(["", *columns], table, key or "checks", known)
         return rows[order[event.rows[0]]] if event.rows else None
 
-    def tests(self, command="python -m unittest -v", watch=()):
+    def tests(self, command="python -m unittest -v", watch=(), log=None):
         """Runs the tests of the project and shows each. Again when its code changes, or a file in
-        `watch`."""
+        `watch`. `log`: a file with what such a command printed, for tests that cannot run here."""
         self.watch(watch)
-        done = self.run(command)
+        if log is None:
+            done = self.run(command)
+        else:
+            command = os.fspath(log)
+            self.watch(log)
+            try:
+                with open(log, encoding="utf-8", errors="replace") as file:
+                    done = subprocess.CompletedProcess(command, 0, file.read(), "")
+                self.caption(f"From {os.path.basename(command)}, written {time.strftime('%Y-%m-%d %H:%M', time.localtime(os.path.getmtime(log)))}")
+            except FileNotFoundError:
+                return self.info(f"Not run yet: there is no {command}.")
         rows = _testlog.read(done.stdout + "\n" + done.stderr)
         count = _testlog.count(done.stdout + "\n" + done.stderr)
         if not rows or (done.returncode and not any(r[0] is False for r in rows)) or (count or 0) > len(rows):
             if rows and (count or 0) > len(rows):
                 self.warning(f"Below are only {len(rows)} of {count} tests: the names of the others could not be read.")
-            self.text(f"{'✗' if done.returncode else '·'} `{command}` ended with code {done.returncode}")
+            if log is None:
+                self.text(f"{'✗' if done.returncode else '·'} `{command}` ended with code {done.returncode}")
             self.code((done.stdout + done.stderr)[-3000:])
         if rows:
             return self.checks(rows, ("Test", "Why"), key="tests")

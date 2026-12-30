@@ -12,7 +12,6 @@ It is stricter than Sennit: a message Sennit would ignore or refuse makes the te
 """
 import base64
 import collections
-import http.client
 import json
 import os
 import pathlib
@@ -22,8 +21,8 @@ import tempfile
 import threading
 import time
 
-from . import _mcp, _pictures, _stdio, _widgets
-from ._pane import MAX_LINE, MAX_PICTURE, PROTOCOL
+from . import _pictures, _stdio, _widgets
+from ._pane import MAX_BYTES, MAX_LINE, MAX_PICTURE, PROTOCOL
 
 # This process is the test, not a pane program.
 _stdio.give_back()
@@ -33,7 +32,8 @@ Answer = collections.namedtuple("Answer", "text pictures is_error")
 _number = (int, float)
 # What a message or widget has to have, and what it may have. As in `crates/panes/src/messages.rs`.
 _MESSAGES = {
-    "ready": ({"protocol": int}, {"mcp_port": int}),
+    "ready": ({"protocol": int}, {"tools": bool}),
+    "answer": ({"id": int}, {}),
     "title": ({"title": str}, {}),
     "view": ({"root": dict}, {}),
     "image": ({"id": str, "format": str}, {}),
@@ -41,6 +41,7 @@ _MESSAGES = {
     "frame": ({"seq": int, "format": str, "width": int, "height": int}, {}),
     "offer": ({"text": str}, {"image": str}),
     "open_file": ({"path": str}, {"line": int}),
+    "pick_folder": ({"id": str}, {}),
     "copy": ({"text": str}, {}),
     "log": ({"text": str}, {}),
     "outdated": ({}, {}),
@@ -65,7 +66,7 @@ _WIDGETS = {
 # Sennit takes an offer, a file to open or a text to copy only this long after the user did
 # something, in seconds.
 _AFTER_INPUT = 1
-_ONLY_AFTER_INPUT = ("offer", "open_file", "copy")
+_ONLY_AFTER_INPUT = ("offer", "open_file", "pick_folder", "copy")
 
 
 def _is_input(m):
@@ -86,7 +87,9 @@ class Sennit:
     refused, as for a hidden pane. None: it waits until the test calls `drawn`. The attribute of
     the same name changes it later.
 
-    `offered`, `opened` and `copied` hold what the program did right after the user did something.
+    `folders`: those the user picked, by the names the program gave them.
+
+    `offered`, `opened`, `asked_folders` and `copied` hold what the program did right after the user did something.
     At any other time Sennit refuses that, and the message goes to `refused`."""
 
     def __init__(
@@ -94,7 +97,7 @@ class Sennit:
         program,
         folder=None,
         data_dir=None,
-        mcp_port=None,
+        folders=None,
         timeout=10,
         answer_frames=True,
     ):
@@ -102,19 +105,21 @@ class Sennit:
         self.canvas = None
         self._unanswered = None
         self.timeout = timeout
-        self.token = "token-for-tests"
         self.title = None
         self.root = None
         self.pictures = {}
         self.offered = None
         self.opened = []
+        self.asked_folders = []
         self.copied = None
         self.refused = []
         self._last_input = None
         self.frames = []
         self.log = []
         self.outdated = False  # whether the program said that its code was changed
-        self.mcp_port = None
+        self._tools = False
+        self._answers = {}
+        self._asked = 0
         self._ready = False
         self._problem = None
         self._ended = False
@@ -146,9 +151,8 @@ class Sennit:
             os={"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux"),
             folder=str(folder) if folder else None,
             data_dir=str(data_dir),
+            folders={name: str(path) for name, path in (folders or {}).items()},
             theme={"dark": True, "colors": {}, "font": "", "font_size": 14.0},
-            mcp_token=self.token,
-            mcp_port=mcp_port,
         )
 
     def __enter__(self):
@@ -224,7 +228,7 @@ class Sennit:
         assert self._ready != (kind == "ready"), "`ready` has to be the first message, once"
         if kind == "ready":
             assert m["protocol"] == PROTOCOL, f"protocol {m['protocol']}"
-            self._ready, self.mcp_port = True, m.get("mcp_port")
+            self._ready, self._tools = True, m.get("tools", False)
         if kind == "offer":
             image = m.get("image")
             assert image in (None, "canvas") or image in self.pictures, f"no picture {image}"
@@ -251,10 +255,16 @@ class Sennit:
             self._unanswered = m["seq"]
             if self.answer_frames is not None:
                 self._answer(self.answer_frames)
+        elif kind == "answer":
+            assert len(data) <= MAX_BYTES, "an answer is larger than 64 MB"
+            assert m["id"] in self._answers, f"nobody asked {m['id']}"
+            self._answers[m["id"]] = json.loads(data)
         elif kind == "offer":
             self.offered = m
         elif kind == "open_file":
             self.opened.append((m["path"], m.get("line")))
+        elif kind == "pick_folder":
+            self.asked_folders.append(m["id"])
         elif kind == "copy":
             self.copied = m["text"]
         elif kind == "outdated":
@@ -371,49 +381,30 @@ class Sennit:
 
     # What the agent does.
 
-    def request(self, method, **params):
-        """Asks the program's MCP server, and returns the whole JSON-RPC answer."""
+    def _ask(self, **message):
         self.wait_for(lambda: self._ready)
-        assert self.mcp_port, "the program has no tools"
-        version = _mcp.MODERN
-        params["_meta"] = {
-            "io.modelcontextprotocol/protocolVersion": version,
-            "io.modelcontextprotocol/clientCapabilities": {},
-        }
-        headers = {
-            "Authorization": f"Bearer {self.token}",
-            "Content-Type": "application/json",
-            "Accept": "application/json, text/event-stream",
-            "MCP-Protocol-Version": version,
-            "Mcp-Method": method,
-        }
-        if "name" in params:
-            headers["Mcp-Name"] = params["name"]
-        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
-        connection = http.client.HTTPConnection("127.0.0.1", self.mcp_port, timeout=60)
-        try:
-            connection.request("POST", _mcp.PATH, body, headers)
-            answer = connection.getresponse()
-            data = answer.read()
-        finally:
-            connection.close()
-        if answer.headers.get_content_type() == "text/event-stream":
-            data = next(l[5:] for l in data.split(b"\n") if l.startswith(b"data:"))
-        return json.loads(data)
+        assert self._tools, "the program has no tools"
+        with self._news:
+            self._asked += 1
+            id = self._asked
+            self._answers[id] = None
+        self.send(id=id, **message)
+        answer = self.wait_for(lambda: self._answers[id], 60)
+        assert "error" not in answer, answer["error"]
+        return answer
 
     def tools(self):
         """The tools, by name."""
-        return {t["name"]: t for t in self.request("tools/list")["result"]["tools"]}
+        return {t["name"]: t for t in self._ask(type="list_tools")["tools"]}
 
     def call(self, name, **arguments):
         """Calls a tool. Returns its text, its pictures as bytes, and whether it failed."""
-        answer = self.request("tools/call", name=name, arguments=arguments)
-        assert "result" in answer, answer
-        content = answer["result"]["content"]
+        answer = self._ask(type="call", name=name, arguments=arguments)
+        content = answer["content"]
         return Answer(
             "\n".join(c["text"] for c in content if c["type"] == "text"),
             [base64.b64decode(c["data"]) for c in content if c["type"] == "image"],
-            answer["result"]["isError"],
+            answer["isError"],
         )
 
 

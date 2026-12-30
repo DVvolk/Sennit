@@ -78,6 +78,8 @@ fn start(command: &[&str]) -> Result<(Program, Receiver<Event>), Error> {
         command: command.iter().map(|s| s.to_string()).collect(),
         folder: std::env::temp_dir(),
         hello: ToProgram::Shown,
+        lock: None,
+        tools: None,
     };
     panes::process::start_with_guard(start, Path::new(EXE))
 }
@@ -158,6 +160,8 @@ async fn what_cannot_be_started_says_why() {
         command: vec![EXE.into()],
         folder: std::env::temp_dir().join("not-a-folder-xyz"),
         hello: ToProgram::Shown,
+        lock: None,
+        tools: None,
     };
     assert!(matches!(panes::start(nowhere), Err(Error::NoFolder(_))));
 }

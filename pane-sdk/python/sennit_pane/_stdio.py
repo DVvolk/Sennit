@@ -5,6 +5,7 @@ shows as the program's log. A stray line on stdout would otherwise stop the prog
 """
 import os
 import sys
+import tempfile
 
 _pipes = None
 
@@ -23,7 +24,11 @@ def take():
 
         msvcrt.setmode(read, os.O_BINARY)
         msvcrt.setmode(write, os.O_BINARY)
-    nothing = os.open(os.devnull, os.O_RDONLY)
+    try:
+        nothing = os.open(os.devnull, os.O_RDONLY)
+    except OSError:
+        # Locked in, some versions of Windows refuse it. An empty file does for Python.
+        nothing, os.devnull = tempfile.mkstemp(prefix="nothing-")
     os.dup2(nothing, 0)
     os.close(nothing)
     os.dup2(2, 1)

@@ -29,7 +29,7 @@ another dependency pulls it in anyway, so it costs no extra build time or size.
 
 ## Panes
 
-`toml` (`pane.toml`), `getrandom` (the token that a program's tools are asked with) and `windows-sys` (the job object that ends a program with everything it started) in panes: all already in the tree.
+`toml` (`pane.toml`), `getrandom` (the token that a program's tools are asked with) `windows-sys` (the job object that ends a program with everything it started, and the AppContainer that keeps it off the internet) and `libc` (the same on Linux) in panes: all already in the tree. `hyper`, `hyper-util`, `http-body-util` and `bytes` in panes for the server that Claude asks for the tools of a program: HTTP is too easy to get wrong by hand. All already in the tree through gpui's HTTP client; its server part adds `httpdate`, a small crate without dependencies.
 
 ## Search and file style
 

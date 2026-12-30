@@ -20,11 +20,15 @@ pub enum Format {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FromProgram {
-    /// The first message. `mcp_port`: where its tools for the agent listen, on this computer.
+    /// The first message. `tools`: it has tools for the agent.
     Ready {
         protocol: u32,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        mcp_port: Option<u16>,
+        #[serde(default)]
+        tools: bool,
+    },
+    /// The answer to `ListTools` or `Call`. It follows as bytes, in JSON.
+    Answer {
+        id: u64,
     },
     Title {
         title: String,
@@ -62,6 +66,11 @@ pub enum FromProgram {
         path: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         line: Option<usize>,
+    },
+    /// Asks the user for a folder that the program may read. Starts it again with the folder in
+    /// `Hello`, under this id.
+    PickFolder {
+        id: String,
     },
     Copy {
         text: String,
@@ -208,11 +217,21 @@ pub enum ToProgram {
         folder: Option<String>,
         /// Where the program can keep its own files for this project.
         data_dir: String,
+        /// The folders the user picked, by the ids of `PickFolder`.
+        #[serde(default)]
+        folders: BTreeMap<String, String>,
         theme: Theme,
-        /// What its tools for the agent have to be asked with.
-        mcp_token: String,
-        /// The port it had last time, to try again.
-        mcp_port: Option<u16>,
+    },
+    /// The agent wants to know its tools. Answered with `{"tools": [...]}`, as in MCP.
+    ListTools {
+        id: u64,
+    },
+    /// The agent calls a tool. Answered with `{"content": [...], "isError": false}`, the content
+    /// as in MCP, or with `{"error": "..."}` if there is no such tool.
+    Call {
+        id: u64,
+        name: String,
+        arguments: serde_json::Map<String, serde_json::Value>,
     },
     Theme(Theme),
     /// The size of the pane in real pixels.

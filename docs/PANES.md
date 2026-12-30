@@ -4,17 +4,16 @@ A pane is a column beside the editor or the Agent view that a program of yours f
 backtest, a tutor, the state of a training run. Sennit provides the window, and the program decides
 what is in it, what a click does, and which **tools** Claude gets. It can be written in any language.
 
-A pane program is ordinary software. It runs **with all your rights and outside the sandbox** that the modules of
-[extensions](EXTENSIONS.md) live in. Sennit shows the command and asks before it runs one.
+A pane program is ordinary software, but it has **no internet**, see [below](#what-a-program-cannot-do). Sennit shows
+the command and asks before it runs one.
 
 Claude knows about the pane only with the extension **Panes**, which comes with the app: install it on the
 Extensions page. To give a program to others, make it [an extension](EXTENSIONS.md#programs-for-the-pane).
 
-Used in the real app on Windows only so far. On Linux the tests pass, but nobody has used it there
-yet. On macOS it has not been run.
+Used in the real app on Windows only so far. On Linux and macOS the tests pass, but nobody has used it there yet.
 
 - [Quick start](#quick-start) and [pane.toml](#panetoml)
-- [Life of a program](#life-of-a-program)
+- [Life of a program](#life-of-a-program) and [what a program cannot do](#what-a-program-cannot-do)
 - [Widgets](#widgets), [pictures](#pictures) and [drawing it yourself](#drawing-it-yourself)
 - [Offers, files and the clipboard](#offers-files-and-the-clipboard)
 - [Tools for Claude](#tools-for-claude)
@@ -95,8 +94,7 @@ Neither may lead out of the folder with `..`. There is no shell: no `&&`, no `~`
    everything it started. When the app quits it is about a tenth of a second, so save as you go.
 
 - **Hidden** is not stopped. After `hidden` there is no need to draw; `shown` tells when to go on.
-- **Start again** (the arrow in the pane) is a new process: send everything again. The token and,
-  if it is still free, the port of its tools stay the same.
+- **Start again** (the arrow in the pane) is a new process: send everything again.
 - **A project on a server** (SSH): no program starts there.
 - **Another project:** the program is stopped. The new project gets the program that was last used
   there, at once if "Start with project" is on, otherwise when the user opens the pane.
@@ -203,6 +201,29 @@ and `text`: take `key` for shortcuts and `text` for typing. `text` is finished t
 methods and pasting. The Ctrl shortcuts a terminal would get, Tab and the shortcuts of extensions go
 to the program; others, such as F11, stay with the app. **Shift+Escape** always gives the keyboard back.
 
+## What a program cannot do
+
+A program and everything it starts has **no internet and no local network**, not even connections to this computer, so
+no database server either. Claude is not limited by this: it can fetch what the program needs and hand it over as a file.
+The same goes for packages: install them before.
+
+| | Windows | Linux and macOS |
+|---|---|---|
+| How | an AppContainer without the right to use the network | a seccomp filter that refuses sockets, and `sandbox-exec` |
+| Read | its own folder, the open project, Python, Windows and most installed programs, and folders the user picked | everything the user can |
+| Write | `data_dir`, the folder above it for all projects, and the folder for temporary files | everything the user can |
+| Start other programs | only those that can run in an AppContainer. Often not: Git, Node, Cargo | yes, also without network |
+
+- **`pick_folder`** asks the user for a folder that is elsewhere, such as one with market data. The program is started
+  again and has it in `folders` of `hello`, under the same `id`. The user sees the folders in the settings and can take them
+  away. Whole drives and the user's own folder are refused.
+- **Its own folder** is the one with the `pane.toml`, all of an extension, or for a command added by hand the folders of the files it names.
+- **A project that is a whole drive or the user's own folder** is not opened to it on Windows. The program then works in `data_dir`.
+- **The access lists of these folders** get an entry on Windows that lets only this kind of program in. It stays there. A file that
+  is moved into such a folder from elsewhere on the drive keeps its old list, so the program cannot read it: copy it instead.
+- **If the network cannot be refused,** the program is not started.
+- **On Linux and macOS** a program that means harm could still change files that something else runs later, with network.
+
 ## Offers, files and the clipboard
 
 - `offer` shows a card with a text for the chat, and a picture if you like. **Add to message** puts it in
@@ -213,14 +234,14 @@ to the program; others, such as F11, stay with the app. **Shift+Escape** always 
   links, and so are folders on a server.
 - `copy` puts text on the clipboard.
 
-All three work only within **1 second** after the user did something in the pane: `click`, `toggle`,
+These and `pick_folder` work only within **1 second** after the user did something in the pane: `click`, `toggle`,
 `submit`, `point`, a choice in a `select`, `text`, a key press, or a mouse button on the canvas.
 Moving the mouse, scrolling, typing in an `input` and dragging a `slider` do not count. Otherwise the program gets an `error`. A tool that Claude calls can
 therefore not make an offer: return the text from the tool instead.
 
 ## Tools for Claude
 
-The program can be an MCP server, which shares its state with the pane. In Python:
+A program can offer tools, which share their state with the pane. In Python:
 
 ```python
 import sennit_pane as pane
@@ -243,11 +264,11 @@ pane.run()
 
 The helper adds a tool `look`, which gives Claude what the user sees and the errors in clicks, timers and threads since the last time. In another language:
 
-- Serve MCP over HTTP (the "streamable HTTP" transport) at `http://127.0.0.1:<port>/mcp`, and name the
-  port as `mcp_port` in `ready`. `hello` has the port of last time, to try first.
-- Listen on `127.0.0.1` only, and refuse every request without `Authorization: Bearer <mcp_token>`,
-  with the token from `hello`. Check `Host` and `Origin` too, against web pages.
-- Never log the token or pass it on.
+- Say `"tools": true` in `ready`.
+- Answer `list_tools` with `{"tools": [...]}` and `call` with `{"content": [...], "isError": false}`, each as in
+  [MCP](https://modelcontextprotocol.io/specification/2026-07-28/server/tools). If there is no such tool: `{"error": "..."}`.
+- An answer is an `answer` message with the `id` of the question, and the JSON as the bytes after it. Answers may come in any
+  order, and take as long as they need.
 
 Claude knows the server as `pane-<name>`. When the user agrees to the command, Claude may use the tools
 without asking, as the question says. That permission is for this program only and ends when the command
@@ -285,7 +306,8 @@ stdin. With `"bytes": N` in a message from the program, exactly N raw bytes foll
 
 | `type` | Fields (*optional*) | |
 |---|---|---|
-| `ready` | `protocol` (1), *`mcp_port`* | the first message |
+| `ready` | `protocol` (1), *`tools`* | the first message. `tools`: it has [tools for Claude](#tools-for-claude) |
+| `answer` | `id`, `bytes` | to `list_tools` and `call`. The bytes are JSON |
 | `title` | `title` | renames the pane |
 | `view` | `root` | shows [widgets](#widgets) |
 | `image` | `id`, `format`: `png`, `jpeg`; `bytes` | a [picture](#pictures) |
@@ -293,6 +315,7 @@ stdin. With `"bytes": N` in a message from the program, exactly N raw bytes foll
 | `frame` | `seq`, `format`: `bgra`, `rgba`, `png`, `jpeg`; `width`, `height`, `bytes` | the whole canvas. Raw formats have 4 bytes per pixel, row by row from the top |
 | `offer` | `text`, *`image`* | something for the chat |
 | `open_file` | `path`, *`line`* from 1 | the path may be relative to the project |
+| `pick_folder` | `id` | asks for a [folder it may read](#what-a-program-cannot-do). The user reads the `id`, so make it a name: "Market data" |
 | `copy` | `text` | to the clipboard |
 | `log` | `text` | to the program's log |
 | `outdated` | | its code was changed, start it again. The Python helper sends this itself |
@@ -301,7 +324,9 @@ stdin. With `"bytes": N` in a message from the program, exactly N raw bytes foll
 
 | `type` | Fields | |
 |---|---|---|
-| `hello` | `protocol`, `app`, `os`: `windows`, `linux`, `macos`; `folder`, `data_dir`, `theme`, `mcp_token`, `mcp_port` | the first message. `folder` is `null` without a project, `mcp_port` the first time |
+| `hello` | `protocol`, `app`, `os`: `windows`, `linux`, `macos`; `folder`, `data_dir`, `folders`, `theme` | the first message. `folder` is `null` without a project. `folders`: those the user picked, by the `id` of `pick_folder` |
+| `list_tools` | `id` | Claude wants to know the tools |
+| `call` | `id`, `name`, `arguments` | Claude calls a tool |
 | `theme` | `dark`, `colors`, `font`, `font_size` | when the look changes; the same as in `hello`. Colors are `#rrggbb`: `background`, `foreground`, `muted`, `border`, `primary`, `success`, `warning`, `danger` |
 | `size` | `width`, `height`, `scale` | in real pixels |
 | `shown`, `hidden` | | whether the pane can be seen |
@@ -340,6 +365,8 @@ stdin. With `"bytes": N` in a message from the program, exactly N raw bytes foll
 | A table | 5,000 rows |
 | A slider | `min` below `max`, `step` above 0 |
 | A picture or frame | 1 to 4096 pixels on each side; PNG and JPEG 16 MB |
+| An answer to Claude | 64 MB |
+| A folder's `id` | 60 characters, at most 10 folders |
 | All pictures together | 256 MB, counted as 4 bytes per pixel |
 
 A program that sends faster than Sennit takes it in has to wait. The other way round, once 64 KB wait for a program,
