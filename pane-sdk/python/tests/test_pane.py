@@ -523,12 +523,12 @@ class Figures(ProgramTest):
 
 class Changed(ProgramTest):
     CODE = """
-        pane.show(pane.text("here"))
-
         @pane.tool
         def number():
             return "1"
 
+        # Last: the tests call the tool as soon as they see this.
+        pane.show(pane.text("here"))
         pane.run()
     """
 
