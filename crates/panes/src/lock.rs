@@ -42,7 +42,7 @@ impl Lock {
     /// changes every file in them. If it is interrupted, it begins again the next time.
     pub(crate) fn open(&self, program: &Path) {
         #[cfg(windows)]
-        let _ = system::open_all(self, program, &|_| ());
+        system::open_all(self, program, &|_| ());
         #[cfg(not(windows))]
         let _ = program;
     }
@@ -146,7 +146,7 @@ mod system {
     const SE_GROUP_ENABLED: u32 = 4;
 
     /// Returns the capabilities for the folders that are open to the program now.
-    pub fn open_all(lock: &Lock, program: &Path, tell: &dyn Fn(&str)) -> Result<Vec<Capability>> {
+    pub fn open_all(lock: &Lock, program: &Path, tell: &dyn Fn(&str)) -> Vec<Capability> {
         let env = |name| std::env::var_os(name).map(std::path::PathBuf::from);
         let (appdata, local) = (env("APPDATA"), env("LOCALAPPDATA"));
         let own = folders_of(program, appdata.as_deref(), local.as_deref());
@@ -158,7 +158,15 @@ mod system {
                 tell(&format!("{name} is too much to open to the program."));
                 continue;
             }
-            let capability = Capability::new(folder, access)?;
+            let closed = |e: Error| tell(&format!("{} stays closed: {e}", folder.display()));
+            let capability = match Capability::new(folder, access) {
+                Ok(capability) => capability,
+                // Such as one on a drive that is not there now.
+                Err(e) => {
+                    closed(e);
+                    continue;
+                }
+            };
             // Windows starts nothing with the same one twice.
             // SAFETY: both are valid SIDs.
             let same = |c: &Capability| unsafe { EqualSid(c.sid(), capability.sid()) } != 0;
@@ -169,14 +177,14 @@ mod system {
                 Ok(()) => capabilities.push(capability),
                 // Those of Windows and of programs installed for all are open to every container.
                 Err(_) if own.contains(folder) => {}
-                Err(e) => tell(&format!("{} stays closed: {e}", folder.display())),
+                Err(e) => closed(e),
             }
         }
-        Ok(capabilities)
+        capabilities
     }
 
     pub fn spawn(lock: &Lock, command: &mut Command, tell: &dyn Fn(&str)) -> Result<Child> {
-        let capabilities = open_all(lock, Path::new(command.get_program()), tell)?;
+        let capabilities = open_all(lock, Path::new(command.get_program()), tell);
         let container = Container::new()?;
         let mut list: Vec<_> = capabilities
             .iter()
